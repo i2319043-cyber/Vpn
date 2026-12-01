@@ -169,6 +169,17 @@ fun AstraVpnAppScreen(initialDeepLink: String?) {
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        // Control Plane server URL field (automatically filled if user scans QR code)
+        OutlinedTextField(
+            value = controlPlaneUrl,
+            onValueChange = { controlPlaneUrl = it },
+            label = { Text("Адрес сервера (https://домен или http://IP:8080)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
         // Subscription & QR Scanner row
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(

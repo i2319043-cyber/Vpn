@@ -36,7 +36,12 @@ class SubscriptionRepository {
     suspend fun loadSubscription(controlPlaneUrl: String, subToken: String): Result<SubscriptionManifest> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val rawJson = Mobilecore.fetchSubscriptionManifest(controlPlaneUrl, subToken)
+                val url = if (controlPlaneUrl.startsWith("http://") || controlPlaneUrl.startsWith("https://")) {
+                    controlPlaneUrl
+                } else {
+                    "https://$controlPlaneUrl"
+                }
+                val rawJson = Mobilecore.fetchSubscriptionManifest(url, subToken)
                 parseManifestJson(rawJson)
             }
         }
