@@ -113,8 +113,13 @@ func (c *Client) Handshake(timeout time.Duration) error {
 	}
 
 	mode := c.transportPref
-	if mode == "tls" {
-		return c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, timeout)
+	// If profile explicitly targets a WSS/WS cloud tunnel (or dummy 127.0.0.1:9 UDP), go straight to WSS/TLS immediately!
+	if mode == "tls" || (mode == "auto" && (strings.HasPrefix(c.cfg.TLSEndpoint, "wss://") || strings.HasPrefix(c.cfg.TLSEndpoint, "ws://") || strings.HasSuffix(c.cfg.ServerEndpoint, ":9"))) {
+		tlsTimeout := timeout
+		if tlsTimeout < 10*time.Second {
+			tlsTimeout = 10 * time.Second
+		}
+		return c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, tlsTimeout)
 	}
 
 	udpBudget := timeout
@@ -474,10 +479,11 @@ func performWSUpgrade(rawTCP net.Conn, rawURL string, timeout time.Duration) (ne
 			break
 		}
 	}
+	var streamReader io.Reader = conn
 	if br.Buffered() > 0 {
-		return &bufferedConn{Conn: conn, r: io.MultiReader(br, conn)}, nil
+		streamReader = io.MultiReader(br, conn)
 	}
-	return conn, nil
+	return newWSBinaryConn(conn, streamReader, true), nil
 }
 
 type bufferedConn struct {

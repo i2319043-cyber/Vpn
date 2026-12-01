@@ -230,5 +230,56 @@ func TestDualTransportTLSFallbackAndSQLiteBilling(t *testing.T) {
 	if err := st.RegisterOrVerifyDevice(renewedPeer.SubscriptionToken, "dev_4", "New Phone", "android", "2.2.0"); err != nil {
 		t.Fatalf("expected device 4 to succeed after reset: %v", err)
 	}
+
+	// 4. Test RFC 6455 Binary WebSocket (`ws://`) Upgrade Tunneling end-to-end
+	wsLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wsLn.Close()
+	go func() {
+		conn, err := wsLn.Accept()
+		if err != nil {
+			return
+		}
+		buf := make([]byte, 1024)
+		_, _ = conn.Read(buf)
+		_, _ = conn.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"))
+		srv.ServeHijackedStream(conn)
+	}()
+
+	cfgWS, _ := st.ExportClientProfile(renewedPeer.ID)
+	cfgWS.ServerEndpoint = "127.0.0.1:9"
+	cfgWS.TLSEndpoint = "ws://" + wsLn.Addr().String() + "/api/tunnel/ws"
+	addrWS, _ := netip.ParseAddr(cfgWS.AssignedIP)
+	wsCliTun := tun.NewVirtualTUN("cli-ws0", addrWS.As4(), cfgWS.MTU, false)
+	gotReply := make(chan []byte, 1)
+	wsCliTun.SetPacketSink(func(pkt []byte) {
+		select {
+		case gotReply <- pkt:
+		default:
+		}
+	})
+	wsCli, err := NewClient(cfgWS, "", wsCliTun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wsCli.Close()
+	if err := wsCli.Handshake(3 * time.Second); err != nil {
+		t.Fatalf("RFC 6455 WebSocket tunnel handshake failed: %v", err)
+	}
+	if err := wsCli.StartForwarding(); err != nil {
+		t.Fatal(err)
+	}
+	echoPayload := tun.BuildICMPEchoRequest(addrWS.As4(), prefix.Addr().As4(), 1, []byte("WS-TUNNEL-OK"))
+	wsCliTun.InjectPacket(echoPayload)
+	select {
+	case replyPkt := <-gotReply:
+		if len(replyPkt) < 28 {
+			t.Fatalf("short ICMP reply over WebSocket: %d", len(replyPkt))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ICMP echo reply over RFC 6455 WebSocket tunnel")
+	}
 }
 

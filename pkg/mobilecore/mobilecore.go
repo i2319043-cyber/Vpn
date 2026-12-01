@@ -219,7 +219,7 @@ func (m *MobileTunnel) StartWithFDAndMode(uriOrJSON string, endpointOverride str
 	}
 	cli.SetTransportMode(transportMode)
 
-	if err := cli.Handshake(5 * time.Second); err != nil {
+	if err := cli.Handshake(10 * time.Second); err != nil {
 		_ = cli.Close()
 		m.notify("ERROR", err.Error())
 		return err

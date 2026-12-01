@@ -182,8 +182,8 @@ func (s *Server) serveTLSClient(rawConn net.Conn) {
 	}
 }
 
-// ServeHijackedStream handles an HTTP 101 Upgraded stream (e.g. wss://.../api/tunnel/ws)
-// using the exact same length-prefixed AstraVPN encrypted framing.
+// ServeHijackedStream handles an HTTP 101 Upgraded WebSocket stream (e.g. wss://.../api/tunnel/ws)
+// using RFC 6455 binary WebSocket frames carrying length-prefixed AstraVPN encrypted packets.
 func (s *Server) ServeHijackedStream(rawConn net.Conn) {
-	s.serveTLSClient(rawConn)
+	s.serveTLSClient(newWSBinaryConn(rawConn, rawConn, false))
 }
