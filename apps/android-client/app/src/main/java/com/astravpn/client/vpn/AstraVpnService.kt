@@ -28,6 +28,8 @@ data class TunnelRuntimeStats(
     val transport: String = "auto",
     val rxBytes: Long = 0L,
     val txBytes: Long = 0L,
+    val rxBps: Long = 0L,
+    val txBps: Long = 0L,
     val uptimeSec: Long = 0L,
     val killSwitchActive: Boolean = false
 )
@@ -61,6 +63,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
     private var mobileTunnel: MobileTunnel? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
+    private var telemetryJob: Job? = null
 
     // Saved session desired config for automatic Wi-Fi <-> LTE reconnection
     private var activeAstraUri: String = ""
@@ -159,6 +162,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
             mobileTunnel?.startWithFDAndMode(astraUri, "", transportMode, pfd.fd.toLong())
             val negotiated = mobileTunnel?.activeTransport().orEmpty().uppercase()
             updateNotification("Защищено ($negotiated) · ${preview.assignedIP}")
+            startTelemetryLoop(preview.assignedIP, negotiated)
         } catch (e: Exception) {
             _runtimeState.value = TunnelRuntimeStats(
                 state = "ERROR",
@@ -192,7 +196,40 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
         }
     }
 
+    private fun startTelemetryLoop(assignedIp: String, negotiatedProto: String) {
+        telemetryJob?.cancel()
+        telemetryJob = serviceScope.launch {
+            var prevRx = mobileTunnel?.rxBytes ?: 0L
+            var prevTx = mobileTunnel?.txBytes ?: 0L
+            while (isActive && mobileTunnel?.isConnected == true) {
+                delay(1000)
+                val tun = mobileTunnel ?: break
+                val curRx = tun.rxBytes
+                val curTx = tun.txBytes
+                val dRx = (curRx - prevRx).coerceAtLeast(0L)
+                val dTx = (curTx - prevTx).coerceAtLeast(0L)
+                prevRx = curRx
+                prevTx = curTx
+
+                val cur = _runtimeState.value
+                _runtimeState.value = cur.copy(
+                    state = "CONNECTED",
+                    detail = "$assignedIp ($negotiatedProto)",
+                    transport = tun.activeTransport().ifEmpty { activeTransportMode },
+                    rxBytes = curRx,
+                    txBytes = curTx,
+                    rxBps = dRx,
+                    txBps = dTx,
+                    uptimeSec = tun.uptimeSeconds(),
+                    killSwitchActive = activeKillSwitch
+                )
+            }
+        }
+    }
+
     private fun stopTunnel() {
+        telemetryJob?.cancel()
+        telemetryJob = null
         mobileTunnel?.stop()
         runCatching { vpnInterface?.close() }
         vpnInterface = null

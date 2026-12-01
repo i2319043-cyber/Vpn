@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer Neon Cyber Shield -->
+    <path
+        android:pathData="M54,23 L78,33.5 L78,52 C78,68.8 67.8,81.4 54,86.5 C40.2,81.4 30,68.8 30,52 L30,33.5 Z"
+        android:strokeWidth="3.2">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="30"
+                android:startY="23"
+                android:endX="78"
+                android:endY="86"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#3306B6D4" />
+                <item android:offset="1.0" android:color="#3310B981" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="30"
+                android:startY="23"
+                android:endX="78"
+                android:endY="86"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#22D3EE" />
+                <item android:offset="0.5" android:color="#38BDF8" />
+                <item android:offset="1.0" android:color="#34D399" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Astra Star / Lightning Tunnel Core -->
+    <path
+        android:pathData="M56.5,35 L43,55.5 L53,55.5 L51.5,73 L65,52.5 L55,52.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="43"
+                android:startY="35"
+                android:endX="65"
+                android:endY="73"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#ECFEFF" />
+                <item android:offset="0.5" android:color="#67E8F9" />
+                <item android:offset="1.0" android:color="#34D399" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

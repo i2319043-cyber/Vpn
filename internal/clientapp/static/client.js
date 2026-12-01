@@ -3,6 +3,11 @@
   let currentManifest = null;
   let selectedNode = null;
   let isConnected = false;
+  let transportMode = "auto";
+  let prevRx = 0;
+  let prevTx = 0;
+  const rxHist = new Array(32).fill(0);
+  const txHist = new Array(32).fill(0);
 
   const $ = (id) => document.getElementById(id);
 
@@ -36,14 +41,84 @@
     return data;
   }
 
+  function switchTab(tabName) {
+    document.querySelectorAll(".mob-tab").forEach((el) => el.classList.remove("active"));
+    document.querySelectorAll(".mob-nav-btn").forEach((b) => b.classList.remove("active"));
+    $(`mob-tab-${tabName}`).classList.add("active");
+    document.querySelector(`.mob-nav-btn[data-mobtab="${tabName}"]`).classList.add("active");
+  }
+
+  document.querySelectorAll(".mob-nav-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.mobtab));
+  });
+
+  $("selected-node-card").addEventListener("click", () => switchTab("locations"));
+
+  // Segmented Transport Mode
+  document.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      transportMode = btn.dataset.mode;
+      $("power-sublabel").textContent =
+        transportMode === "tls" ? "TLS 1.3 STEALTH" : transportMode === "udp" ? "UDP TURBO" : "AUTO DUAL-CORE";
+      if (isConnected) await connectSelectedNode();
+    });
+  });
+
+  function drawSparkline() {
+    const canvas = $("sparkline-canvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.12)";
+    ctx.lineWidth = 1;
+    [h * 0.35, h * 0.7].forEach((y) => {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    });
+
+    const maxVal = Math.max(512, ...rxHist, ...txHist) * 1.15;
+    const plot = (arr, stroke, fill) => {
+      const step = w / (arr.length - 1);
+      ctx.beginPath();
+      arr.forEach((v, i) => {
+        const x = i * step;
+        const y = h - 4 - (v / maxVal) * (h - 10);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.lineTo(w, h);
+      ctx.lineTo(0, h);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+    };
+
+    plot(rxHist, "#34d399", "rgba(52, 211, 153, 0.2)");
+    plot(txHist, "#22d3ee", "rgba(34, 211, 238, 0.15)");
+  }
+
   function renderNodes() {
-    const box = $("nodes-list");
-    if (!currentManifest || !currentManifest.nodes || currentManifest.nodes.length === 0) {
-      box.innerHTML = `<div class="empty-nodes">Нажмите «Ключ», чтобы активировать подписку <code>sub_...</code></div>`;
-      return;
+    if (selectedNode) {
+      $("cur-node-flag").textContent = flagEmoji(selectedNode.country_code);
+      $("cur-node-name").textContent = selectedNode.name;
+      $("cur-node-meta").textContent = `${selectedNode.region} · Нагрузка ${selectedNode.load_percent}% · ${selectedNode.latency_ms} ms`;
     }
 
-    box.innerHTML = currentManifest.nodes
+    const box = $("nodes-list");
+    const nodes = (currentManifest && currentManifest.nodes) || [];
+    $("nav-loc-label").textContent = nodes.length ? `Локации (${nodes.length})` : "Локации";
+
+    box.innerHTML = nodes
       .map((n) => {
         const sel = selectedNode && selectedNode.id === n.id ? "selected" : "";
         return `
@@ -52,7 +127,7 @@
               <span class="node-flag">${flagEmoji(n.country_code)}</span>
               <div>
                 <div class="node-title">${n.name}</div>
-                <div class="node-sub">${n.region} · Нагрузка ${n.load_percent}%</div>
+                <div class="node-sub">${n.region} · Загрузка ${n.load_percent}%</div>
               </div>
             </div>
             <div class="node-ping">${n.latency_ms} ms</div>
@@ -62,13 +137,12 @@
 
     box.querySelectorAll(".node-card").forEach((el) => {
       el.addEventListener("click", async () => {
-        const picked = currentManifest.nodes.find((x) => x.id === el.dataset.nodeId);
+        const picked = nodes.find((x) => x.id === el.dataset.nodeId);
         if (!picked) return;
         selectedNode = picked;
         renderNodes();
-        if (isConnected) {
-          await connectSelectedNode();
-        }
+        switchTab("tunnel");
+        if (isConnected) await connectSelectedNode();
       });
     });
   }
@@ -76,13 +150,11 @@
   async function loadSubscription(token) {
     const manifest = await appApi("/api/app/subscription", {
       method: "POST",
-      body: JSON.stringify({
-        control_plane_url: controlPlaneURL,
-        token,
-      }),
+      body: JSON.stringify({ control_plane_url: controlPlaneURL, token }),
     });
     currentManifest = manifest;
-    $("sub-user-badge").textContent = `${manifest.user_name} · VIP ${manifest.assigned_ip}`;
+    $("prof-name").textContent = manifest.user_name;
+    $("prof-vip").textContent = `Туннельный IP: ${manifest.assigned_ip}`;
     selectedNode =
       manifest.nodes.find((n) => n.id === manifest.recommended_node_id) || manifest.nodes[0] || null;
     renderNodes();
@@ -91,15 +163,14 @@
 
   async function connectSelectedNode() {
     if (!selectedNode) {
-      $("sub-drawer").classList.remove("hidden");
+      switchTab("profile");
       return;
     }
-    $("power-label").textContent = "СОЕДИНЕНИЕ...";
-    const transportMode = $("transport-select") ? $("transport-select").value : "auto";
+    $("power-label").textContent = "СВЯЗЬ...";
     const splitApps = Array.from(document.querySelectorAll(".split-cb:checked")).map((el) => el.value);
-    const killSwitch = $("kill-switch-cb") ? $("kill-switch-cb").checked : true;
+    const killSwitch = $("kill-switch-cb").checked;
     try {
-      const res = await appApi("/api/app/connect", {
+      await appApi("/api/app/connect", {
         method: "POST",
         body: JSON.stringify({
           astra_uri: selectedNode.astra_uri,
@@ -112,7 +183,6 @@
         }),
       });
       await pollStatus();
-      $("tel-rtt").textContent = `${res.rtt_ms.toFixed(2)} ms`;
     } catch (err) {
       alert(`Ошибка подключения: ${err.message}`);
       await pollStatus();
@@ -129,57 +199,24 @@
   });
 
   $("ping-burst-btn").addEventListener("click", async () => {
-    try {
-      const res = await appApi("/api/app/ping", { method: "POST" });
-      $("tel-rx").textContent = formatBytes(res.rx_bytes);
-      $("tel-tx").textContent = formatBytes(res.tx_bytes);
-      if (res.avg_rtt_ms > 0) {
-        $("tel-rtt").textContent = `${res.avg_rtt_ms.toFixed(2)} ms`;
-      }
-    } catch (err) {
-      alert(err.message);
-    }
+    await appApi("/api/app/ping", { method: "POST" }).catch(() => {});
+    await pollStatus();
   });
 
-  function updateSplitButtonCount() {
-    if (!$("toggle-split-btn")) return;
+  function syncSplitBadge() {
     const cnt = document.querySelectorAll(".split-cb:checked").length;
-    $("toggle-split-btn").textContent = `Приложения (${cnt})`;
+    $("banks-count").textContent = cnt;
+    $("prof-split-count").textContent = `${cnt} прил. ›`;
   }
-  updateSplitButtonCount();
+  syncSplitBadge();
 
-  if ($("toggle-split-btn")) {
-    $("toggle-split-btn").addEventListener("click", () => {
-      $("split-drawer").classList.toggle("hidden");
-    });
-  }
-  if ($("close-split-btn")) {
-    $("close-split-btn").addEventListener("click", () => {
-      $("split-drawer").classList.add("hidden");
-    });
-  }
-  if ($("save-split-btn")) {
-    $("save-split-btn").addEventListener("click", async () => {
-      updateSplitButtonCount();
-      $("split-drawer").classList.add("hidden");
-      if (isConnected) {
-        await connectSelectedNode();
-      }
-    });
-  }
-  if ($("transport-select")) {
-    $("transport-select").addEventListener("change", async () => {
-      if (isConnected) {
-        await connectSelectedNode();
-      }
-    });
-  }
-
-  $("toggle-sub-drawer").addEventListener("click", () => {
-    $("sub-drawer").classList.toggle("hidden");
-  });
-  $("close-drawer-btn").addEventListener("click", () => {
-    $("sub-drawer").classList.add("hidden");
+  $("open-banks-btn").addEventListener("click", () => $("split-drawer").classList.remove("hidden"));
+  $("prof-open-split").addEventListener("click", () => $("split-drawer").classList.remove("hidden"));
+  $("close-split-btn").addEventListener("click", () => $("split-drawer").classList.add("hidden"));
+  $("save-split-btn").addEventListener("click", async () => {
+    syncSplitBadge();
+    $("split-drawer").classList.add("hidden");
+    if (isConnected) await connectSelectedNode();
   });
 
   $("sub-form").addEventListener("submit", async (e) => {
@@ -187,7 +224,7 @@
     $("sub-error").classList.add("hidden");
     try {
       await loadSubscription($("sub-token-input").value.trim());
-      $("sub-drawer").classList.add("hidden");
+      switchTab("tunnel");
     } catch (err) {
       $("sub-error").textContent = err.message;
       $("sub-error").classList.remove("hidden");
@@ -198,40 +235,64 @@
     try {
       const st = await appApi("/api/app/status");
       isConnected = !!st.connected;
+      const orbWrap = document.querySelector(".orb-wrap");
+
       if (isConnected) {
-        const protoTag = (st.transport || "udp").toUpperCase();
-        $("conn-pill").textContent = `Защищено (${protoTag}) · ${st.node_name || "AstraVPN"}`;
-        $("conn-pill").className = "conn-pill connected";
+        const proto = (st.transport || "udp").toUpperCase();
+        const curRx = st.rx_bytes || 0;
+        const curTx = st.tx_bytes || 0;
+        const dRx = Math.max(0, curRx - prevRx);
+        const dTx = Math.max(0, curTx - prevTx);
+        prevRx = curRx;
+        prevTx = curTx;
+
+        rxHist.shift(); rxHist.push(dRx);
+        txHist.shift(); txHist.push(dTx);
+
+        $("brand-icon").classList.add("connected");
+        $("proto-chip").textContent = proto;
+        $("proto-chip").classList.add("connected");
+        $("sub-user-badge").textContent = "Шифрование X25519 + AES-256-GCM активно";
         $("conn-timer").textContent = formatHMS(st.uptime_seconds || 0);
-        $("conn-vip").textContent = `VIP: ${st.assigned_ip} · ${protoTag === "TLS" ? "TLS 1.3 Anti-DPI" : "UDP AES-256-GCM"}`;
+        $("conn-timer").classList.add("connected");
+        $("conn-vip").textContent = `VIP · ${st.assigned_ip} (${proto === "TLS" ? "TLS 1.3 Anti-DPI" : "UDP Turbo"})`;
+
+        orbWrap.classList.add("connected");
         $("power-btn").classList.add("connected");
-        $("orb-ring").classList.add("active");
-        $("power-label").textContent = "ОТКЛЮЧИТЬ";
+        $("power-label").textContent = "ЗАЩИЩЕНО";
         $("vpn-key-badge").classList.remove("hidden");
         $("ping-burst-btn").classList.remove("hidden");
-        $("tel-rx").textContent = formatBytes(st.rx_bytes);
-        $("tel-tx").textContent = formatBytes(st.tx_bytes);
-        if (st.rtt_ms > 0) {
-          $("tel-rtt").textContent = `${st.rtt_ms.toFixed(2)} ms`;
-        }
+
+        $("tel-rx-speed").textContent = `${formatBytes(dRx)}/s`;
+        $("tel-tx-speed").textContent = `${formatBytes(dTx)}/s`;
+        $("tel-rx-total").textContent = `Всего: ${formatBytes(curRx)}`;
+        $("tel-tx-total").textContent = `Всего: ${formatBytes(curTx)}`;
       } else {
-        $("conn-pill").textContent = "Туннель отключён";
-        $("conn-pill").className = "conn-pill disconnected";
+        prevRx = 0; prevTx = 0;
+        rxHist.fill(0); txHist.fill(0);
+        $("brand-icon").classList.remove("connected");
+        $("proto-chip").textContent = "PRO v2";
+        $("proto-chip").classList.remove("connected");
+        $("sub-user-badge").textContent = "Защита трафика отключена";
         $("conn-timer").textContent = "00:00:00";
-        $("conn-vip").textContent = "Ваш трафик идёт напрямую";
+        $("conn-timer").classList.remove("connected");
+        $("conn-vip").textContent = "Нажмите сферу для мгновенной защиты";
+        orbWrap.classList.remove("connected");
         $("power-btn").classList.remove("connected");
-        $("orb-ring").classList.remove("active");
-        $("power-label").textContent = "ПОДКЛЮЧИТЬ";
+        $("power-label").textContent = "ПУСК";
         $("vpn-key-badge").classList.add("hidden");
         $("ping-burst-btn").classList.add("hidden");
-        $("tel-rtt").textContent = "—";
+        $("tel-rx-speed").textContent = "0 B/s";
+        $("tel-tx-speed").textContent = "0 B/s";
       }
+      drawSparkline();
     } catch {
       // ignore transient error
     }
   }
 
   async function init() {
+    drawSparkline();
     try {
       const boot = await appApi("/api/app/bootstrap");
       controlPlaneURL = boot.default_control_plane || "";
@@ -240,9 +301,7 @@
         $("sub-token-input").value = savedToken;
         await loadSubscription(savedToken).catch(() => {});
       }
-    } catch {
-      // ignore bootstrap error
-    }
+    } catch {}
     await pollStatus();
     setInterval(pollStatus, 1000);
   }
