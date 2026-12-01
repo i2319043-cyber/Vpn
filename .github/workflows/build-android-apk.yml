@@ -139,7 +139,6 @@ jobs:
 
   live-demo-server:
     name: Temporary Live Cloud Demo Server (Real Linux TUN + HTTPS/WSS)
-    needs: build-apk
     runs-on: ubuntu-latest
     timeout-minutes: 210
     concurrency:
@@ -183,28 +182,49 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=20 -R 80:localhost:8080 nokey@localhost.run > /tmp/lhr.log 2>&1 &
+          mkdir -p ~/.ssh
+          ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519 -q
+          # 1. Clean SSH reverse tunnel via localhost.run (*.lhr.life — NOT blocked by RU mobile DPI!)
+          ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=15 -i ~/.ssh/id_ed25519 -R 80:127.0.0.1:8080 nokey@localhost.run > /tmp/lhr.log 2>&1 &
 
+          # 2. Clean SSH reverse tunnel via Pinggy (*.pinggy.link — also NOT on Cloudflare!)
+          ssh -tt -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=15 -i ~/.ssh/id_ed25519 -R0:127.0.0.1:8080 a.pinggy.io > /tmp/pinggy.log 2>&1 &
+
+          # 3. Backup tunnel via Cloudflare
           curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared
           chmod +x /tmp/cloudflared
           /tmp/cloudflared tunnel --url http://127.0.0.1:8080 --no-autoupdate > /tmp/cfd.log 2>&1 &
 
           LIVE_URL=""
-          for i in $(seq 1 30); do
-            LHR_URL=$(grep -oE 'https://[a-z0-9]+\.lhr\.life' /tmp/lhr.log | head -n 1 || true)
-            CFD_URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cfd.log | head -n 1 || true)
+          LHR_URL=""
+          PINGGY_URL=""
+          CFD_URL=""
+          # Wait up to 24s specifically for non-Cloudflare tunnels (lhr.life / pinggy.link) first!
+          for i in $(seq 1 12); do
+            LHR_URL=$(tr -d '\r' < /tmp/lhr.log | grep -oE 'https://[a-z0-9-]+\.lhr\.life' | head -n 1 || true)
+            PINGGY_URL=$(tr -d '\r' < /tmp/pinggy.log | grep -oE 'https://[a-z0-9-]+\.[a-z0-9.-]*pinggy\.link' | head -n 1 || true)
             if [ -n "$LHR_URL" ]; then
               LIVE_URL="$LHR_URL"
               break
-            elif [ -n "$CFD_URL" ]; then
-              LIVE_URL="$CFD_URL"
+            elif [ -n "$PINGGY_URL" ]; then
+              LIVE_URL="$PINGGY_URL"
               break
             fi
             sleep 2
           done
 
+          CFD_URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cfd.log | head -n 1 || true)
+          if [ -z "$LIVE_URL" ]; then
+            LIVE_URL="$CFD_URL"
+          fi
+          BACKUP_URL="${PINGGY_URL:-$CFD_URL}"
+          if [ "$BACKUP_URL" = "$LIVE_URL" ]; then
+            BACKUP_URL="$CFD_URL"
+          fi
+
           if [ -z "$LIVE_URL" ]; then
             cat /tmp/lhr.log || true
+            cat /tmp/pinggy.log || true
             cat /tmp/cfd.log || true
             exit 1
           fi
@@ -212,6 +232,7 @@ jobs:
           LIVE_HOST="${LIVE_URL#https://}"
           WSS_ENDPOINT="wss://${LIVE_HOST}/api/tunnel/ws"
           echo "LIVE CLOUD DEMO URL: $LIVE_URL"
+          echo "BACKUP DEMO URL:     $BACKUP_URL"
           echo "LIVE WSS VPN TUNNEL: $WSS_ENDPOINT"
 
           TOK=$(curl -fsS -X POST http://127.0.0.1:8080/api/auth/login \
@@ -228,7 +249,7 @@ jobs:
 
           jq -n \
             --arg url "$LIVE_URL" \
-            --arg backup "${CFD_URL:-}" \
+            --arg backup "$BACKUP_URL" \
             --arg wss "$WSS_ENDPOINT" \
             --arg sub "$SUB_TOK" \
             --arg pass "admin" \

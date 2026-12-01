@@ -50,8 +50,8 @@ data class SubscriptionManifest(
 class SubscriptionRepository {
 
     companion object {
-        const val APP_VERSION_CODE = 5
-        const val APP_VERSION_NAME = "2.3.0"
+        const val APP_VERSION_CODE = 6
+        const val APP_VERSION_NAME = "2.3.1"
     }
 
     suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
@@ -73,17 +73,28 @@ class SubscriptionRepository {
                 } else break
             }
             if (conn.responseCode != 200) {
-                throw IllegalStateException("Облачный демо-сервер сейчас выключен (HTTP ${conn.responseCode})")
+                throw IllegalStateException("Облачный демо-сервер сейчас перезапускается (HTTP ${conn.responseCode})")
             }
             val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             val primary = j.optString("live_url")
             val backup = j.optString("backup_url")
             val subTok = j.optString("demo_sub_token")
-            val bestUrl = primary.ifBlank { backup }
-            if (bestUrl.isBlank() || subTok.isBlank()) {
+
+            // Probe primary (lhr.life / pinggy.link) first from current network so blocked Cloudflare is skipped
+            val reachable = listOf(primary, backup).firstOrNull { candidate ->
+                candidate.isNotBlank() && runCatching {
+                    val probe = (URL("$candidate/api/auth/status").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 4500
+                        readTimeout = 4500
+                    }
+                    probe.responseCode in 200..499
+                }.getOrDefault(false)
+            } ?: primary.ifBlank { backup }
+
+            if (reachable.isBlank() || subTok.isBlank()) {
                 throw IllegalStateException("Данные облачного демо-сервера не полные")
             }
-            bestUrl to subTok
+            reachable to subTok
         }
     }
 

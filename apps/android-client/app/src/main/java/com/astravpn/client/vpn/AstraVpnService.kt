@@ -148,7 +148,11 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
                 .filter { it.isNotEmpty() }
                 .forEach { dns -> builder.addDnsServer(dns) }
 
-            // Always exclude our own package control plane calls if needed, plus user's Split-Tunnel apps
+            // Always exclude our own VPN client package (`com.astravpn.client`) AND Admin app (`com.astravpn.admin`)
+            // from the virtual TUN route so DNS & Control Plane / handshake sockets never loop back into the unestablished TUN!
+            runCatching { builder.addDisallowedApplication(packageName) }
+            runCatching { builder.addDisallowedApplication("com.astravpn.admin") }
+
             disallowedPackages.forEach { pkg ->
                 runCatching { builder.addDisallowedApplication(pkg) }
             }
