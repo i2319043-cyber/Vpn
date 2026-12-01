@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.AstraAdmin" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+    <style name="Theme.AstraAdmin" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:windowBackground">@drawable/bg_admin_splash</item>
         <item name="android:statusBarColor">#06070F</item>
         <item name="android:navigationBarColor">#080B16</item>

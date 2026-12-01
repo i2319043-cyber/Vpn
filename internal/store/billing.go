@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -268,4 +269,274 @@ func (s *Store) ListOrders() ([]*PaymentOrder, float64) {
 		return out[i].CreatedAt.After(out[j].CreatedAt)
 	})
 	return out, revenueRUBEquiv
+}
+
+// --- Promo Codes, Telegram Broadcasts & Full Backup Snapshot ---
+
+// CreatePromoRequest defines parameters to issue a marketing promo code.
+type CreatePromoRequest struct {
+	Code            string `json:"code"`
+	BonusDays       int    `json:"bonus_days"`
+	DiscountPercent int    `json:"discount_percent"`
+	MaxUses         int    `json:"max_uses"`
+}
+
+// CreatePromoCode creates a new promo code (uppercase).
+func (s *Store) CreatePromoCode(req CreatePromoRequest) (*PromoCode, error) {
+	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	if code == "" {
+		return nil, errors.New("укажите код промокода")
+	}
+	if req.BonusDays <= 0 && req.DiscountPercent <= 0 {
+		return nil, errors.New("укажите бонусные дни или процент скидки")
+	}
+	if req.DiscountPercent > 100 {
+		req.DiscountPercent = 100
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, existing := range s.promos {
+		if existing.Code == code {
+			return nil, errors.New("такой промокод уже существует")
+		}
+	}
+
+	idTok, err := crypto.GenerateTokenBase64(6)
+	if err != nil {
+		return nil, err
+	}
+	pr := &PromoCode{
+		ID:              "prm_" + idTok,
+		Code:            code,
+		BonusDays:       req.BonusDays,
+		DiscountPercent: req.DiscountPercent,
+		MaxUses:         req.MaxUses,
+		Active:          true,
+		CreatedAt:       time.Now().UTC(),
+	}
+	s.promos[pr.ID] = pr
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	cp := *pr
+	return &cp, nil
+}
+
+// ListPromoCodes returns all promo codes newest first.
+func (s *Store) ListPromoCodes() []*PromoCode {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]*PromoCode, 0, len(s.promos))
+	for _, pr := range s.promos {
+		cp := *pr
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out
+}
+
+// DeletePromoCode removes a promo code by ID.
+func (s *Store) DeletePromoCode(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.promos[id]; !ok {
+		return errors.New("promo code not found")
+	}
+	delete(s.promos, id)
+	return s.saveLocked()
+}
+
+// RedeemPromoCode applies bonus days to a Telegram user's subscription once per peer.
+func (s *Store) RedeemPromoCode(telegramID int64, username, displayName, rawCode string) (*Peer, *PromoCode, error) {
+	code := strings.ToUpper(strings.TrimSpace(rawCode))
+	if code == "" {
+		return nil, nil, errors.New("пустой промокод")
+	}
+
+	s.mu.RLock()
+	existing, exists := s.byTelegramID[telegramID]
+	s.mu.RUnlock()
+
+	if !exists {
+		name := strings.TrimSpace(displayName)
+		if name == "" && username != "" {
+			name = "@" + strings.TrimPrefix(username, "@")
+		}
+		if name == "" {
+			name = fmt.Sprintf("TG-%d", telegramID)
+		}
+		created, err := s.CreatePeer(CreatePeerRequest{
+			Name:          name,
+			Note:          fmt.Sprintf("Telegram @%s (ID %d)", strings.TrimPrefix(username, "@"), telegramID),
+			ExpiresInDays: 0,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		s.mu.Lock()
+		if p, ok := s.peers[created.ID]; ok {
+			p.TelegramUserID = telegramID
+			p.TelegramUsername = strings.TrimPrefix(username, "@")
+			s.rebuildIndexesLocked()
+			_ = s.saveLocked()
+		}
+		s.mu.Unlock()
+		existing = created
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var matched *PromoCode
+	for _, pr := range s.promos {
+		if pr.Code == code {
+			matched = pr
+			break
+		}
+	}
+	if matched == nil || !matched.Active {
+		return nil, nil, errors.New("промокод не найден или завершён")
+	}
+	if matched.MaxUses > 0 && matched.UsedCount >= matched.MaxUses {
+		return nil, nil, errors.New("лимит активаций этого промокода исчерпан")
+	}
+
+	p := s.peers[existing.ID]
+	for _, pid := range matched.RedeemedPeerIDs {
+		if pid == p.ID {
+			return nil, nil, errors.New("вы уже активировали этот промокод")
+		}
+	}
+
+	if matched.BonusDays > 0 {
+		now := time.Now().UTC()
+		base := now
+		if p.ExpiresAt != nil && p.ExpiresAt.After(now) {
+			base = *p.ExpiresAt
+		}
+		exp := base.Add(time.Duration(matched.BonusDays) * 24 * time.Hour)
+		p.ExpiresAt = &exp
+		p.Enabled = true
+	}
+
+	matched.UsedCount++
+	matched.RedeemedPeerIDs = append(matched.RedeemedPeerIDs, p.ID)
+	if err := s.saveLocked(); err != nil {
+		return nil, nil, err
+	}
+	cpP := *p
+	cpPr := *matched
+	return &cpP, &cpPr, nil
+}
+
+// CreateBroadcastTask queues a broadcast announcement to all Telegram-linked peers.
+func (s *Store) CreateBroadcastTask(message string) (*BroadcastTask, []int64, error) {
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		return nil, nil, errors.New("текст рассылки не может быть пустым")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var tgIDs []int64
+	seen := make(map[int64]bool)
+	for _, p := range s.peers {
+		if p.TelegramUserID != 0 && !seen[p.TelegramUserID] {
+			seen[p.TelegramUserID] = true
+			tgIDs = append(tgIDs, p.TelegramUserID)
+		}
+	}
+
+	idTok, err := crypto.GenerateTokenBase64(6)
+	if err != nil {
+		return nil, nil, err
+	}
+	bc := &BroadcastTask{
+		ID:              "bc_" + idTok,
+		Message:         msg,
+		TargetPeerCount: len(tgIDs),
+		Status:          "pending",
+		CreatedAt:       time.Now().UTC(),
+	}
+	s.broadcasts[bc.ID] = bc
+	if err := s.saveLocked(); err != nil {
+		return nil, nil, err
+	}
+	cp := *bc
+	return &cp, tgIDs, nil
+}
+
+// ListBroadcastTasks returns recent broadcast announcements newest first.
+func (s *Store) ListBroadcastTasks() []*BroadcastTask {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]*BroadcastTask, 0, len(s.broadcasts))
+	for _, bc := range s.broadcasts {
+		cp := *bc
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out
+}
+
+// ClaimPendingBroadcast marks the oldest pending broadcast as "sent" and returns it with target Telegram IDs.
+func (s *Store) ClaimPendingBroadcast() (*BroadcastTask, []int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var oldest *BroadcastTask
+	for _, bc := range s.broadcasts {
+		if bc.Status == "pending" {
+			if oldest == nil || bc.CreatedAt.Before(oldest.CreatedAt) {
+				oldest = bc
+			}
+		}
+	}
+	if oldest == nil {
+		return nil, nil
+	}
+
+	var tgIDs []int64
+	seen := make(map[int64]bool)
+	for _, p := range s.peers {
+		if p.TelegramUserID != 0 && !seen[p.TelegramUserID] {
+			seen[p.TelegramUserID] = true
+			tgIDs = append(tgIDs, p.TelegramUserID)
+		}
+	}
+
+	now := time.Now().UTC()
+	oldest.Status = "sent"
+	oldest.SentCount = len(tgIDs)
+	oldest.CompletedAt = &now
+	_ = s.saveLocked()
+
+	cp := *oldest
+	return &cp, tgIDs
+}
+
+// ExportBackupSnapshot returns the complete portable JSON snapshot of settings, peers, nodes, orders, promos, and broadcasts.
+func (s *Store) ExportBackupSnapshot() ([]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	payload := map[string]any{
+		"backup_version": 2,
+		"exported_at":    time.Now().UTC(),
+		"storage_engine": s.StorageEngine(),
+		"settings":       s.settings,
+		"peers":          s.peers,
+		"nodes":          s.nodes,
+		"orders":         s.orders,
+		"promos":         s.promos,
+		"broadcasts":     s.broadcasts,
+	}
+	return json.MarshalIndent(payload, "", "  ")
 }

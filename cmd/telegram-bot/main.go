@@ -121,6 +121,8 @@ func main() {
 	stopCh := make(chan os.Signal, 1)
 	signal.Notify(stopCh, syscall.SIGINT, syscall.SIGTERM)
 
+	go svc.pollBroadcastQueue(stopCh)
+
 	var offset int64
 	for {
 		select {
@@ -439,11 +441,46 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 
 	if upd.Message != nil {
 		chatID := upd.Message.Chat.ID
+		txt := strings.TrimSpace(upd.Message.Text)
+		if strings.HasPrefix(strings.ToLower(txt), "/promo ") {
+			promoCode := strings.TrimSpace(txt[7:])
+			raw, code, err := b.cpRequest(http.MethodPost, "/api/billing/v1/promo/redeem", map[string]any{
+				"telegram_user_id": upd.Message.From.ID,
+				"username":         upd.Message.From.Username,
+				"display_name":     upd.Message.From.FirstName,
+				"code":             promoCode,
+			})
+			if err != nil || code != http.StatusOK {
+				var errObj struct {
+					Error string `json:"error"`
+				}
+				_ = json.Unmarshal(raw, &errObj)
+				b.sendMessage(chatID, "⚠️ "+nonEmptyStr(errObj.Error, "Не удалось применить промокод"), b.mainMenuKeyboard())
+				return
+			}
+			var res struct {
+				Peer struct {
+					SubscriptionToken string `json:"subscription_token"`
+				} `json:"peer"`
+				Promo struct {
+					Code      string `json:"code"`
+					BonusDays int    `json:"bonus_days"`
+				} `json:"promo"`
+			}
+			_ = json.Unmarshal(raw, &res)
+			b.sendMessage(chatID, fmt.Sprintf(
+				"🎁 <b>Промокод %s активирован!</b>\nНачислено бонусных дней: <b>+%d дн.</b>\nВаш ключ: <code>%s</code>",
+				res.Promo.Code, res.Promo.BonusDays, res.Peer.SubscriptionToken,
+			), b.mainMenuKeyboard())
+			return
+		}
+
 		welcome := "🛡 <b>AstraVPN — Кибер-защита нового поколения</b>\n\n" +
 			"• Протокол с автообходом блокировок (UDP + TLS 1.3 Stealth)\n" +
 			"• YouTube 4K, Instagram, звонки и игры на максимальной скорости\n" +
 			"• Банки, такси и Госуслуги работают напрямую без выключения VPN\n" +
-			"• До 3 устройств одновременно на одной подписке\n\n" +
+			"• До 3 устройств одновременно на одной подписке\n" +
+			"• Промокод можно ввести командой <code>/promo КОД</code>\n\n" +
 			"Выберите действие в меню ниже:"
 		b.sendMessage(chatID, welcome, b.mainMenuKeyboard())
 		return
@@ -605,6 +642,36 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 				ord.PlanName, ord.Amount, ord.Currency, ord.ID,
 			)
 			b.sendMessage(chatID, msg, kb)
+		}
+	}
+}
+
+func (b *BotService) pollBroadcastQueue(stopCh <-chan os.Signal) {
+	ticker := time.NewTicker(6 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			raw, code, err := b.cpRequest(http.MethodPost, "/api/broadcasts/claim", nil)
+			if err != nil || code != http.StatusOK {
+				continue
+			}
+			var res struct {
+				Broadcast *struct {
+					ID      string `json:"id"`
+					Message string `json:"message"`
+				} `json:"broadcast"`
+				TelegramIDs []int64 `json:"telegram_ids"`
+			}
+			if json.Unmarshal(raw, &res) == nil && res.Broadcast != nil && len(res.TelegramIDs) > 0 {
+				log.Printf("Sending admin broadcast %s to %d Telegram users", res.Broadcast.ID, len(res.TelegramIDs))
+				for _, tgID := range res.TelegramIDs {
+					b.sendMessage(tgID, "📢 <b>Объявление AstraVPN</b>\n\n"+res.Broadcast.Message, b.mainMenuKeyboard())
+					time.Sleep(50 * time.Millisecond)
+				}
+			}
 		}
 	}
 }

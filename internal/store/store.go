@@ -134,10 +134,12 @@ type ServerSettings struct {
 }
 
 type persistedState struct {
-	Settings ServerSettings           `json:"settings"`
-	Peers    map[string]*Peer         `json:"peers"`
-	Nodes    map[string]*VPNNode      `json:"nodes,omitempty"`
-	Orders   map[string]*PaymentOrder `json:"orders,omitempty"`
+	Settings   ServerSettings            `json:"settings"`
+	Peers      map[string]*Peer          `json:"peers"`
+	Nodes      map[string]*VPNNode       `json:"nodes,omitempty"`
+	Orders     map[string]*PaymentOrder  `json:"orders,omitempty"`
+	Promos     map[string]*PromoCode     `json:"promos,omitempty"`
+	Broadcasts map[string]*BroadcastTask `json:"broadcasts,omitempty"`
 }
 
 // ClientProfileConfig is the portable JSON/AstraURI config exported for a specific server location.
@@ -260,6 +262,8 @@ type Store struct {
 	peers        map[string]*Peer
 	nodes        map[string]*VPNNode
 	orders       map[string]*PaymentOrder
+	promos       map[string]*PromoCode
+	broadcasts   map[string]*BroadcastTask
 	byShortID    map[[8]byte]*Peer
 	byIP         map[[4]byte]*Peer
 	bySubToken   map[string]*Peer
@@ -278,6 +282,8 @@ func Open(filePath string, defaultUDPAddr string, defaultAdminPassword string) (
 		peers:        make(map[string]*Peer),
 		nodes:        make(map[string]*VPNNode),
 		orders:       make(map[string]*PaymentOrder),
+		promos:       make(map[string]*PromoCode),
+		broadcasts:   make(map[string]*BroadcastTask),
 		byShortID:    make(map[[8]byte]*Peer),
 		byIP:         make(map[[4]byte]*Peer),
 		bySubToken:   make(map[string]*Peer),
@@ -323,6 +329,12 @@ func Open(filePath string, defaultUDPAddr string, defaultAdminPassword string) (
 		}
 		if ps.Orders != nil {
 			s.orders = ps.Orders
+		}
+		if ps.Promos != nil {
+			s.promos = ps.Promos
+		}
+		if ps.Broadcasts != nil {
+			s.broadcasts = ps.Broadcasts
 		}
 		migrated := s.ensurePeerTokensAndLocalNodeLocked()
 		s.rebuildIndexesLocked()
@@ -488,10 +500,12 @@ func (s *Store) saveLocked() error {
 		return s.saveToSQLiteLocked()
 	}
 	ps := persistedState{
-		Settings: s.settings,
-		Peers:    s.peers,
-		Nodes:    s.nodes,
-		Orders:   s.orders,
+		Settings:   s.settings,
+		Peers:      s.peers,
+		Nodes:      s.nodes,
+		Orders:     s.orders,
+		Promos:     s.promos,
+		Broadcasts: s.broadcasts,
 	}
 	data, err := json.MarshalIndent(ps, "", "  ")
 	if err != nil {
@@ -976,9 +990,11 @@ type UpdatePeerRequest struct {
 	Note            *string  `json:"note,omitempty"`
 	Enabled         *bool    `json:"enabled,omitempty"`
 	TrafficLimitGB  *float64 `json:"traffic_limit_gb,omitempty"`
+	MaxDevices      *int     `json:"max_devices,omitempty"`
 	ResetTraffic    bool     `json:"reset_traffic,omitempty"`
 	MorphingEnabled *bool    `json:"morphing_enabled,omitempty"`
-	ExpiresInDays   *int     `json:"expires_in_days,omitempty"`
+	ExpiresInDays   *int     `json:"expires_in_days,omitempty"` // Sets expiry relative to now (<=0 makes unlimited)
+	ExtendDays      *int     `json:"extend_days,omitempty"`     // Stacks +N days onto existing active expiry (or from now if expired)
 }
 
 // UpdatePeer updates a peer and saves changes to disk.
@@ -1005,6 +1021,9 @@ func (s *Store) UpdatePeer(id string, req UpdatePeerRequest) (*Peer, error) {
 	if req.TrafficLimitGB != nil && *req.TrafficLimitGB >= 0 {
 		p.TrafficLimitGB = *req.TrafficLimitGB
 	}
+	if req.MaxDevices != nil && *req.MaxDevices >= 1 && *req.MaxDevices <= 50 {
+		p.MaxDevices = *req.MaxDevices
+	}
 	if req.ResetTraffic {
 		p.BytesRx = 0
 		p.BytesTx = 0
@@ -1019,6 +1038,16 @@ func (s *Store) UpdatePeer(id string, req UpdatePeerRequest) (*Peer, error) {
 			t := time.Now().UTC().Add(time.Duration(*req.ExpiresInDays) * 24 * time.Hour)
 			p.ExpiresAt = &t
 		}
+	}
+	if req.ExtendDays != nil && *req.ExtendDays > 0 {
+		now := time.Now().UTC()
+		base := now
+		if p.ExpiresAt != nil && p.ExpiresAt.After(now) {
+			base = *p.ExpiresAt
+		}
+		t := base.Add(time.Duration(*req.ExtendDays) * 24 * time.Hour)
+		p.ExpiresAt = &t
+		p.Enabled = true
 	}
 
 	if err := s.saveLocked(); err != nil {
@@ -1165,6 +1194,10 @@ const (
 	CurrentAndroidVersionCode = 4
 	CurrentAndroidVersionName = "2.2.0"
 	DefaultApkDownloadURL     = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Android.apk"
+
+	CurrentAdminVersionCode = 2
+	CurrentAdminVersionName = "2.0.0"
+	DefaultAdminApkURL      = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Admin.apk"
 )
 
 // RegisterOrVerifyDevice enforces the per-subscription device limit (default 3 smartphones/devices).

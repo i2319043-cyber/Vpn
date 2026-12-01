@@ -32,6 +32,30 @@ type PaymentOrder struct {
 	PaidAt            *time.Time `json:"paid_at,omitempty"`
 }
 
+// PromoCode defines a discount or bonus-days coupon managed from the Admin Panel.
+type PromoCode struct {
+	ID              string    `json:"id"`
+	Code            string    `json:"code"`             // Uppercase code, e.g. "START50"
+	BonusDays       int       `json:"bonus_days"`       // Free extra days granted when redeemed
+	DiscountPercent int       `json:"discount_percent"` // 0..100 discount on paid plans
+	MaxUses         int       `json:"max_uses"`         // 0 = unlimited
+	UsedCount       int       `json:"used_count"`
+	RedeemedPeerIDs []string  `json:"redeemed_peer_ids,omitempty"`
+	Active          bool      `json:"active"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+// BroadcastTask represents a Telegram announcement queued from the Admin Panel to all Telegram bot subscribers.
+type BroadcastTask struct {
+	ID              string     `json:"id"`
+	Message         string     `json:"message"`
+	TargetPeerCount int        `json:"target_peer_count"`
+	SentCount       int        `json:"sent_count"`
+	Status          string     `json:"status"` // "pending", "sent"
+	CreatedAt       time.Time  `json:"created_at"`
+	CompletedAt     *time.Time `json:"completed_at,omitempty"`
+}
+
 // DefaultTariffPlans returns standard VPN monetization tiers.
 func DefaultTariffPlans() []TariffPlan {
 	return []TariffPlan{

@@ -41,6 +41,17 @@ func openSQLiteDB(dbPath string) (*sql.DB, error) {
 		created_at INTEGER NOT NULL,
 		val_json TEXT NOT NULL
 	);
+	CREATE TABLE IF NOT EXISTS promos (
+		id TEXT PRIMARY KEY,
+		code TEXT NOT NULL,
+		val_json TEXT NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS broadcasts (
+		id TEXT PRIMARY KEY,
+		status TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		val_json TEXT NOT NULL
+	);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
@@ -112,6 +123,32 @@ func (s *Store) loadFromSQLiteLocked() (bool, error) {
 		}
 	}
 
+	if promoRows, err := s.db.Query(`SELECT val_json FROM promos`); err == nil {
+		defer promoRows.Close()
+		for promoRows.Next() {
+			var raw string
+			if promoRows.Scan(&raw) == nil {
+				var pr PromoCode
+				if json.Unmarshal([]byte(raw), &pr) == nil {
+					s.promos[pr.ID] = &pr
+				}
+			}
+		}
+	}
+
+	if bcRows, err := s.db.Query(`SELECT val_json FROM broadcasts ORDER BY created_at DESC LIMIT 100`); err == nil {
+		defer bcRows.Close()
+		for bcRows.Next() {
+			var raw string
+			if bcRows.Scan(&raw) == nil {
+				var bc BroadcastTask
+				if json.Unmarshal([]byte(raw), &bc) == nil {
+					s.broadcasts[bc.ID] = &bc
+				}
+			}
+		}
+	}
+
 	return true, nil
 }
 
@@ -155,6 +192,25 @@ func (s *Store) saveToSQLiteLocked() error {
 		raw, _ := json.Marshal(o)
 		if _, err := tx.Exec(`INSERT OR REPLACE INTO orders(id, telegram_id, status, created_at, val_json) VALUES (?, ?, ?, ?, ?)`,
 			o.ID, o.TelegramUserID, o.Status, o.CreatedAt.Unix(), string(raw)); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.Exec(`DELETE FROM promos`); err != nil {
+		return err
+	}
+	for _, pr := range s.promos {
+		raw, _ := json.Marshal(pr)
+		if _, err := tx.Exec(`INSERT INTO promos(id, code, val_json) VALUES (?, ?, ?)`,
+			pr.ID, pr.Code, string(raw)); err != nil {
+			return err
+		}
+	}
+
+	for _, bc := range s.broadcasts {
+		raw, _ := json.Marshal(bc)
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO broadcasts(id, status, created_at, val_json) VALUES (?, ?, ?, ?)`,
+			bc.ID, bc.Status, bc.CreatedAt.Unix(), string(raw)); err != nil {
 			return err
 		}
 	}

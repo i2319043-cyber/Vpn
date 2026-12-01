@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -46,10 +47,11 @@ func NewServer(st *store.Store, vpn *engine.Server, disableAuth bool) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// 1. Public Client App Subscription & Device Binding API (used by Android / iOS / Desktop client apps)
+	// 1. Public Client & Admin App Update API
 	mux.HandleFunc("GET /api/client/v1/subscription/{token}", s.handleClientSubscription)
 	mux.HandleFunc("POST /api/client/v1/subscription/{token}/devices/reset", s.handleClientResetDevices)
 	mux.HandleFunc("GET /api/client/v1/app-update", s.handleClientAppUpdate)
+	mux.HandleFunc("GET /api/admin/v1/app-update", s.handleAdminAppUpdate)
 
 	// 2. Remote VPN Node Agent Sync & Heartbeat API (used by cmd/vpn-node on secondary VPS locations)
 	mux.HandleFunc("POST /api/node/v1/sync", s.handleNodeAgentSync)
@@ -58,6 +60,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/billing/v1/plans", s.handleBillingPlans)
 	mux.HandleFunc("GET /api/billing/v1/user", s.requireAuth(s.handleBotUserStatus))
 	mux.HandleFunc("POST /api/billing/v1/trial", s.requireAuth(s.handleBotActivateTrial))
+	mux.HandleFunc("POST /api/billing/v1/promo/redeem", s.requireAuth(s.handleBotRedeemPromo))
 	mux.HandleFunc("POST /api/billing/v1/orders", s.requireAuth(s.handleBotCreateOrder))
 	mux.HandleFunc("POST /api/billing/v1/webhook/{provider}", s.handlePaymentWebhook)
 
@@ -69,6 +72,13 @@ func (s *Server) Handler() http.Handler {
 	// 5. Protected Admin Panel API endpoints
 	mux.HandleFunc("GET /api/overview", s.requireAuth(s.handleOverview))
 	mux.HandleFunc("GET /api/orders", s.requireAuth(s.handleAdminListOrders))
+	mux.HandleFunc("GET /api/promos", s.requireAuth(s.handleListPromos))
+	mux.HandleFunc("POST /api/promos", s.requireAuth(s.handleCreatePromo))
+	mux.HandleFunc("DELETE /api/promos/{id}", s.requireAuth(s.handleDeletePromo))
+	mux.HandleFunc("GET /api/broadcasts", s.requireAuth(s.handleListBroadcasts))
+	mux.HandleFunc("POST /api/broadcasts", s.requireAuth(s.handleCreateBroadcast))
+	mux.HandleFunc("POST /api/broadcasts/claim", s.requireAuth(s.handleBotClaimBroadcast))
+	mux.HandleFunc("GET /api/backup/export", s.requireAuth(s.handleExportBackup))
 	mux.HandleFunc("GET /api/peers", s.requireAuth(s.handleListPeers))
 	mux.HandleFunc("POST /api/peers", s.requireAuth(s.handleCreatePeer))
 	mux.HandleFunc("PATCH /api/peers/{id}", s.requireAuth(s.handleUpdatePeer))
@@ -221,10 +231,23 @@ func (s *Server) handleClientAppUpdate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleAdminAppUpdate(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, store.AppUpdateInfo{
+		LatestVersionCode: store.CurrentAdminVersionCode,
+		LatestVersionName: store.CurrentAdminVersionName,
+		ApkDownloadURL:    store.DefaultAdminApkURL,
+		ReleaseNotes:      "CRM-продление подписок, биометрия (отпечаток), живые графики, промокоды, рассылка в Telegram и бэкап базы",
+	})
+}
+
 func (s *Server) handleAdminResetPeerDevices(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	var body struct {
+		DeviceID string `json:"device_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
 	s.vpnEngine.KickPeer(id, "devices unbound by administrator")
-	p, err := s.store.ResetPeerDevices(id, "")
+	p, err := s.store.ResetPeerDevices(id, body.DeviceID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
@@ -363,6 +386,11 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 	orders, revenueRUB := s.store.ListOrders()
 
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	ramAllocMB := float64(mem.Alloc) / (1024 * 1024)
+	ramSysMB := float64(mem.Sys) / (1024 * 1024)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"server_name":         settings.ServerName,
 		"public_endpoint":     settings.PublicEndpoint,
@@ -378,6 +406,10 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"tun_mode":            tunMode,
 		"started_at":          startedAt,
 		"uptime_seconds":      int64(time.Since(startedAt).Seconds()),
+		"cpu_cores":           runtime.NumCPU(),
+		"goroutines":          runtime.NumGoroutine(),
+		"ram_alloc_mb":        ramAllocMB,
+		"ram_sys_mb":          ramSysMB,
 		"total_peers":         len(peers),
 		"enabled_peers":       enabledCount,
 		"total_nodes":         len(nodes),
@@ -685,6 +717,103 @@ func (s *Server) handleSelfTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"report": report})
+}
+
+func (s *Server) handleListPromos(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"promos": s.store.ListPromoCodes(),
+	})
+}
+
+func (s *Server) handleCreatePromo(w http.ResponseWriter, r *http.Request) {
+	var req store.CreatePromoRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
+	pr, err := s.store.CreatePromoCode(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"promo": pr})
+}
+
+func (s *Server) handleDeletePromo(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.DeletePromoCode(id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleBotRedeemPromo(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TelegramUserID int64  `json:"telegram_user_id"`
+		Username       string `json:"username"`
+		DisplayName    string `json:"display_name"`
+		Code           string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
+	peer, promo, err := s.store.RedeemPromoCode(body.TelegramUserID, body.Username, body.DisplayName, body.Code)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"peer":  s.toPeerView(peer),
+		"promo": promo,
+	})
+}
+
+func (s *Server) handleListBroadcasts(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"broadcasts": s.store.ListBroadcastTasks(),
+	})
+}
+
+func (s *Server) handleCreateBroadcast(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
+	bc, tgIDs, err := s.store.CreateBroadcastTask(body.Message)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"broadcast":    bc,
+		"telegram_ids": tgIDs,
+	})
+}
+
+func (s *Server) handleBotClaimBroadcast(w http.ResponseWriter, r *http.Request) {
+	bc, tgIDs := s.store.ClaimPendingBroadcast()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"broadcast":    bc,
+		"telegram_ids": tgIDs,
+	})
+}
+
+func (s *Server) handleExportBackup(w http.ResponseWriter, r *http.Request) {
+	raw, err := s.store.ExportBackupSnapshot()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	filename := fmt.Sprintf("astravpn-backup-%s.json", time.Now().UTC().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
