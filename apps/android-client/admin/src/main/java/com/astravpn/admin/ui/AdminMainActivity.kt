@@ -507,6 +507,26 @@ private fun AdminLoginScreen(
                     fontSize = 15.sp
                 )
             }
+
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = {
+                    loading = true
+                    errorText = ""
+                    onLogin(LocalDemoAdminBackend.DEMO_URL, "demo", { err -> errorText = err }, { loading = false })
+                },
+                enabled = !loading,
+                border = BorderStroke(1.dp, EmeraldOk.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text(
+                    "⚡ Открыть встроенный Демо-сервер (без VPS)",
+                    color = EmeraldOk,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+            }
         }
     }
 }
@@ -673,9 +693,17 @@ private fun AdminMainScaffold(
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         OutlinedButton(
                             onClick = {
-                                runCatching {
-                                    val webUrl = api.normalizeBaseUrl(serverUrl)
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)))
+                                if (LocalDemoAdminBackend.isDemoUrl(serverUrl)) {
+                                    Toast.makeText(
+                                        context,
+                                        "В Демо-режиме сервер встроен в телефон. На боевом VPS эта кнопка открывает веб-админку!",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                } else {
+                                    runCatching {
+                                        val webUrl = api.normalizeBaseUrl(serverUrl)
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)))
+                                    }
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),

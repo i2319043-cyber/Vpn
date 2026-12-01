@@ -174,6 +174,7 @@ class AdminApiClient {
     fun normalizeBaseUrl(raw: String): String {
         val t = raw.trim().trimEnd('/')
         if (t.isEmpty()) return ""
+        if (LocalDemoAdminBackend.isDemoUrl(t)) return LocalDemoAdminBackend.DEMO_URL
         return if (t.startsWith("http://") || t.startsWith("https://")) t else "http://$t"
     }
 
@@ -184,6 +185,9 @@ class AdminApiClient {
         path: String,
         body: JSONObject? = null
     ): String {
+        if (LocalDemoAdminBackend.isDemoUrl(baseUrl)) {
+            return LocalDemoAdminBackend.handleRequest(method, path, body)
+        }
         val fullUrl = normalizeBaseUrl(baseUrl) + path
         val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = method

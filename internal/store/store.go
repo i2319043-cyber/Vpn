@@ -1195,8 +1195,8 @@ const (
 	CurrentAndroidVersionName = "2.2.0"
 	DefaultApkDownloadURL     = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Android.apk"
 
-	CurrentAdminVersionCode = 2
-	CurrentAdminVersionName = "2.0.0"
+	CurrentAdminVersionCode = 3
+	CurrentAdminVersionName = "2.1.0"
 	DefaultAdminApkURL      = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Admin.apk"
 )
 

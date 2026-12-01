@@ -19,8 +19,8 @@ data class AdminAppUpdateInfo(
 
 object AdminApkUpdater {
 
-    const val ADMIN_VERSION_CODE = 2
-    const val ADMIN_VERSION_NAME = "2.0.0"
+    const val ADMIN_VERSION_CODE = 3
+    const val ADMIN_VERSION_NAME = "2.1.0"
 
     private const val GITHUB_LATEST_RELEASE_API =
         "https://api.github.com/repos/i2319043-cyber/Vpn/releases/tags/latest-apk"
@@ -29,7 +29,7 @@ object AdminApkUpdater {
 
     suspend fun checkAdminUpdate(baseUrl: String): AdminAppUpdateInfo? = withContext(Dispatchers.IO) {
         // 1. Try Control Plane /api/admin/v1/app-update first
-        if (baseUrl.isNotBlank()) {
+        if (baseUrl.isNotBlank() && !LocalDemoAdminBackend.isDemoUrl(baseUrl)) {
             val fromCp = runCatching {
                 val u = (if (baseUrl.startsWith("http")) baseUrl.trimEnd('/') else "http://${baseUrl.trimEnd('/')}") +
                     "/api/admin/v1/app-update"
