@@ -1,0 +1,28 @@
+# Binaries
+bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.aar
+/vpn-server
+/vpn-client
+/vpn-node
+/vpn-client-gui
+/telegram-bot
+
+# Runtime data
+data/*.json
+data/*.db
+data/*.db-wal
+data/*.db-shm
+!data/.gitkeep
+*.pid
+*.log
+
+# Dependencies & tooling
+node_modules/
+.venv/
+dist/
+build/
+.DS_Store

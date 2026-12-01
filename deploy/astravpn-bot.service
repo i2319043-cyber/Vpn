@@ -1,0 +1,18 @@
+[Unit]
+Description=AstraVPN Telegram Sales & Subscription Bot
+After=network-online.target astravpn-server.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/astravpn
+EnvironmentFile=/opt/astravpn/.env
+ExecStart=/opt/astravpn/bin/telegram-bot \
+  --control-url http://127.0.0.1:8080 \
+  --admin-pass ${ADMIN_PASSWORD} \
+  --apk-url ${APK_DOWNLOAD_URL}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

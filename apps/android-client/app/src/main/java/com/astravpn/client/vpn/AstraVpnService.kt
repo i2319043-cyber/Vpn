@@ -1,0 +1,265 @@
+package com.astravpn.client.vpn
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import com.astravpn.client.ui.MainActivity
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import mobilecore.MobileTunnel
+import mobilecore.Mobilecore
+import mobilecore.SocketProtector
+import mobilecore.StateListener
+
+data class TunnelRuntimeStats(
+    val state: String = "DISCONNECTED",
+    val detail: String = "",
+    val transport: String = "auto",
+    val rxBytes: Long = 0L,
+    val txBytes: Long = 0L,
+    val uptimeSec: Long = 0L,
+    val killSwitchActive: Boolean = false
+)
+
+/**
+ * Production Android VpnService supporting:
+ * 1. Dual-Transport (UDP -> TCP/TLS 1.3 Fallback on port 443/8443)
+ * 2. Per-App Split Tunneling (`addDisallowedApplication`)
+ * 3. Kill Switch / Fail-Closed (`allowBypass` disabled unless split-tunneling)
+ * 4. Seamless Auto-Reconnect via ConnectivityManager.NetworkCallback (Wi-Fi <-> LTE handoff)
+ */
+class AstraVpnService : VpnService(), SocketProtector, StateListener {
+
+    companion object {
+        const val ACTION_CONNECT = "com.astravpn.client.ACTION_CONNECT"
+        const val ACTION_DISCONNECT = "com.astravpn.client.ACTION_DISCONNECT"
+        const val EXTRA_ASTRA_URI = "extra_astra_uri"
+        const val EXTRA_TRANSPORT_MODE = "extra_transport_mode" // "auto", "udp", "tls"
+        const val EXTRA_KILL_SWITCH = "extra_kill_switch"
+        const val EXTRA_SPLIT_APPS = "extra_disallowed_packages"
+
+        private const val CHANNEL_ID = "astravpn_tunnel_channel"
+        private const val NOTIFICATION_ID = 1001
+
+        private val _runtimeState = MutableStateFlow(TunnelRuntimeStats())
+        val runtimeState: StateFlow<TunnelRuntimeStats> = _runtimeState
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var vpnInterface: ParcelFileDescriptor? = null
+    private var mobileTunnel: MobileTunnel? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallbackRegistered = false
+
+    // Saved session desired config for automatic Wi-Fi <-> LTE reconnection
+    private var activeAstraUri: String = ""
+    private var activeTransportMode: String = "auto"
+    private var activeKillSwitch: Boolean = true
+    private var activeExcludedApps: List<String> = emptyList()
+    private var userRequestedStop: Boolean = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (!userRequestedStop && activeAstraUri.isNotEmpty() && mobileTunnel?.isConnected == false) {
+                serviceScope.launch {
+                    delay(500)
+                    establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps)
+                }
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        mobileTunnel = Mobilecore.newMobileTunnel(this, this)
+        connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_CONNECT -> {
+                userRequestedStop = false
+                activeAstraUri = intent.getStringExtra(EXTRA_ASTRA_URI).orEmpty()
+                activeTransportMode = intent.getStringExtra(EXTRA_TRANSPORT_MODE) ?: "auto"
+                activeKillSwitch = intent.getBooleanExtra(EXTRA_KILL_SWITCH, true)
+                activeExcludedApps = intent.getStringArrayListExtra(EXTRA_SPLIT_APPS).orEmpty()
+
+                startForeground(NOTIFICATION_ID, buildNotification("Подключение к AstraVPN..."))
+                registerAutoReconnectMonitor()
+
+                serviceScope.launch {
+                    establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps)
+                }
+            }
+            ACTION_DISCONNECT -> {
+                userRequestedStop = true
+                unregisterAutoReconnectMonitor()
+                stopTunnel()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun establishTunnel(
+        astraUri: String,
+        transportMode: String,
+        killSwitch: Boolean,
+        disallowedPackages: List<String>
+    ) {
+        try {
+            val preview = Mobilecore.parseProfileForBuilder(astraUri)
+
+            val builder = Builder()
+                .setSession("AstraVPN (${preview.profileName})")
+                .setMtu(preview.mtu.toInt())
+                .addAddress(preview.assignedIP, preview.subnetPrefix.toInt())
+                .addRoute("0.0.0.0", 0)
+                .setBlocking(false)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                builder.setMetered(false)
+            }
+
+            // Note: when Kill Switch is disabled, apps could explicitly bind outside VPN;
+            // when Kill Switch is ON (default), allowBypass() is NOT called -> strict fail-closed routing.
+            if (!killSwitch) {
+                builder.allowBypass()
+            }
+
+            preview.dnscsv.split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .forEach { dns -> builder.addDnsServer(dns) }
+
+            // Always exclude our own package control plane calls if needed, plus user's Split-Tunnel apps
+            disallowedPackages.forEach { pkg ->
+                runCatching { builder.addDisallowedApplication(pkg) }
+            }
+
+            vpnInterface?.close()
+            val pfd = builder.establish()
+                ?: throw IllegalStateException("Android VpnService.Builder.establish() returned null")
+            vpnInterface = pfd
+
+            // Start Go Dual-Transport engine (auto tries UDP first, then falls back to TLS 1.3 on port 443/8443)
+            mobileTunnel?.startWithFDAndMode(astraUri, "", transportMode, pfd.fd.toLong())
+            val negotiated = mobileTunnel?.activeTransport().orEmpty().uppercase()
+            updateNotification("Защищено ($negotiated) · ${preview.assignedIP}")
+        } catch (e: Exception) {
+            _runtimeState.value = TunnelRuntimeStats(
+                state = "ERROR",
+                detail = e.message ?: "Tunnel start error",
+                killSwitchActive = killSwitch
+            )
+            // If Kill Switch is OFF, tear down interface so user keeps direct internet;
+            // if Kill Switch is ON and user also enabled Android System "Block connections without VPN", traffic stays blocked.
+            if (!killSwitch) {
+                stopTunnel()
+            }
+        }
+    }
+
+    private fun registerAutoReconnectMonitor() {
+        if (networkCallbackRegistered) return
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            connectivityManager?.registerNetworkCallback(req, networkCallback)
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterAutoReconnectMonitor() {
+        if (!networkCallbackRegistered) return
+        runCatching {
+            connectivityManager?.unregisterNetworkCallback(networkCallback)
+            networkCallbackRegistered = false
+        }
+    }
+
+    private fun stopTunnel() {
+        mobileTunnel?.stop()
+        runCatching { vpnInterface?.close() }
+        vpnInterface = null
+        _runtimeState.value = TunnelRuntimeStats(state = "DISCONNECTED")
+    }
+
+    override fun protect(fd: Long): Boolean {
+        return super.protect(fd.toInt())
+    }
+
+    override fun onStateChanged(state: String?, detail: String?) {
+        val tun = mobileTunnel
+        _runtimeState.value = TunnelRuntimeStats(
+            state = state ?: "DISCONNECTED",
+            detail = detail.orEmpty(),
+            transport = tun?.activeTransport().orEmpty().ifEmpty { activeTransportMode },
+            rxBytes = tun?.rxBytes ?: 0L,
+            txBytes = tun?.txBytes ?: 0L,
+            uptimeSec = tun?.uptimeSeconds() ?: 0L,
+            killSwitchActive = activeKillSwitch
+        )
+    }
+
+    override fun onRevoke() {
+        userRequestedStop = true
+        unregisterAutoReconnectMonitor()
+        stopTunnel()
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        unregisterAutoReconnectMonitor()
+        stopTunnel()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "AstraVPN Tunnel Status",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(statusText: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("AstraVPN")
+            .setContentText(statusText)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun updateNotification(statusText: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIFICATION_ID, buildNotification(statusText))
+    }
+}

@@ -1,0 +1,18 @@
+# Production Caddyfile for AstraVPN Control Plane & Client Subscription API
+# Automatically obtains and renews Let's Encrypt HTTPS certificates.
+# Replace {$ASTRA_DOMAIN} in /etc/caddy/Caddyfile or pass via environment variable.
+
+{$ASTRA_DOMAIN:vpn.example.com} {
+    encode zstd gzip
+
+    # Reverse proxy Admin Panel, Android Client Subscription API, and Billing Webhooks
+    reverse_proxy 127.0.0.1:8080 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+    }
+}

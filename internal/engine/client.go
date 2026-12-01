@@ -1,0 +1,627 @@
+package engine
+
+import (
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/i2319043-cyber/Vpn/internal/crypto"
+	"github.com/i2319043-cyber/Vpn/internal/protocol"
+	"github.com/i2319043-cyber/Vpn/internal/store"
+	"github.com/i2319043-cyber/Vpn/internal/tun"
+)
+
+// Client manages an outbound AstraVPN Dual-Transport (UDP + TCP/TLS 1.3 Fallback) tunnel.
+type Client struct {
+	cfg              *store.ClientProfileConfig
+	endpointOverride string
+	transportPref    string // "auto" (default: UDP then TLS fallback), "udp", or "tls"
+	activeTransport  string // "udp" or "tls"
+	protectSocket    func(fd int) error
+	tunDev           tun.Device
+
+	udpConn    *net.UDPConn
+	serverAddr *net.UDPAddr
+	tlsStream  *tlsFrameConn
+
+	clientSessionID uint32
+	serverSessionID uint32
+	assignedIP      [4]byte
+	prefixLen       uint16
+	mtu             uint16
+	cipher          *crypto.CipherSession
+
+	rxBytes    atomic.Uint64
+	txBytes    atomic.Uint64
+	lastPongNs atomic.Int64
+
+	stopCh chan struct{}
+	wg     sync.WaitGroup
+}
+
+// NewClient prepares a VPN client from an exported ClientProfileConfig (defaults to Dual-Transport "auto").
+func NewClient(cfg *store.ClientProfileConfig, endpointOverride string, tunDev tun.Device) (*Client, error) {
+	return NewClientWithSocketProtector(cfg, endpointOverride, tunDev, nil)
+}
+
+// NewClientWithSocketProtector prepares a VPN client and optionally invokes protectSocket(fd)
+// on underlying UDP/TCP sockets (required by Android VpnService.protect(fd)).
+func NewClientWithSocketProtector(
+	cfg *store.ClientProfileConfig,
+	endpointOverride string,
+	tunDev tun.Device,
+	protectSocket func(fd int) error,
+) (*Client, error) {
+	if cfg == nil {
+		return nil, errors.New("nil client profile config")
+	}
+
+	var sidBuf [4]byte
+	_, _ = rand.Read(sidBuf[:])
+	clientSID := binary.BigEndian.Uint32(sidBuf[:])
+	if clientSID == 0 {
+		clientSID = 1
+	}
+
+	return &Client{
+		cfg:              cfg,
+		endpointOverride: strings.TrimSpace(endpointOverride),
+		transportPref:    "auto",
+		protectSocket:    protectSocket,
+		tunDev:           tunDev,
+		clientSessionID:  clientSID,
+		stopCh:           make(chan struct{}),
+	}, nil
+}
+
+// SetTransportMode sets "auto" (UDP with automatic TLS fallback), "udp", or "tls".
+func (c *Client) SetTransportMode(mode string) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "udp", "tls", "auto":
+		c.transportPref = strings.ToLower(strings.TrimSpace(mode))
+	default:
+		c.transportPref = "auto"
+	}
+}
+
+// ActiveTransport returns the transport ("udp" or "tls") negotiated during Handshake.
+func (c *Client) ActiveTransport() string {
+	return c.activeTransport
+}
+
+// Handshake performs the authenticated X25519 + PSK handshake.
+// In "auto" mode, it attempts low-latency UDP first (~1.5s) and automatically falls back
+// to TCP/TLS 1.3 (port 443/8443) if UDP is blocked by a strict firewall or mobile ISP.
+func (c *Client) Handshake(timeout time.Duration) error {
+	initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, err := c.buildHandshakeInit()
+	if err != nil {
+		return err
+	}
+
+	mode := c.transportPref
+	if mode == "tls" {
+		return c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, timeout)
+	}
+
+	udpBudget := timeout
+	hasTLSFallback := mode == "auto" && (c.cfg.TLSEndpoint != "" || c.endpointOverride != "")
+	if hasTLSFallback && udpBudget > 1600*time.Millisecond {
+		udpBudget = 1600 * time.Millisecond
+	}
+
+	udpErr := c.handshakeUDP(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, udpBudget)
+	if udpErr == nil {
+		return nil
+	}
+
+	if mode == "udp" || c.cfg.TLSEndpoint == "" {
+		return udpErr
+	}
+
+	// Automatic DPI / Firewall Fallback: switch to TLS 1.3 over TCP
+	tlsBudget := timeout - udpBudget
+	if tlsBudget < 2*time.Second {
+		tlsBudget = 2500 * time.Millisecond
+	}
+	return c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, tlsBudget)
+}
+
+func (c *Client) buildHandshakeInit() (
+	*protocol.HandshakeInit,
+	*crypto.KeyPair,
+	*crypto.KeyPair,
+	interface{ Bytes() []byte },
+	[]byte,
+	error,
+) {
+	shortIDRaw, err := hex.DecodeString(c.cfg.PeerShortID)
+	if err != nil || len(shortIDRaw) != 8 {
+		return nil, nil, nil, nil, nil, errors.New("invalid peer_short_id in profile")
+	}
+	pskBytes, err := hex.DecodeString(c.cfg.PresharedKey)
+	if err != nil || len(pskBytes) != crypto.KeySize {
+		return nil, nil, nil, nil, nil, errors.New("invalid preshared_key in profile")
+	}
+	clientStaticKP, err := crypto.KeyPairFromPrivateHex(c.cfg.ClientPrivKey)
+	if err != nil {
+		return nil, nil, nil, nil, nil, fmt.Errorf("load client private key: %w", err)
+	}
+	serverStaticPub, err := crypto.ParsePublicKeyHex(c.cfg.ServerPublicKey)
+	if err != nil {
+		return nil, nil, nil, nil, nil, fmt.Errorf("parse server public key: %w", err)
+	}
+	clientEph, err := crypto.GenerateKeyPair()
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+
+	initPkt := &protocol.HandshakeInit{
+		ClientSessionID: c.clientSessionID,
+		Timestamp:       time.Now().UTC().UnixNano(),
+	}
+	copy(initPkt.PeerShortID[:], shortIDRaw)
+	copy(initPkt.EphemeralPub[:], clientEph.PublicKey.Bytes())
+	_, _ = rand.Read(initPkt.ObfuscationSalt[:])
+	if c.cfg.Morphing {
+		initPkt.MorphPadding = protocol.GenerateMorphPad()
+	}
+	initPkt.MAC = crypto.ComputeMAC(pskBytes, initPkt.BytesForMAC())
+	return initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, nil
+}
+
+func (c *Client) finalizeHandshakeResp(
+	initPkt *protocol.HandshakeInit,
+	resp *protocol.HandshakeResp,
+	clientEph *crypto.KeyPair,
+	clientStaticKP *crypto.KeyPair,
+	pskBytes []byte,
+) error {
+	serverStaticPub, err := crypto.ParsePublicKeyHex(c.cfg.ServerPublicKey)
+	if err != nil {
+		return err
+	}
+	serverEphPub, err := crypto.ParsePublicKeyBytes(resp.EphemeralPub[:])
+	if err != nil {
+		return err
+	}
+	ephShared, err := clientEph.PrivateKey.ECDH(serverEphPub)
+	if err != nil {
+		return err
+	}
+	staticShared, err := clientStaticKP.PrivateKey.ECDH(serverStaticPub)
+	if err != nil {
+		return err
+	}
+
+	transcript := append(initPkt.BytesForMAC(), resp.BytesForMAC()...)
+	sendKey, recvKey, sendSalt, recvSalt, err := crypto.DeriveSessionKeys(
+		ephShared, staticShared, pskBytes, transcript, true,
+	)
+	if err != nil {
+		return err
+	}
+
+	respAuthKey := append([]byte(nil), recvKey...)
+	respAuthKey = append(respAuthKey, pskBytes...)
+	if !crypto.VerifyMAC(respAuthKey, transcript, resp.MAC) {
+		return errors.New("server handshake MAC verification failed")
+	}
+
+	cipherSess, err := crypto.NewCipherSession(sendKey, recvKey, sendSalt, recvSalt)
+	if err != nil {
+		return err
+	}
+
+	c.cipher = cipherSess
+	c.serverSessionID = resp.ServerSessionID
+	c.assignedIP = resp.AssignedIP
+	c.prefixLen = resp.PrefixLen
+	c.mtu = resp.MTU
+	c.lastPongNs.Store(time.Now().UnixNano())
+	return nil
+}
+
+func (c *Client) handshakeUDP(
+	initPkt *protocol.HandshakeInit,
+	clientEph *crypto.KeyPair,
+	clientStaticKP *crypto.KeyPair,
+	_ interface{ Bytes() []byte },
+	pskBytes []byte,
+	timeout time.Duration,
+) error {
+	ep := c.cfg.ServerEndpoint
+	if c.endpointOverride != "" {
+		ep = c.endpointOverride
+	}
+	raddr, err := net.ResolveUDPAddr("udp", ep)
+	if err != nil {
+		return fmt.Errorf("resolve UDP endpoint %q: %w", ep, err)
+	}
+	udpConn, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		return fmt.Errorf("open client UDP socket: %w", err)
+	}
+
+	if c.protectSocket != nil {
+		rawConn, err := udpConn.SyscallConn()
+		if err != nil {
+			_ = udpConn.Close()
+			return err
+		}
+		var protErr error
+		_ = rawConn.Control(func(fd uintptr) {
+			protErr = c.protectSocket(int(fd))
+		})
+		if protErr != nil {
+			_ = udpConn.Close()
+			return fmt.Errorf("protect UDP socket: %w", protErr)
+		}
+	}
+
+	wireInit := initPkt.Marshal()
+	deadline := time.Now().Add(timeout)
+	attemptInterval := 500 * time.Millisecond
+	respBuf := make([]byte, protocol.MaxPacketSize)
+
+	for time.Now().Before(deadline) {
+		if _, err := udpConn.WriteToUDP(wireInit, raddr); err != nil {
+			_ = udpConn.Close()
+			return err
+		}
+		waitUntil := time.Now().Add(attemptInterval)
+		if waitUntil.After(deadline) {
+			waitUntil = deadline
+		}
+		_ = udpConn.SetReadDeadline(waitUntil)
+
+		n, _, err := udpConn.ReadFromUDP(respBuf)
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
+			_ = udpConn.Close()
+			return err
+		}
+
+		resp, err := protocol.UnmarshalHandshakeResp(respBuf[:n])
+		if err != nil || resp.ClientSessionID != c.clientSessionID {
+			continue
+		}
+
+		if err := c.finalizeHandshakeResp(initPkt, resp, clientEph, clientStaticKP, pskBytes); err != nil {
+			_ = udpConn.Close()
+			return err
+		}
+
+		_ = udpConn.SetReadDeadline(time.Time{})
+		c.udpConn = udpConn
+		c.serverAddr = raddr
+		c.activeTransport = "udp"
+		return nil
+	}
+
+	_ = udpConn.Close()
+	return errors.New("UDP handshake timed out")
+}
+
+func (c *Client) handshakeTLS(
+	initPkt *protocol.HandshakeInit,
+	clientEph *crypto.KeyPair,
+	clientStaticKP *crypto.KeyPair,
+	_ interface{ Bytes() []byte },
+	pskBytes []byte,
+	timeout time.Duration,
+) error {
+	tlsEP := c.cfg.TLSEndpoint
+	if c.endpointOverride != "" && c.transportPref == "tls" {
+		tlsEP = c.endpointOverride
+	}
+	if tlsEP == "" {
+		return errors.New("no tls_endpoint configured for TLS fallback")
+	}
+
+	dialer := &net.Dialer{
+		Timeout: timeout,
+	}
+	if c.protectSocket != nil {
+		dialer.Control = func(_, _ string, rawConn syscall.RawConn) error {
+			var protErr error
+			if err := rawConn.Control(func(fd uintptr) {
+				protErr = c.protectSocket(int(fd))
+			}); err != nil {
+				return err
+			}
+			return protErr
+		}
+	}
+
+	rawTCP, err := dialer.Dial("tcp", tlsEP)
+	if err != nil {
+		return fmt.Errorf("dial TCP/TLS fallback %s: %w", tlsEP, err)
+	}
+
+	// Perform TLS 1.3 handshake with browser-like ALPN; inner AstraVPN handshake verifies server static X25519 + PSK
+	tlsConn := tls.Client(rawTCP, &tls.Config{
+		InsecureSkipVerify: true, // Cryptographic identity is verified via pinned ServerPublicKey + PSK inside AstraVPN
+		ServerName:         "cdn.cloudflare-ech.com",
+		NextProtos:         []string{"h2", "http/1.1"},
+		MinVersion:         tls.VersionTLS13,
+	})
+	_ = tlsConn.SetDeadline(time.Now().Add(timeout))
+	if err := tlsConn.Handshake(); err != nil {
+		_ = rawTCP.Close()
+		return fmt.Errorf("TLS 1.3 handshake: %w", err)
+	}
+
+	fc := newTLSFrameConn(tlsConn)
+	if err := fc.WriteFrame(initPkt.Marshal()); err != nil {
+		_ = fc.Close()
+		return err
+	}
+
+	respBuf := make([]byte, protocol.MaxPacketSize)
+	n, err := fc.ReadFrame(respBuf)
+	if err != nil {
+		_ = fc.Close()
+		return fmt.Errorf("read TLS HandshakeResp: %w", err)
+	}
+
+	resp, err := protocol.UnmarshalHandshakeResp(respBuf[:n])
+	if err != nil || resp.ClientSessionID != c.clientSessionID {
+		_ = fc.Close()
+		return errors.New("invalid HandshakeResp over TLS")
+	}
+
+	if err := c.finalizeHandshakeResp(initPkt, resp, clientEph, clientStaticKP, pskBytes); err != nil {
+		_ = fc.Close()
+		return err
+	}
+
+	_ = tlsConn.SetDeadline(time.Time{})
+	c.tlsStream = fc
+	c.activeTransport = "tls"
+	return nil
+}
+
+// StartForwarding starts bidirectional TUN <-> (UDP or TLS) packet forwarding and keepalive timers.
+func (c *Client) StartForwarding() error {
+	if c.cipher == nil {
+		return crypto.ErrSessionNotReady
+	}
+	c.wg.Add(3)
+	if c.activeTransport == "tls" {
+		go c.tlsReadLoop()
+	} else {
+		go c.udpReadLoop()
+	}
+	go c.tunReadLoop()
+	go c.keepaliveLoop()
+	return nil
+}
+
+// AssignedCIDR returns the IPv4 address and prefix assigned during handshake (e.g. "10.8.0.2/24").
+func (c *Client) AssignedCIDR() string {
+	return fmt.Sprintf("%s/%d", net.IP(c.assignedIP[:]).String(), c.prefixLen)
+}
+
+// AssignedIPBytes returns the 4-byte assigned IPv4 address.
+func (c *Client) AssignedIPBytes() [4]byte {
+	return c.assignedIP
+}
+
+// Stats returns client tunnel RX and TX bytes.
+func (c *Client) Stats() (rx, tx uint64) {
+	return c.rxBytes.Load(), c.txBytes.Load()
+}
+
+// SendKeepalive transmits an encrypted keepalive packet immediately.
+func (c *Client) SendKeepalive() error {
+	return c.sendControlPacket(protocol.PacketKeepalive)
+}
+
+// Close sends an encrypted disconnect notification and shuts down client workers.
+func (c *Client) Close() error {
+	select {
+	case <-c.stopCh:
+		return nil
+	default:
+		if c.cipher != nil {
+			_ = c.sendControlPacket(protocol.PacketDisconnect)
+		}
+		close(c.stopCh)
+	}
+	if c.udpConn != nil {
+		_ = c.udpConn.Close()
+	}
+	if c.tlsStream != nil {
+		_ = c.tlsStream.Close()
+	}
+	if c.tunDev != nil {
+		_ = c.tunDev.Close()
+	}
+	c.wg.Wait()
+	return nil
+}
+
+func (c *Client) processInboundWire(raw []byte) {
+	hdr, err := protocol.DecodeDataHeader(raw)
+	if err != nil || hdr.SessionID != c.clientSessionID {
+		return
+	}
+
+	plaintext, err := c.cipher.Open(hdr.Seq, raw[:protocol.DataHeaderSize], raw[protocol.DataHeaderSize:])
+	if err != nil {
+		return
+	}
+	c.rxBytes.Add(uint64(len(raw)))
+	c.lastPongNs.Store(time.Now().UnixNano())
+
+	switch hdr.Type {
+	case protocol.PacketKeepalive:
+		return
+	case protocol.PacketDisconnect:
+		_ = c.Close()
+		return
+	case protocol.PacketData:
+		ipPkt, err := protocol.UnpackInnerPayload(plaintext)
+		if err != nil || len(ipPkt) == 0 {
+			return
+		}
+		if c.tunDev != nil {
+			_, _ = c.tunDev.Write(ipPkt)
+		}
+	}
+}
+
+func (c *Client) udpReadLoop() {
+	defer c.wg.Done()
+	buf := make([]byte, protocol.MaxPacketSize)
+	for {
+		n, _, err := c.udpConn.ReadFromUDP(buf)
+		if err != nil {
+			select {
+			case <-c.stopCh:
+				return
+			default:
+				continue
+			}
+		}
+		c.processInboundWire(buf[:n])
+	}
+}
+
+func (c *Client) tlsReadLoop() {
+	defer c.wg.Done()
+	buf := make([]byte, protocol.MaxPacketSize)
+	for {
+		n, err := c.tlsStream.ReadFrame(buf)
+		if err != nil {
+			select {
+			case <-c.stopCh:
+				return
+			default:
+				return
+			}
+		}
+		c.processInboundWire(buf[:n])
+	}
+}
+
+func (c *Client) tunReadLoop() {
+	defer c.wg.Done()
+	if c.tunDev == nil {
+		return
+	}
+	buf := make([]byte, protocol.MaxPacketSize)
+	for {
+		n, err := c.tunDev.Read(buf)
+		if err != nil {
+			select {
+			case <-c.stopCh:
+				return
+			default:
+			}
+			if errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) {
+				return
+			}
+			if errors.Is(err, syscall.EAGAIN) {
+				time.Sleep(5 * time.Millisecond)
+				continue
+			}
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		if n < 20 {
+			continue
+		}
+		_ = c.SendIPPacket(buf[:n])
+	}
+}
+
+func (c *Client) writeOutboundWire(wire []byte) error {
+	if c.activeTransport == "tls" && c.tlsStream != nil {
+		if err := c.tlsStream.WriteFrame(wire); err != nil {
+			return err
+		}
+		c.txBytes.Add(uint64(len(wire)))
+		return nil
+	}
+	if c.udpConn == nil {
+		return errors.New("UDP socket closed")
+	}
+	if _, err := c.udpConn.WriteToUDP(wire, c.serverAddr); err != nil {
+		return err
+	}
+	c.txBytes.Add(uint64(len(wire)))
+	return nil
+}
+
+// SendIPPacket encrypts and transmits a raw IPv4 packet over the active tunnel (UDP or TLS).
+func (c *Client) SendIPPacket(ipPkt []byte) error {
+	inner, err := protocol.PackInnerPayload(ipPkt, c.cfg.Morphing)
+	if err != nil {
+		return err
+	}
+	seq := c.cipher.NextSeq()
+	hdr := protocol.DataHeader{
+		Version:   protocol.ProtocolVersion,
+		Type:      protocol.PacketData,
+		SessionID: c.serverSessionID,
+		Seq:       seq,
+	}
+	hdrBytes := hdr.Encode()
+	ciphertext := c.cipher.Seal(seq, hdrBytes[:], inner)
+
+	wire := make([]byte, protocol.DataHeaderSize+len(ciphertext))
+	copy(wire[0:protocol.DataHeaderSize], hdrBytes[:])
+	copy(wire[protocol.DataHeaderSize:], ciphertext)
+
+	return c.writeOutboundWire(wire)
+}
+
+func (c *Client) sendControlPacket(pktType byte) error {
+	inner, err := protocol.PackInnerPayload(nil, c.cfg.Morphing)
+	if err != nil {
+		return err
+	}
+	seq := c.cipher.NextSeq()
+	hdr := protocol.DataHeader{
+		Version:   protocol.ProtocolVersion,
+		Type:      pktType,
+		SessionID: c.serverSessionID,
+		Seq:       seq,
+	}
+	hdrBytes := hdr.Encode()
+	ciphertext := c.cipher.Seal(seq, hdrBytes[:], inner)
+
+	wire := make([]byte, protocol.DataHeaderSize+len(ciphertext))
+	copy(wire[0:protocol.DataHeaderSize], hdrBytes[:])
+	copy(wire[protocol.DataHeaderSize:], ciphertext)
+
+	return c.writeOutboundWire(wire)
+}
+
+func (c *Client) keepaliveLoop() {
+	defer c.wg.Done()
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.stopCh:
+			return
+		case <-ticker.C:
+			_ = c.sendControlPacket(protocol.PacketKeepalive)
+		}
+	}
+}

@@ -1,0 +1,21 @@
+[Unit]
+Description=AstraVPN Control Plane & Primary Tunnel Node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/astravpn
+ExecStartPre=/opt/astravpn/scripts/enable-nat.sh 10.8.0.0/24
+ExecStart=/opt/astravpn/bin/vpn-server \
+  --http 127.0.0.1:8080 \
+  --udp 0.0.0.0:51820 \
+  --tls 0.0.0.0:8443 \
+  --data /opt/astravpn/data/astravpn.db
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
