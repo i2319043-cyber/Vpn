@@ -291,7 +291,39 @@
     }
   }
 
+  function playBootSplash() {
+    const splash = $("boot-splash");
+    const bar = $("splash-prog-bar");
+    const stage = $("splash-stage-text");
+    if (!splash) return;
+    splash.classList.remove("hidden", "fade-out");
+    bar.style.width = "10%";
+    stage.textContent = "ИНИЦИАЛИЗАЦИЯ ЯДРА GO...";
+
+    setTimeout(() => {
+      bar.style.width = "45%";
+      stage.textContent = "ПРОВЕРКА КРИПТОГРАФИИ X25519 + AES-256-GCM...";
+    }, 360);
+    setTimeout(() => {
+      bar.style.width = "82%";
+      stage.textContent = "ГОТОВНОСТЬ DUAL-TRANSPORT (UDP / TLS 1.3)...";
+    }, 900);
+    setTimeout(() => {
+      bar.style.width = "100%";
+      stage.textContent = "ЗАЩИЩЁННАЯ СРЕДА АКТИВНА";
+    }, 1350);
+    setTimeout(() => {
+      splash.classList.add("fade-out");
+      setTimeout(() => splash.classList.add("hidden"), 540);
+    }, 1780);
+  }
+
+  if ($("replay-splash-btn")) {
+    $("replay-splash-btn").addEventListener("click", playBootSplash);
+  }
+
   async function init() {
+    playBootSplash();
     drawSparkline();
     try {
       const boot = await appApi("/api/app/bootstrap");

@@ -39,6 +39,7 @@ import com.astravpn.client.data.VpnNodeItem
 import com.astravpn.client.vpn.AstraVpnService
 import com.astravpn.client.vpn.TunnelRuntimeStats
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -87,6 +88,12 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     var showSplitDialog by remember { mutableStateOf(false) }
     var isSyncingSub by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+    var showBootSplash by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        delay(1750)
+        showBootSplash = false
+    }
 
     // Rolling 32-second telemetry history for the live Canvas sparkline
     var rxHistory by remember { mutableStateOf(List(32) { 0L }) }
@@ -183,9 +190,10 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         }
     }
 
-    Scaffold(
-        containerColor = CyberBgTop,
-        bottomBar = {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = CyberBgTop,
+            bottomBar = {
             CyberBottomNavBar(
                 currentTab = currentTab,
                 locationsCount = manifest?.nodes?.size ?: 0,
@@ -326,6 +334,9 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 }
             }
         )
+    }
+
+        AstraSplashOverlay(visible = showBootSplash)
     }
 }
 

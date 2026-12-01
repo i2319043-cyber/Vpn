@@ -10,6 +10,37 @@
   <div class="stage">
     <!-- Left Column: Interactive Cyber-Premium Android Device Shell -->
     <div class="phone-frame">
+      <!-- Animated Boot Splash Overlay -->
+      <div id="boot-splash" class="boot-splash">
+        <div class="splash-emblem-wrap">
+          <div class="splash-ring-outer"></div>
+          <div class="splash-ring-inner"></div>
+          <svg class="splash-shield-svg" viewBox="0 0 108 108" fill="none">
+            <defs>
+              <linearGradient id="shStroke" x1="20" y1="15" x2="88" y2="92" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#22d3ee"/>
+                <stop offset="50%" stop-color="#3b82f6"/>
+                <stop offset="100%" stop-color="#34d399"/>
+              </linearGradient>
+              <linearGradient id="boltFill" x1="40" y1="30" x2="68" y2="80" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#ffffff"/>
+                <stop offset="55%" stop-color="#22d3ee"/>
+                <stop offset="100%" stop-color="#34d399"/>
+              </linearGradient>
+            </defs>
+            <path d="M54 14 L88 28 L88 54 C88 76 72 90 54 96 C36 90 20 76 20 54 L20 28 Z"
+                  fill="rgba(34,211,238,0.14)" stroke="url(#shStroke)" stroke-width="3.6" stroke-linejoin="round"/>
+            <path d="M58 30 L38 57 L52 57 L48 80 L69 52 L55 52 Z" fill="url(#boltFill)"/>
+          </svg>
+        </div>
+        <div class="splash-brand-title">ASTRA VPN</div>
+        <div class="splash-brand-sub">NEXT-GEN STEALTH TUNNEL</div>
+        <div class="splash-prog-track">
+          <div id="splash-prog-bar" class="splash-prog-bar"></div>
+        </div>
+        <div id="splash-stage-text" class="splash-stage-text">ИНИЦИАЛИЗАЦИЯ ЯДРА GO...</div>
+      </div>
+
       <div class="phone-statusbar">
         <span>AstraVPN 5G</span>
         <div class="status-icons">
@@ -205,11 +236,14 @@
 
     <!-- Right Column: Companion Info -->
     <div class="companion-panel">
-      <div class="comp-badge">AstraVPN v2.0 · Cyber-Premium Design</div>
-      <h2>Обновлённый графический интерфейс APK</h2>
+      <div class="comp-badge">AstraVPN v2.1 · Cyber-Premium + Animated Splash</div>
+      <h2>Обновлённый графический интерфейс и Заставка APK</h2>
       <p class="comp-desc">
-        Слева — точная интерактивная копия нового дизайна <strong>Cyber-Premium (OLED + Неон + Glassmorphism)</strong>, который упакован в ваш установочный <code>AstraVPN-Android.apk</code>.
+        Слева — интерактивная копия дизайна <strong>Cyber-Premium v2.1</strong> с фирменной кинематографичной заставкой запуска, упакованного в ваш <code>AstraVPN-Android.apk</code>.
       </p>
+      <button id="replay-splash-btn" type="button" class="burst-btn" style="margin-bottom:14px; padding:8px 14px; font-size:0.8rem;">
+        ✨ Повторить заставку запуска
+      </button>
       <div class="arch-cards">
         <div class="arch-card">
           <h4>Что нового в визуале и UX v2.0</h4>
