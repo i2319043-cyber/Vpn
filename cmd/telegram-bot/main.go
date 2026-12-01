@@ -15,16 +15,17 @@ import (
 	"time"
 )
 
-// Telegram Bot API structures (zero external dependencies)
+// Telegram Bot API structures (zero external dependencies, supports Telegram Stars + YooKassa + CryptoBot)
 type tgUpdateResponse struct {
 	OK     bool       `json:"ok"`
 	Result []tgUpdate `json:"result"`
 }
 
 type tgUpdate struct {
-	UpdateID      int64            `json:"update_id"`
-	Message       *tgMessage       `json:"message,omitempty"`
-	CallbackQuery *tgCallbackQuery `json:"callback_query,omitempty"`
+	UpdateID         int64               `json:"update_id"`
+	Message          *tgMessage          `json:"message,omitempty"`
+	CallbackQuery    *tgCallbackQuery    `json:"callback_query,omitempty"`
+	PreCheckoutQuery *tgPreCheckoutQuery `json:"pre_checkout_query,omitempty"`
 }
 
 type tgUser struct {
@@ -37,11 +38,19 @@ type tgChat struct {
 	ID int64 `json:"id"`
 }
 
+type tgSuccessfulPayment struct {
+	Currency                string `json:"currency"`
+	TotalAmount             int    `json:"total_amount"`
+	InvoicePayload          string `json:"invoice_payload"`
+	TelegramPaymentChargeID string `json:"telegram_payment_charge_id"`
+}
+
 type tgMessage struct {
-	MessageID int64  `json:"message_id"`
-	From      tgUser `json:"from"`
-	Chat      tgChat `json:"chat"`
-	Text      string `json:"text"`
+	MessageID         int64                `json:"message_id"`
+	From              tgUser               `json:"from"`
+	Chat              tgChat               `json:"chat"`
+	Text              string               `json:"text"`
+	SuccessfulPayment *tgSuccessfulPayment `json:"successful_payment,omitempty"`
 }
 
 type tgCallbackQuery struct {
@@ -49,6 +58,14 @@ type tgCallbackQuery struct {
 	From    tgUser     `json:"from"`
 	Message *tgMessage `json:"message"`
 	Data    string     `json:"data"`
+}
+
+type tgPreCheckoutQuery struct {
+	ID             string `json:"id"`
+	From           tgUser `json:"from"`
+	Currency       string `json:"currency"`
+	TotalAmount    int    `json:"total_amount"`
+	InvoicePayload string `json:"invoice_payload"`
 }
 
 type inlineButton struct {
@@ -62,6 +79,10 @@ type BotService struct {
 	controlPlaneURL string
 	adminToken      string
 	apkDownloadURL  string
+	yookassaShopID  string
+	yookassaSecret  string
+	cryptobotToken  string
+	botUsername     string
 	httpClient      *http.Client
 }
 
@@ -69,8 +90,11 @@ func main() {
 	var (
 		botToken       = flag.String("bot-token", os.Getenv("TELEGRAM_BOT_TOKEN"), "Telegram Bot Token from @BotFather")
 		controlURL     = flag.String("control-url", "http://127.0.0.1:8080", "AstraVPN Control Plane base URL")
-		adminPass      = flag.String("admin-pass", "admin", "Control Plane admin password to obtain API bearer token")
-		apkDownloadURL = flag.String("apk-url", "https://github.com/i2319043-cyber/Vpn/releases/latest", "Direct link to download AstraVPN Android APK")
+		adminPass      = flag.String("admin-pass", "admin", "Control Plane admin password")
+		apkDownloadURL = flag.String("apk-url", "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Android.apk", "Direct link to download AstraVPN Android APK")
+		yooShopID      = flag.String("yookassa-shop-id", os.Getenv("YOOKASSA_SHOP_ID"), "YooKassa Shop ID for real RUB checkout links")
+		yooSecret      = flag.String("yookassa-secret", os.Getenv("YOOKASSA_SECRET_KEY"), "YooKassa Secret Key")
+		cryptoToken    = flag.String("cryptobot-token", os.Getenv("CRYPTOBOT_API_TOKEN"), "CryptoBot (@CryptoBot) API Token for real USDT invoices")
 	)
 	flag.Parse()
 
@@ -82,14 +106,18 @@ func main() {
 		botToken:        strings.TrimSpace(*botToken),
 		controlPlaneURL: strings.TrimRight(*controlURL, "/"),
 		apkDownloadURL:  *apkDownloadURL,
+		yookassaShopID:  strings.TrimSpace(*yooShopID),
+		yookassaSecret:  strings.TrimSpace(*yooSecret),
+		cryptobotToken:  strings.TrimSpace(*cryptoToken),
 		httpClient:      &http.Client{Timeout: 35 * time.Second},
 	}
 
 	if err := svc.authenticateAdmin(*adminPass); err != nil {
 		log.Printf("Note: login skipped or auth-off mode (%v)", err)
 	}
+	svc.fetchBotIdentity()
 
-	log.Printf("AstraVPN Telegram Sales Bot started (Control Plane: %s)", svc.controlPlaneURL)
+	log.Printf("AstraVPN Telegram Sales Bot started (@%s -> Control Plane: %s)", svc.botUsername, svc.controlPlaneURL)
 	stopCh := make(chan os.Signal, 1)
 	signal.Notify(stopCh, syscall.SIGINT, syscall.SIGTERM)
 
@@ -112,6 +140,22 @@ func main() {
 			offset = upd.UpdateID + 1
 			go svc.handleUpdate(upd)
 		}
+	}
+}
+
+func (b *BotService) fetchBotIdentity() {
+	resp, err := b.httpClient.Get(fmt.Sprintf("https://api.telegram.org/bot%s/getMe", b.botToken))
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	var me struct {
+		Result struct {
+			Username string `json:"username"`
+		} `json:"result"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&me) == nil {
+		b.botUsername = me.Result.Username
 	}
 }
 
@@ -186,6 +230,145 @@ func (b *BotService) sendMessage(chatID int64, text string, keyboard [][]inlineB
 	)
 }
 
+// sendStarsInvoice sends a native 1-tap Telegram Stars (XTR) invoice directly inside the Telegram chat.
+// Works out of the box with any @BotFather bot without needing external merchant accounts!
+func (b *BotService) sendStarsInvoice(chatID int64, orderID, planName string, starsAmount int) error {
+	payload := map[string]any{
+		"chat_id":        chatID,
+		"title":          planName,
+		"description":    "Безлимитный высокоскоростной доступ AstraVPN (до 3 устройств, обход блокировок UDP + TLS 1.3)",
+		"payload":        orderID,
+		"provider_token": "", // Empty string is required by Telegram API for Telegram Stars (XTR)
+		"currency":       "XTR",
+		"prices": []map[string]any{
+			{"label": planName, "amount": starsAmount},
+		},
+	}
+	raw, _ := json.Marshal(payload)
+	resp, err := b.httpClient.Post(
+		fmt.Sprintf("https://api.telegram.org/bot%s/sendInvoice", b.botToken),
+		"application/json",
+		bytes.NewReader(raw),
+	)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var res struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&res)
+	if !res.OK {
+		return fmt.Errorf("sendInvoice: %s", res.Description)
+	}
+	return nil
+}
+
+func (b *BotService) answerPreCheckoutQuery(queryID string, ok bool, errMsg string) {
+	payload := map[string]any{
+		"pre_checkout_query_id": queryID,
+		"ok":                    ok,
+	}
+	if !ok {
+		payload["error_message"] = errMsg
+	}
+	raw, _ := json.Marshal(payload)
+	_, _ = b.httpClient.Post(
+		fmt.Sprintf("https://api.telegram.org/bot%s/answerPreCheckoutQuery", b.botToken),
+		"application/json",
+		bytes.NewReader(raw),
+	)
+}
+
+// createYooKassaPayment calls the real YooKassa API v3 (`POST https://api.yookassa.ru/v3/payments`)
+// when YOOKASSA_SHOP_ID and YOOKASSA_SECRET_KEY are configured.
+func (b *BotService) createYooKassaPayment(orderID, planName string, amountRUB float64) (string, error) {
+	if b.yookassaShopID == "" || b.yookassaSecret == "" {
+		return "", nil
+	}
+	returnURL := "https://t.me/" + nonEmptyStr(b.botUsername, "bot")
+	bodyMap := map[string]any{
+		"amount": map[string]string{
+			"value":    fmt.Sprintf("%.2f", amountRUB),
+			"currency": "RUB",
+		},
+		"capture":     true,
+		"description": fmt.Sprintf("AstraVPN — %s (%s)", planName, orderID),
+		"confirmation": map[string]string{
+			"type":       "redirect",
+			"return_url": returnURL,
+		},
+		"metadata": map[string]string{
+			"order_id": orderID,
+		},
+	}
+	raw, _ := json.Marshal(bodyMap)
+	req, err := http.NewRequest(http.MethodPost, "https://api.yookassa.ru/v3/payments", bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.SetBasicAuth(b.yookassaShopID, b.yookassaSecret)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotence-Key", orderID)
+
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var parsed struct {
+		Confirmation struct {
+			ConfirmationURL string `json:"confirmation_url"`
+		} `json:"confirmation"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return "", err
+	}
+	return parsed.Confirmation.ConfirmationURL, nil
+}
+
+// createCryptoBotInvoice calls the real @CryptoBot Crypto Pay API (`POST https://pay.crypt.bot/api/createInvoice`)
+// when CRYPTOBOT_API_TOKEN is configured.
+func (b *BotService) createCryptoBotInvoice(orderID, planName string, amountUSDT float64) (string, error) {
+	if b.cryptobotToken == "" {
+		return "", nil
+	}
+	bodyMap := map[string]any{
+		"asset":       "USDT",
+		"amount":      fmt.Sprintf("%.2f", amountUSDT),
+		"description": fmt.Sprintf("AstraVPN — %s", planName),
+		"payload":     orderID,
+	}
+	raw, _ := json.Marshal(bodyMap)
+	req, err := http.NewRequest(http.MethodPost, "https://pay.crypt.bot/api/createInvoice", bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Crypto-Pay-API-Token", b.cryptobotToken)
+
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var parsed struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			BotInvoiceURL string `json:"bot_invoice_url"`
+			PayURL        string `json:"pay_url"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil || !parsed.OK {
+		return "", fmt.Errorf("cryptobot invoice failed")
+	}
+	if parsed.Result.BotInvoiceURL != "" {
+		return parsed.Result.BotInvoiceURL, nil
+	}
+	return parsed.Result.PayURL, nil
+}
+
 func (b *BotService) answerCallback(cbID, notice string) {
 	raw, _ := json.Marshal(map[string]any{
 		"callback_query_id": cbID,
@@ -201,26 +384,66 @@ func (b *BotService) answerCallback(cbID, notice string) {
 func (b *BotService) mainMenuKeyboard() [][]inlineButton {
 	return [][]inlineButton{
 		{{Text: "🎁 Бесплатный тест (3 дня)", CallbackData: "trial"}},
-		{{Text: "🔑 Моя подписка и ключ", CallbackData: "status"}},
 		{
-			{Text: "⚡ 1 мес — 249₽", CallbackData: "buy:pro_30d:yookassa"},
+			{Text: "🔑 Моя подписка", CallbackData: "status"},
+			{Text: "📱 Сбросить устройства", CallbackData: "reset_devices"},
+		},
+		{
+			{Text: "⭐ 1 мес (130 Stars)", CallbackData: "buy:pro_30d:tg_stars"},
+			{Text: "⭐ 3 мес (310 Stars)", CallbackData: "buy:pro_90d:tg_stars"},
+		},
+		{
+			{Text: "💳 1 мес — 249₽ (Карта/СБП)", CallbackData: "buy:pro_30d:yookassa"},
 			{Text: "🔥 3 мес — 599₽", CallbackData: "buy:pro_90d:yookassa"},
 		},
 		{
 			{Text: "💎 1 год — 1790₽", CallbackData: "buy:pro_365d:yookassa"},
-			{Text: "🪙 Оплата USDT (CryptoBot)", CallbackData: "buy:pro_30d:cryptobot"},
+			{Text: "🪙 USDT (CryptoBot)", CallbackData: "buy:pro_30d:cryptobot"},
 		},
 		{{Text: "📲 Скачать приложение Android (.APK)", URL: b.apkDownloadURL}},
 	}
 }
 
 func (b *BotService) handleUpdate(upd tgUpdate) {
+	// 1. Confirm Telegram Stars PreCheckoutQuery within 10 seconds
+	if upd.PreCheckoutQuery != nil {
+		b.answerPreCheckoutQuery(upd.PreCheckoutQuery.ID, true, "")
+		return
+	}
+
+	// 2. Fulfill completed Telegram Stars payment automatically
+	if upd.Message != nil && upd.Message.SuccessfulPayment != nil {
+		sp := upd.Message.SuccessfulPayment
+		chatID := upd.Message.Chat.ID
+		raw, code, err := b.cpRequest(http.MethodPost, "/api/billing/v1/webhook/tg_stars", map[string]any{
+			"order_id":    sp.InvoicePayload,
+			"external_id": sp.TelegramPaymentChargeID,
+		})
+		if err != nil || code != http.StatusOK {
+			b.sendMessage(chatID, "⚠️ Оплата получена, но возникла задержка активации. Напишите в поддержку.", b.mainMenuKeyboard())
+			return
+		}
+		var paidRes struct {
+			SubscriptionToken string `json:"subscription_token"`
+		}
+		_ = json.Unmarshal(raw, &paidRes)
+		msg := fmt.Sprintf(
+			"🎉 <b>Оплата Telegram Stars прошла успешно!</b>\n\n"+
+				"Ваша подписка активирована/продлена.\n"+
+				"Код подключения для Android:\n<code>%s</code>",
+			paidRes.SubscriptionToken,
+		)
+		b.sendMessage(chatID, msg, b.mainMenuKeyboard())
+		return
+	}
+
 	if upd.Message != nil {
 		chatID := upd.Message.Chat.ID
-		welcome := "🛡 <b>AstraVPN — Быстрый VPN нового поколения</b>\n\n" +
-			"• Собственный протокол с защитой от блокировок (UDP + TLS 443 Fallback)\n" +
-			"• Высокая скорость YouTube 4K, Instagram, игр и звонков\n" +
-			"• Раздельное туннелирование (банки и такси работают без выключения VPN)\n\n" +
+		welcome := "🛡 <b>AstraVPN — Кибер-защита нового поколения</b>\n\n" +
+			"• Протокол с автообходом блокировок (UDP + TLS 1.3 Stealth)\n" +
+			"• YouTube 4K, Instagram, звонки и игры на максимальной скорости\n" +
+			"• Банки, такси и Госуслуги работают напрямую без выключения VPN\n" +
+			"• До 3 устройств одновременно на одной подписке\n\n" +
 			"Выберите действие в меню ниже:"
 		b.sendMessage(chatID, welcome, b.mainMenuKeyboard())
 		return
@@ -256,10 +479,10 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 			_ = json.Unmarshal(raw, &res)
 			msg := fmt.Sprintf(
 				"✅ <b>Пробная подписка активирована на 3 дня!</b>\n\n"+
-					"Ваш код для входа в Android-приложении:\n<code>%s</code>\n\n"+
-					"1. Скачайте приложение AstraVPN\n"+
-					"2. Вставьте этот код (или отсканируйте QR в кабинете)\n"+
-					"3. Нажмите <b>ПУСК</b>!",
+					"Ваш код для входа в приложении:\n<code>%s</code>\n\n"+
+					"1. Скачайте приложение AstraVPN по кнопке ниже\n"+
+					"2. Вставьте код во вкладке «Профиль»\n"+
+					"3. Нажмите сферу <b>ПУСК</b>!",
 				res.Peer.SubscriptionToken,
 			)
 			b.sendMessage(chatID, msg, b.mainMenuKeyboard())
@@ -274,10 +497,11 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 			var st struct {
 				HasSub bool `json:"has_subscription"`
 				Peer   struct {
-					SubscriptionToken string  `json:"subscription_token"`
-					Allowed           bool    `json:"allowed"`
-					AssignedIP        string  `json:"assigned_ip"`
-					ExpiresAt         *string `json:"expires_at"`
+					SubscriptionToken string `json:"subscription_token"`
+					Allowed           bool   `json:"allowed"`
+					AssignedIP        string `json:"assigned_ip"`
+					DevicesUsed       int    `json:"devices_used"`
+					MaxDevices        int    `json:"max_devices"`
 				} `json:"peer"`
 			}
 			_ = json.Unmarshal(raw, &st)
@@ -292,11 +516,32 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 			msg := fmt.Sprintf(
 				"👤 <b>Ваша подписка AstraVPN</b>\n"+
 					"Статус: %s\n"+
-					"Виртуальный IP: <code>%s</code>\n\n"+
+					"Устройств привязано: <b>%d из %d</b>\n"+
+					"Туннельный IP: <code>%s</code>\n\n"+
 					"Код подключения:\n<code>%s</code>",
-				statusEmoji, st.Peer.AssignedIP, st.Peer.SubscriptionToken,
+				statusEmoji, st.Peer.DevicesUsed, st.Peer.MaxDevices, st.Peer.AssignedIP, st.Peer.SubscriptionToken,
 			)
 			b.sendMessage(chatID, msg, b.mainMenuKeyboard())
+
+		case cb.Data == "reset_devices":
+			b.answerCallback(cb.ID, "Отвязываем старые устройства...")
+			raw, _, err := b.cpRequest(http.MethodGet, fmt.Sprintf("/api/billing/v1/user?telegram_id=%d", user.ID), nil)
+			if err != nil {
+				return
+			}
+			var st struct {
+				HasSub bool `json:"has_subscription"`
+				Peer   struct {
+					SubscriptionToken string `json:"subscription_token"`
+				} `json:"peer"`
+			}
+			_ = json.Unmarshal(raw, &st)
+			if !st.HasSub || st.Peer.SubscriptionToken == "" {
+				b.sendMessage(chatID, "Подписка не найдена.", b.mainMenuKeyboard())
+				return
+			}
+			_, _, _ = b.cpRequest(http.MethodPost, fmt.Sprintf("/api/client/v1/subscription/%s/devices/reset", st.Peer.SubscriptionToken), map[string]any{})
+			b.sendMessage(chatID, "✅ <b>Все привязанные смартфоны успешно сброшены!</b>\nТеперь вы можете войти на новых устройствах.", b.mainMenuKeyboard())
 
 		case strings.HasPrefix(cb.Data, "buy:"):
 			parts := strings.Split(cb.Data, ":")
@@ -326,15 +571,40 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 				} `json:"order"`
 			}
 			_ = json.Unmarshal(raw, &ordRes)
+			ord := ordRes.Order
+
+			// Native Telegram Stars 1-tap invoice!
+			if provider == "tg_stars" {
+				if err := b.sendStarsInvoice(chatID, ord.ID, ord.PlanName, int(ord.Amount)); err != nil {
+					b.sendMessage(chatID, "Ошибка выставления счёта Stars: "+err.Error(), b.mainMenuKeyboard())
+				}
+				return
+			}
+
+			// Real YooKassa or CryptoBot checkout URL if merchant keys are set in .env
+			var payURL string
+			if provider == "yookassa" {
+				payURL, _ = b.createYooKassaPayment(ord.ID, ord.PlanName, ord.Amount)
+			} else if provider == "cryptobot" {
+				payURL, _ = b.createCryptoBotInvoice(ord.ID, ord.PlanName, ord.Amount)
+			}
+
+			kb := b.mainMenuKeyboard()
+			if payURL != "" {
+				kb = append([][]inlineButton{
+					{{Text: fmt.Sprintf("💳 Перейти к оплате (%.2f %s)", ord.Amount, ord.Currency), URL: payURL}},
+				}, kb...)
+			}
+
 			msg := fmt.Sprintf(
 				"💳 <b>Счёт сформирован</b>\n\n"+
 					"Тариф: <b>%s</b>\n"+
-					"Сумма: <b>%.2f %s</b> (%s)\n"+
+					"Сумма: <b>%.2f %s</b>\n"+
 					"Номер заказа: <code>%s</code>\n\n"+
-					"После поступления вебхука оплаты подписка продлится автоматически, и бот пришлёт ваш ключ!",
-				ordRes.Order.PlanName, ordRes.Order.Amount, ordRes.Order.Currency, ordRes.Order.Provider, ordRes.Order.ID,
+					"Сразу после оплаты подписка активируется автоматически!",
+				ord.PlanName, ord.Amount, ord.Currency, ord.ID,
 			)
-			b.sendMessage(chatID, msg, b.mainMenuKeyboard())
+			b.sendMessage(chatID, msg, kb)
 		}
 	}
 }

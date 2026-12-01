@@ -316,7 +316,7 @@
             <th>Пользователь</th>
             <th>Код подписки (Android)</th>
             <th>Статус</th>
-            <th>VIP</th>
+            <th>Устройства</th>
             <th>Трафик / Квота</th>
             <th>Действия</th>
           </tr>
@@ -342,16 +342,18 @@
                   </td>
                   <td><code>${escapeHTML(p.subscription_token)}</code></td>
                   <td>${chip}</td>
-                  <td><code>${escapeHTML(p.assigned_ip)}</code></td>
+                  <td>
+                    <div><strong>${p.devices_used || 0} / ${p.max_devices || 3}</strong></div>
+                    <div class="muted"><code>${escapeHTML(p.assigned_ip)}</code></div>
+                  </td>
                   <td>${formatBytes(usedBytes)} <span class="muted">/ ${quotaStr}</span></td>
                   <td>
                     <div class="actions-cell">
-                      <button class="btn btn-primary btn-sm" data-action="config" data-id="${p.id}">Подписка / Ключ</button>
-                      <button class="btn btn-secondary btn-sm" data-action="test" data-id="${p.id}">Тест</button>
+                      <button class="btn btn-primary btn-sm" data-action="config" data-id="${p.id}">Подписка / QR</button>
+                      <button class="btn btn-secondary btn-sm" data-action="reset-devs" data-id="${p.id}">Сброс устр.</button>
                       <button class="btn btn-secondary btn-sm" data-action="toggle" data-id="${p.id}" data-enabled="${p.enabled}">
                         ${p.enabled ? "Выкл" : "Вкл"}
                       </button>
-                      <button class="btn btn-secondary btn-sm" data-action="rotate" data-id="${p.id}">Ротация</button>
                       <button class="btn btn-danger btn-sm" data-action="delete" data-id="${p.id}">Удалить</button>
                     </div>
                   </td>
@@ -451,6 +453,10 @@
           body: JSON.stringify({ enabled: !currentlyEnabled }),
         });
         showToast(!currentlyEnabled ? "Подписка активирована" : "Подписка приостановлена");
+        await refreshAll();
+      } else if (action === "reset-devs") {
+        await api(`/api/peers/${id}/devices/reset`, { method: "POST" });
+        showToast("Все привязанные смартфоны отвязаны");
         await refreshAll();
       } else if (action === "rotate") {
         await api(`/api/peers/${id}/rotate`, { method: "POST" });

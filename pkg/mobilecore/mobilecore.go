@@ -4,11 +4,13 @@
 package mobilecore
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -67,14 +69,37 @@ func ParseProfileForBuilder(uriOrJSON string) (*TunnelConfigPreview, error) {
 // FetchSubscriptionManifest fetches the JSON subscription manifest from the Control Plane Client API
 // (`GET {baseURL}/api/client/v1/subscription/{token}`) and returns raw JSON for the mobile UI.
 func FetchSubscriptionManifest(controlPlaneURL string, subToken string) (string, error) {
+	return FetchSubscriptionManifestWithDevice(controlPlaneURL, subToken, "", "", "")
+}
+
+// FetchSubscriptionManifestWithDevice fetches the subscription manifest while registering/verifying
+// the smartphone hardware ID against the per-subscription Device Limit (e.g. max 3 devices).
+func FetchSubscriptionManifestWithDevice(controlPlaneURL, subToken, deviceID, deviceName, appVersion string) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(controlPlaneURL), "/")
 	tok := strings.TrimSpace(subToken)
 	if base == "" || tok == "" {
 		return "", errors.New("controlPlaneURL and subToken are required")
 	}
 
+	q := url.Values{}
+	if strings.TrimSpace(deviceID) != "" {
+		q.Set("device_id", strings.TrimSpace(deviceID))
+		q.Set("platform", "android")
+	}
+	if strings.TrimSpace(deviceName) != "" {
+		q.Set("device_name", strings.TrimSpace(deviceName))
+	}
+	if strings.TrimSpace(appVersion) != "" {
+		q.Set("app_version", strings.TrimSpace(appVersion))
+	}
+
+	endpoint := fmt.Sprintf("%s/api/client/v1/subscription/%s", base, url.PathEscape(tok))
+	if encoded := q.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
+
 	httpClient := &http.Client{Timeout: 8 * time.Second}
-	resp, err := httpClient.Get(fmt.Sprintf("%s/api/client/v1/subscription/%s", base, tok))
+	resp, err := httpClient.Get(endpoint)
 	if err != nil {
 		return "", err
 	}
@@ -85,7 +110,44 @@ func FetchSubscriptionManifest(controlPlaneURL string, subToken string) (string,
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
+		var errObj struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &errObj) == nil && errObj.Error != "" {
+			return "", errors.New(errObj.Error)
+		}
 		return "", fmt.Errorf("subscription API HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return string(body), nil
+}
+
+// ResetSubscriptionDevices unbinds old smartphones from the subscription, keeping the current device bound.
+func ResetSubscriptionDevices(controlPlaneURL, subToken, keepDeviceID, keepDeviceName string) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(controlPlaneURL), "/")
+	tok := strings.TrimSpace(subToken)
+	if base == "" || tok == "" {
+		return "", errors.New("controlPlaneURL and subToken are required")
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"keep_device_id":   keepDeviceID,
+		"keep_device_name": keepDeviceName,
+	})
+	httpClient := &http.Client{Timeout: 8 * time.Second}
+	resp, err := httpClient.Post(
+		fmt.Sprintf("%s/api/client/v1/subscription/%s/devices/reset", base, url.PathEscape(tok)),
+		"application/json",
+		bytes.NewReader(payload),
+	)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("reset devices HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return string(body), nil
 }

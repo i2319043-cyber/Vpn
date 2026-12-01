@@ -46,8 +46,10 @@ func NewServer(st *store.Store, vpn *engine.Server, disableAuth bool) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// 1. Public Client App Subscription API (used by Android / iOS / Desktop client apps)
+	// 1. Public Client App Subscription & Device Binding API (used by Android / iOS / Desktop client apps)
 	mux.HandleFunc("GET /api/client/v1/subscription/{token}", s.handleClientSubscription)
+	mux.HandleFunc("POST /api/client/v1/subscription/{token}/devices/reset", s.handleClientResetDevices)
+	mux.HandleFunc("GET /api/client/v1/app-update", s.handleClientAppUpdate)
 
 	// 2. Remote VPN Node Agent Sync & Heartbeat API (used by cmd/vpn-node on secondary VPS locations)
 	mux.HandleFunc("POST /api/node/v1/sync", s.handleNodeAgentSync)
@@ -73,6 +75,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/peers/{id}", s.requireAuth(s.handleDeletePeer))
 	mux.HandleFunc("POST /api/peers/{id}/rotate", s.requireAuth(s.handleRotatePeer))
 	mux.HandleFunc("POST /api/peers/{id}/kick", s.requireAuth(s.handleKickPeer))
+	mux.HandleFunc("POST /api/peers/{id}/devices/reset", s.requireAuth(s.handleAdminResetPeerDevices))
 	mux.HandleFunc("GET /api/peers/{id}/config", s.requireAuth(s.handlePeerConfig))
 	mux.HandleFunc("GET /api/peers/{id}/qr.png", s.requireAuth(s.handlePeerQRPNG))
 
@@ -153,6 +156,24 @@ func (s *Server) handleClientSubscription(w http.ResponseWriter, r *http.Request
 	subToken := r.PathValue("token")
 	s.store.UpdateLocalNodeRuntimeStats(len(s.vpnEngine.ActiveSessions()))
 
+	deviceID := r.URL.Query().Get("device_id")
+	deviceName := r.URL.Query().Get("device_name")
+	platform := r.URL.Query().Get("platform")
+	appVer := r.URL.Query().Get("app_version")
+
+	if err := s.store.RegisterOrVerifyDevice(subToken, deviceID, deviceName, platform, appVer); err != nil {
+		if errors.Is(err, store.ErrInvalidSubToken) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "Код подписки не найден или устарел"})
+			return
+		}
+		if errors.Is(err, store.ErrDeviceLimitReached) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "DEVICE_LIMIT_REACHED"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
 	manifest, err := s.store.BuildClientManifest(subToken)
 	if err != nil {
 		if errors.Is(err, store.ErrInvalidSubToken) {
@@ -166,6 +187,49 @@ func (s *Server) handleClientSubscription(w http.ResponseWriter, r *http.Request
 	}
 
 	writeJSON(w, http.StatusOK, manifest)
+}
+
+func (s *Server) handleClientResetDevices(w http.ResponseWriter, r *http.Request) {
+	subToken := r.PathValue("token")
+	var body struct {
+		KeepCurrentDeviceID   string `json:"keep_device_id"`
+		KeepCurrentDeviceName string `json:"keep_device_name"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	if _, err := s.store.ResetPeerDevices(subToken, ""); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Подписка не найдена"})
+		return
+	}
+	if strings.TrimSpace(body.KeepCurrentDeviceID) != "" {
+		_ = s.store.RegisterOrVerifyDevice(subToken, body.KeepCurrentDeviceID, body.KeepCurrentDeviceName, "android", "")
+	}
+	manifest, err := s.store.BuildClientManifest(subToken)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, manifest)
+}
+
+func (s *Server) handleClientAppUpdate(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, store.AppUpdateInfo{
+		LatestVersionCode: store.CurrentAndroidVersionCode,
+		LatestVersionName: store.CurrentAndroidVersionName,
+		ApkDownloadURL:    store.DefaultApkDownloadURL,
+		ReleaseNotes:      "Плитка быстрого включения в шторке Android, лимит устройств и автообновление",
+	})
+}
+
+func (s *Server) handleAdminResetPeerDevices(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.vpnEngine.KickPeer(id, "devices unbound by administrator")
+	p, err := s.store.ResetPeerDevices(id, "")
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"peer": s.toPeerView(p)})
 }
 
 // --- Remote VPN Node Agent Sync & Traffic Accounting API ---
@@ -351,13 +415,20 @@ type peerView struct {
 	LastHandshakeAt   *time.Time          `json:"last_handshake_at,omitempty"`
 	LastEndpoint      string              `json:"last_endpoint,omitempty"`
 	MorphingEnabled   bool                `json:"morphing_enabled"`
-	Online            bool                `json:"online"`
+	MaxDevices        int                `json:"max_devices"`
+	DevicesUsed       int                `json:"devices_used"`
+	Devices           []store.PeerDevice `json:"devices,omitempty"`
+	Online            bool               `json:"online"`
 	ActiveSession     *engine.SessionInfo `json:"active_session,omitempty"`
 }
 
 func (s *Server) toPeerView(p *store.Peer) peerView {
 	allowed, reason := p.IsAllowed()
 	online, sess := s.vpnEngine.IsPeerOnline(p.ID)
+	maxD := p.MaxDevices
+	if maxD <= 0 {
+		maxD = 3
+	}
 	return peerView{
 		ID:                p.ID,
 		SubscriptionToken: p.SubscriptionToken,
@@ -378,6 +449,9 @@ func (s *Server) toPeerView(p *store.Peer) peerView {
 		LastHandshakeAt:   p.LastHandshakeAt,
 		LastEndpoint:      p.LastEndpoint,
 		MorphingEnabled:   p.MorphingEnabled,
+		MaxDevices:        maxD,
+		DevicesUsed:       len(p.Devices),
+		Devices:           p.Devices,
 		Online:            online,
 		ActiveSession:     sess,
 	}

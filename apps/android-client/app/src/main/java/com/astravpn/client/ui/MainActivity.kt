@@ -32,7 +32,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.astravpn.client.data.AppUpdateMetadata
 import com.astravpn.client.data.ClientPreferences
+import com.astravpn.client.data.InAppApkUpdater
 import com.astravpn.client.data.SubscriptionManifest
 import com.astravpn.client.data.SubscriptionRepository
 import com.astravpn.client.data.VpnNodeItem
@@ -80,10 +82,13 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     var subToken by remember { mutableStateOf(prefs.subToken) }
     var transportMode by remember { mutableStateOf(prefs.transportMode) }
     var killSwitchEnabled by remember { mutableStateOf(prefs.killSwitch) }
+    var autoStartOnBoot by remember { mutableStateOf(prefs.autoStartOnBoot) }
     var excludedApps by remember { mutableStateOf(prefs.excludedApps) }
 
     var manifest by remember { mutableStateOf<SubscriptionManifest?>(null) }
     var selectedNode by remember { mutableStateOf<VpnNodeItem?>(null) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateMetadata?>(null) }
+    var updateProgressPct by remember { mutableStateOf<Int?>(null) }
     var installedApps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
     var showSplitDialog by remember { mutableStateOf(false) }
     var isSyncingSub by remember { mutableStateOf(false) }
@@ -113,6 +118,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         if (tok.isBlank()) return
         if (tok.startsWith("astra://")) {
             prefs.subToken = tok
+            prefs.lastAstraUri = tok
             statusBanner = "Прямой ключ AstraURI сохранён"
             if (switchToTunnelTab) currentTab = BottomTab.TUNNEL
             return
@@ -123,7 +129,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         }
         isSyncingSub = true
         statusBanner = null
-        repo.loadSubscription(url, tok)
+        repo.loadSubscription(url, tok, prefs.deviceId, prefs.deviceName)
             .onSuccess { loaded ->
                 manifest = loaded
                 prefs.controlPlaneUrl = url
@@ -132,7 +138,11 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 selectedNode = loaded.nodes.firstOrNull { it.id == savedId }
                     ?: loaded.nodes.firstOrNull { it.id == loaded.recommendedNodeId }
                     ?: loaded.nodes.firstOrNull()
-                selectedNode?.let { prefs.selectedNodeId = it.id }
+                selectedNode?.let {
+                    prefs.selectedNodeId = it.id
+                    prefs.lastAstraUri = it.astraUri
+                }
+                availableUpdate = InAppApkUpdater.checkUpdateAvailable(loaded.appUpdate)
                 if (switchToTunnelTab) currentTab = BottomTab.TUNNEL
             }
             .onFailure { err ->
@@ -155,6 +165,8 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         }
         if (subToken.isNotBlank()) {
             syncSubscription(controlPlaneUrl, subToken, switchToTunnelTab = false)
+        } else {
+            availableUpdate = InAppApkUpdater.checkUpdateAvailable(null)
         }
     }
 
@@ -221,6 +233,58 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     onOpenSplitTunnel = { showSplitDialog = true }
                 )
 
+                // In-App Self-Updater Banner (when a newer APK release is available)
+                availableUpdate?.let { upd ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x2806B6D4))
+                            .border(1.dp, CyberCyan, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Доступна версия ${upd.latestVersionName}",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (updateProgressPct != null) "Скачивание APK: ${updateProgressPct}%..." else "Нажмите для автообновления в 1 касание",
+                                color = CyberCyan,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Button(
+                            enabled = updateProgressPct == null,
+                            onClick = {
+                                updateProgressPct = 1
+                                scope.launch {
+                                    InAppApkUpdater.downloadAndInstallApk(context, upd.apkDownloadUrl) { pct ->
+                                        updateProgressPct = pct
+                                    }.onFailure { err ->
+                                        statusBanner = "Ошибка автообновления: ${err.message}"
+                                    }
+                                    updateProgressPct = null
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CyberCyan),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (updateProgressPct != null) "${updateProgressPct}%" else "Обновить",
+                                color = Color(0xFF041019),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+
                 statusBanner?.let { msg ->
                     Spacer(modifier = Modifier.height(8.dp))
                     Box(
@@ -267,6 +331,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         onSelectNode = { node ->
                             selectedNode = node
                             prefs.selectedNodeId = node.id
+                            prefs.lastAstraUri = node.astraUri
                             currentTab = BottomTab.TUNNEL
                             if (tunnelStats.state == "CONNECTED") {
                                 startVpnService(context, node.astraUri, transportMode, killSwitchEnabled, excludedApps)
@@ -278,8 +343,10 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     BottomTab.PROFILE -> ProfileAndSettingsTab(
                         controlPlaneUrl = controlPlaneUrl,
                         subToken = subToken,
+                        currentDeviceName = prefs.deviceName,
                         manifest = manifest,
                         killSwitchEnabled = killSwitchEnabled,
+                        autoStartEnabled = autoStartOnBoot,
                         excludedAppsCount = excludedApps.size,
                         isSyncing = isSyncingSub,
                         onUrlChange = { controlPlaneUrl = it },
@@ -306,9 +373,25 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                                 syncSubscription(controlPlaneUrl, subToken, switchToTunnelTab = true)
                             }
                         },
+                        onResetDevices = {
+                            scope.launch {
+                                isSyncingSub = true
+                                repo.resetBoundDevices(controlPlaneUrl, subToken, prefs.deviceId, prefs.deviceName)
+                                    .onSuccess { updated ->
+                                        manifest = updated
+                                        statusBanner = "Старые смартфоны отвязаны от подписки"
+                                    }
+                                    .onFailure { err -> statusBanner = "Ошибка сброса: ${err.message}" }
+                                isSyncingSub = false
+                            }
+                        },
                         onToggleKillSwitch = { enabled ->
                             killSwitchEnabled = enabled
                             prefs.killSwitch = enabled
+                        },
+                        onToggleAutoStart = { enabled ->
+                            autoStartOnBoot = enabled
+                            prefs.autoStartOnBoot = enabled
                         },
                         onOpenSplitApps = { showSplitDialog = true }
                     )
@@ -689,15 +772,19 @@ private fun LocationsTab(
 private fun ProfileAndSettingsTab(
     controlPlaneUrl: String,
     subToken: String,
+    currentDeviceName: String,
     manifest: SubscriptionManifest?,
     killSwitchEnabled: Boolean,
+    autoStartEnabled: Boolean,
     excludedAppsCount: Int,
     isSyncing: Boolean,
     onUrlChange: (String) -> Unit,
     onTokenChange: (String) -> Unit,
     onScanQr: () -> Unit,
     onActivateSub: () -> Unit,
+    onResetDevices: () -> Unit,
     onToggleKillSwitch: (Boolean) -> Unit,
+    onToggleAutoStart: (Boolean) -> Unit,
     onOpenSplitApps: () -> Unit
 ) {
     Column(
@@ -752,6 +839,25 @@ private fun ProfileAndSettingsTab(
                     "${formatBytesCompact(manifest.trafficUsedBytes)} · Безлимитный тариф"
                 }
                 Text("Трафик по подписке: $quotaText", color = CyberCyan, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Устройств: ${manifest.devicesUsed} из ${manifest.maxDevices} ($currentDeviceName)",
+                        color = CyberTextMuted,
+                        fontSize = 11.sp
+                    )
+                    TextButton(
+                        onClick = onResetDevices,
+                        enabled = !isSyncing,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("Отвязать чужие", color = CyberCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
 
@@ -852,6 +958,31 @@ private fun ProfileAndSettingsTab(
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color(0xFF050811),
                         checkedTrackColor = CyberEmeraldBright
+                    )
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Автозапуск и Плитка в шторке", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Поднимать VPN при включении смартфона + кнопка AstraVPN в шторке Android",
+                        color = CyberTextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = autoStartEnabled,
+                    onCheckedChange = onToggleAutoStart,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color(0xFF050811),
+                        checkedTrackColor = CyberCyan
                     )
                 )
             }

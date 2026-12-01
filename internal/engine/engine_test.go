@@ -208,5 +208,27 @@ func TestDualTransportTLSFallbackAndSQLiteBilling(t *testing.T) {
 	if cli.ActiveTransport() != "tls" {
 		t.Fatalf("expected client to auto-fallback to 'tls', got %q", cli.ActiveTransport())
 	}
+
+	// 3. Test Device Limit enforcement (max 3 devices per subscription + reset)
+	for i := 1; i <= 3; i++ {
+		if err := st.RegisterOrVerifyDevice(renewedPeer.SubscriptionToken, "dev_"+string(rune('0'+i)), "Phone", "android", "2.2.0"); err != nil {
+			t.Fatalf("device %d registration should succeed: %v", i, err)
+		}
+	}
+	// Re-verifying an already registered device must succeed
+	if err := st.RegisterOrVerifyDevice(renewedPeer.SubscriptionToken, "dev_1", "Phone 1", "android", "2.2.0"); err != nil {
+		t.Fatalf("existing device re-verify failed: %v", err)
+	}
+	// 4th distinct device must be blocked
+	if err := st.RegisterOrVerifyDevice(renewedPeer.SubscriptionToken, "dev_4", "Intruder Phone", "android", "2.2.0"); err == nil {
+		t.Fatal("expected 4th device to be rejected by Device Limit")
+	}
+	// Resetting devices allows binding a fresh smartphone
+	if _, err := st.ResetPeerDevices(renewedPeer.SubscriptionToken, ""); err != nil {
+		t.Fatalf("ResetPeerDevices failed: %v", err)
+	}
+	if err := st.RegisterOrVerifyDevice(renewedPeer.SubscriptionToken, "dev_4", "New Phone", "android", "2.2.0"); err != nil {
+		t.Fatalf("expected device 4 to succeed after reset: %v", err)
+	}
 }
 

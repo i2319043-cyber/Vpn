@@ -24,6 +24,7 @@ var (
 	ErrNodeNotFound    = errors.New("vpn node not found")
 	ErrOrderNotFound   = errors.New("payment order not found")
 	ErrTrialAlreadyUsed = errors.New("пробный период уже активирован для этого Telegram-аккаунта")
+	ErrDeviceLimitReached = errors.New("превышен лимит устройств на подписку (отвяжите старое устройство в профиле или Telegram-боте)")
 	ErrInvalidSubToken = errors.New("subscription token not found")
 	ErrSubnetExhausted = errors.New("VPN IPv4 subnet address pool exhausted")
 )
@@ -47,14 +48,26 @@ type VPNNode struct {
 	CreatedAt       time.Time `json:"created_at"`
 }
 
+// PeerDevice tracks a registered smartphone/computer bound to a user's subscription.
+type PeerDevice struct {
+	DeviceID   string    `json:"device_id"`
+	DeviceName string    `json:"device_name"`
+	Platform   string    `json:"platform"`
+	AppVersion string    `json:"app_version,omitempty"`
+	FirstSeen  time.Time `json:"first_seen"`
+	LastSeen   time.Time `json:"last_seen"`
+}
+
 // Peer represents a provisioned VPN user/subscription with cryptographic credentials and limits.
 type Peer struct {
-	ID                string     `json:"id"`
-	SubscriptionToken string     `json:"subscription_token"` // Token entered in Android/iOS/Desktop client app (e.g. "sub_...")
-	TelegramUserID    int64      `json:"telegram_user_id,omitempty"`
-	TelegramUsername  string     `json:"telegram_username,omitempty"`
-	TrialUsed         bool       `json:"trial_used,omitempty"`
-	ShortIDHex        string     `json:"short_id_hex"` // 8-byte hex (16 chars) used in HandshakeInit
+	ID                string       `json:"id"`
+	SubscriptionToken string       `json:"subscription_token"` // Token entered in Android/iOS/Desktop client app (e.g. "sub_...")
+	TelegramUserID    int64        `json:"telegram_user_id,omitempty"`
+	TelegramUsername  string       `json:"telegram_username,omitempty"`
+	TrialUsed         bool         `json:"trial_used,omitempty"`
+	MaxDevices        int          `json:"max_devices"` // Default 3 simultaneous bound devices per subscription
+	Devices           []PeerDevice `json:"devices,omitempty"`
+	ShortIDHex        string       `json:"short_id_hex"` // 8-byte hex (16 chars) used in HandshakeInit
 	Name              string     `json:"name"`
 	Email             string     `json:"email,omitempty"`
 	Note              string     `json:"note,omitempty"`
@@ -195,6 +208,14 @@ type ClientNodeOption struct {
 	TunnelConfig   ClientProfileConfig `json:"tunnel_config"`
 }
 
+// AppUpdateInfo advertises the latest Android APK version so clients can self-update outside Google Play.
+type AppUpdateInfo struct {
+	LatestVersionCode int    `json:"latest_version_code"`
+	LatestVersionName string `json:"latest_version_name"`
+	ApkDownloadURL    string `json:"apk_download_url"`
+	ReleaseNotes      string `json:"release_notes"`
+}
+
 // ClientSubscriptionManifest is returned by the Client API (`GET /api/client/v1/subscription/{token}`)
 // when the user logs into the Android app using their Subscription Token.
 type ClientSubscriptionManifest struct {
@@ -206,6 +227,10 @@ type ClientSubscriptionManifest struct {
 	TrafficUsedBytes  uint64             `json:"traffic_used_bytes"`
 	TrafficLimitBytes uint64             `json:"traffic_limit_bytes"` // 0 = unlimited
 	ExpiresAt         *time.Time         `json:"expires_at,omitempty"`
+	MaxDevices        int                `json:"max_devices"`
+	DevicesUsed       int                `json:"devices_used"`
+	Devices           []PeerDevice       `json:"devices,omitempty"`
+	AppUpdate         AppUpdateInfo      `json:"app_update"`
 	RecommendedNodeID string             `json:"recommended_node_id"`
 	Nodes             []ClientNodeOption `json:"nodes"`
 }
@@ -768,6 +793,7 @@ type CreatePeerRequest struct {
 	Note            string  `json:"note"`
 	TrafficLimitGB  float64 `json:"traffic_limit_gb"`
 	ExpiresInDays   int     `json:"expires_in_days"` // 0 = never expires
+	MaxDevices      int     `json:"max_devices"`     // 0 defaults to 3
 	MorphingEnabled *bool   `json:"morphing_enabled,omitempty"`
 }
 
@@ -826,9 +852,15 @@ func (s *Store) CreatePeer(req CreatePeerRequest) (*Peer, error) {
 		morph = *req.MorphingEnabled
 	}
 
+	maxDevs := req.MaxDevices
+	if maxDevs <= 0 {
+		maxDevs = 3
+	}
+
 	peer := &Peer{
 		ID:                "peer_" + idToken,
 		SubscriptionToken: "sub_" + subTok,
+		MaxDevices:        maxDevs,
 		ShortIDHex:        hex.EncodeToString(shortIDBytes[:]),
 		Name:              name,
 		Email:             strings.TrimSpace(req.Email),
@@ -1129,6 +1161,102 @@ func (s *Store) ExportClientProfileForNode(peerID string, nodeID string) (*Clien
 	}, nil
 }
 
+const (
+	CurrentAndroidVersionCode = 4
+	CurrentAndroidVersionName = "2.2.0"
+	DefaultApkDownloadURL     = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Android.apk"
+)
+
+// RegisterOrVerifyDevice enforces the per-subscription device limit (default 3 smartphones/devices).
+// If deviceID is empty (legacy CLI/tests), it succeeds without consuming a device slot.
+func (s *Store) RegisterOrVerifyDevice(subToken, deviceID, deviceName, platform, appVersion string) error {
+	devID := strings.TrimSpace(deviceID)
+	if devID == "" {
+		return nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	p, ok := s.bySubToken[strings.TrimSpace(subToken)]
+	if !ok {
+		return ErrInvalidSubToken
+	}
+	if p.MaxDevices <= 0 {
+		p.MaxDevices = 3
+	}
+
+	now := time.Now().UTC()
+	for i := range p.Devices {
+		if p.Devices[i].DeviceID == devID {
+			if strings.TrimSpace(deviceName) != "" {
+				p.Devices[i].DeviceName = strings.TrimSpace(deviceName)
+			}
+			if strings.TrimSpace(appVersion) != "" {
+				p.Devices[i].AppVersion = strings.TrimSpace(appVersion)
+			}
+			p.Devices[i].LastSeen = now
+			_ = s.saveLocked()
+			return nil
+		}
+	}
+
+	if len(p.Devices) >= p.MaxDevices {
+		return fmt.Errorf("%w: привязано %d из %d", ErrDeviceLimitReached, len(p.Devices), p.MaxDevices)
+	}
+
+	label := strings.TrimSpace(deviceName)
+	if label == "" {
+		label = "Android Device"
+	}
+	plat := strings.TrimSpace(platform)
+	if plat == "" {
+		plat = "android"
+	}
+	p.Devices = append(p.Devices, PeerDevice{
+		DeviceID:   devID,
+		DeviceName: label,
+		Platform:   plat,
+		AppVersion: strings.TrimSpace(appVersion),
+		FirstSeen:  now,
+		LastSeen:   now,
+	})
+	return s.saveLocked()
+}
+
+// ResetPeerDevices unbinds all or a single device from a subscription (called from Android Profile, Telegram Bot, or Admin Panel).
+func (s *Store) ResetPeerDevices(subTokenOrPeerID string, specificDeviceID string) (*Peer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tok := strings.TrimSpace(subTokenOrPeerID)
+	p, ok := s.bySubToken[tok]
+	if !ok {
+		p, ok = s.peers[tok]
+	}
+	if !ok {
+		return nil, ErrPeerNotFound
+	}
+
+	if strings.TrimSpace(specificDeviceID) == "" {
+		p.Devices = nil
+	} else {
+		filtered := make([]PeerDevice, 0, len(p.Devices))
+		for _, d := range p.Devices {
+			if d.DeviceID != strings.TrimSpace(specificDeviceID) {
+				filtered = append(filtered, d)
+			}
+		}
+		p.Devices = filtered
+	}
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	cp := *p
+	cp.Devices = append([]PeerDevice(nil), p.Devices...)
+	return &cp, nil
+}
+
 // BuildClientManifest constructs the full multi-server manifest returned to the Android/iOS/Desktop client app.
 func (s *Store) BuildClientManifest(subToken string) (*ClientSubscriptionManifest, error) {
 	nodes := s.ListNodes()
@@ -1201,6 +1329,12 @@ func (s *Store) BuildClientManifest(subToken string) (*ClientSubscriptionManifes
 		recommendedID = nodeOptions[0].ID
 	}
 
+	maxDevs := peerCopy.MaxDevices
+	if maxDevs <= 0 {
+		maxDevs = 3
+	}
+	devsCopy := append([]PeerDevice(nil), peerCopy.Devices...)
+
 	return &ClientSubscriptionManifest{
 		SubscriptionToken: peerCopy.SubscriptionToken,
 		UserName:          peerCopy.Name,
@@ -1210,6 +1344,15 @@ func (s *Store) BuildClientManifest(subToken string) (*ClientSubscriptionManifes
 		TrafficUsedBytes:  peerCopy.BytesRx + peerCopy.BytesTx,
 		TrafficLimitBytes: limitBytes,
 		ExpiresAt:         peerCopy.ExpiresAt,
+		MaxDevices:        maxDevs,
+		DevicesUsed:       len(devsCopy),
+		Devices:           devsCopy,
+		AppUpdate: AppUpdateInfo{
+			LatestVersionCode: CurrentAndroidVersionCode,
+			LatestVersionName: CurrentAndroidVersionName,
+			ApkDownloadURL:    DefaultApkDownloadURL,
+			ReleaseNotes:      "Плитка в шторке Android (Quick Settings Tile), контроль устройств (до 3 смартфонов) и автообновление в 1 касание",
+		},
 		RecommendedNodeID: recommendedID,
 		Nodes:             nodeOptions,
 	}, nil
