@@ -1,7 +1,9 @@
 package api
 
 import (
+	"crypto/sha1"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +54,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/client/v1/subscription/{token}/devices/reset", s.handleClientResetDevices)
 	mux.HandleFunc("GET /api/client/v1/app-update", s.handleClientAppUpdate)
 	mux.HandleFunc("GET /api/admin/v1/app-update", s.handleAdminAppUpdate)
+	mux.HandleFunc("GET /api/tunnel/ws", s.handleTunnelUpgrade)
 
 	// 2. Remote VPN Node Agent Sync & Heartbeat API (used by cmd/vpn-node on secondary VPS locations)
 	mux.HandleFunc("POST /api/node/v1/sync", s.handleNodeAgentSync)
@@ -585,12 +588,12 @@ func (s *Server) handlePeerConfig(w http.ResponseWriter, r *http.Request) {
 	prettyJSON, _ := json.MarshalIndent(cfg, "", "  ")
 
 	scheme := "http"
-	if r.TLS != nil {
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 		scheme = "https"
 	}
 	subURL := fmt.Sprintf("%s://%s/api/client/v1/subscription/%s", scheme, r.Host, peer.SubscriptionToken)
 
-	qrDataURL, _ := GenerateQRBase64PNG(peer.SubscriptionToken)
+	qrDataURL, _ := GenerateQRBase64PNG(subURL)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"profile":            cfg,
@@ -669,12 +672,13 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ServerName     string   `json:"server_name"`
-		PublicEndpoint string   `json:"public_endpoint"`
-		DNSServers     []string `json:"dns_servers"`
-		MTU            int      `json:"mtu"`
-		Obfuscation    bool     `json:"obfuscation"`
-		NewPassword    string   `json:"new_password"`
+		ServerName        string   `json:"server_name"`
+		PublicEndpoint    string   `json:"public_endpoint"`
+		PublicTLSEndpoint string   `json:"public_tls_endpoint"`
+		DNSServers        []string `json:"dns_servers"`
+		MTU               int      `json:"mtu"`
+		Obfuscation       bool     `json:"obfuscation"`
+		NewPassword       string   `json:"new_password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
@@ -687,6 +691,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		body.MTU,
 		body.Obfuscation,
 		body.NewPassword,
+		body.PublicTLSEndpoint,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -816,8 +821,50 @@ func (s *Server) handleExportBackup(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
+func (s *Server) handleTunnelUpgrade(w http.ResponseWriter, r *http.Request) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "hijack not supported", http.StatusInternalServerError)
+		return
+	}
+	wsKey := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key"))
+	rawConn, rw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+
+	acceptHash := computeWSAccept(wsKey)
+	respHdr := "HTTP/1.1 101 Switching Protocols\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n"
+	if acceptHash != "" {
+		respHdr += "Sec-WebSocket-Accept: " + acceptHash + "\r\n"
+	}
+	respHdr += "\r\n"
+
+	if _, err := rw.WriteString(respHdr); err != nil {
+		_ = rawConn.Close()
+		return
+	}
+	if err := rw.Flush(); err != nil {
+		_ = rawConn.Close()
+		return
+	}
+
+	s.vpnEngine.ServeHijackedStream(rawConn)
+}
+
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func computeWSAccept(secKey string) string {
+	if secKey == "" {
+		return ""
+	}
+	const magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	sum := sha1.Sum([]byte(secKey + magic))
+	return base64.StdEncoding.EncodeToString(sum[:])
 }

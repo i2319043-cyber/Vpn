@@ -221,6 +221,32 @@ fun AstraAdminRoot(activity: AdminMainActivity) {
                             authToken = prof.token
                             loggedIn = true
                         },
+                        onConnectLiveCloudDemo = { onErr, onDone ->
+                            scope.launch {
+                                api.discoverLiveCloudDemo()
+                                    .onSuccess { (liveUrl, livePass) ->
+                                        api.login(liveUrl, livePass)
+                                            .onSuccess { tok ->
+                                                val norm = api.normalizeBaseUrl(liveUrl)
+                                                prefs.serverUrl = norm
+                                                prefs.bearerToken = tok
+                                                prefs.upsertProfile("Cloud Live Demo", norm, tok)
+                                                serverUrl = norm
+                                                authToken = tok
+                                                loggedIn = true
+                                                onDone()
+                                            }
+                                            .onFailure { e ->
+                                                onErr(e.message ?: "Ошибка входа на демо-сервер")
+                                                onDone()
+                                            }
+                                    }
+                                    .onFailure { e ->
+                                        onErr(e.message ?: "Не удалось найти активный облачный сервер")
+                                        onDone()
+                                    }
+                            }
+                        },
                         onLogin = { url, pass, onErr, onDone ->
                             scope.launch {
                                 api.login(url, pass)
@@ -403,6 +429,7 @@ private fun AdminLoginScreen(
     initialUrl: String,
     savedProfiles: List<SavedServerProfile>,
     onSelectSaved: (SavedServerProfile) -> Unit,
+    onConnectLiveCloudDemo: ((String) -> Unit, () -> Unit) -> Unit,
     onLogin: (String, String, (String) -> Unit, () -> Unit) -> Unit
 ) {
     var url by remember { mutableStateOf(initialUrl.ifBlank { "http://" }) }
@@ -509,6 +536,25 @@ private fun AdminLoginScreen(
             }
 
             Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = {
+                    loading = true
+                    errorText = ""
+                    onConnectLiveCloudDemo({ err -> errorText = err }, { loading = false })
+                },
+                enabled = !loading,
+                colors = ButtonDefaults.buttonColors(containerColor = CyanNeon, contentColor = Color.Black),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) {
+                Text(
+                    "🌐 Демо-режим (Живой Облачный Сервер)",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.sp
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = {
                     loading = true
@@ -516,15 +562,15 @@ private fun AdminLoginScreen(
                     onLogin(LocalDemoAdminBackend.DEMO_URL, "demo", { err -> errorText = err }, { loading = false })
                 },
                 enabled = !loading,
-                border = BorderStroke(1.dp, EmeraldOk.copy(alpha = 0.65f)),
+                border = BorderStroke(1.dp, EmeraldOk.copy(alpha = 0.55f)),
                 shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp)
+                modifier = Modifier.fillMaxWidth().height(44.dp)
             ) {
                 Text(
-                    "⚡ Открыть встроенный Демо-сервер (без VPS)",
+                    "⚡ Автономный офлайн-стенд на телефоне",
                     color = EmeraldOk,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp
                 )
             }
         }

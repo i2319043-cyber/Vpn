@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mobilecore.Mobilecore
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 data class VpnNodeItem(
     val id: String,
@@ -48,8 +50,41 @@ data class SubscriptionManifest(
 class SubscriptionRepository {
 
     companion object {
-        const val APP_VERSION_CODE = 4
-        const val APP_VERSION_NAME = "2.2.0"
+        const val APP_VERSION_CODE = 5
+        const val APP_VERSION_NAME = "2.3.0"
+    }
+
+    suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val endpointUrl = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/live-demo-endpoint.json"
+            var cur = endpointUrl
+            var redirects = 0
+            var conn: HttpURLConnection
+            while (true) {
+                conn = (URL(cur).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                }
+                val c = conn.responseCode
+                if (c in 301..308 && redirects < 5) {
+                    cur = conn.getHeaderField("Location") ?: break
+                    redirects++
+                } else break
+            }
+            if (conn.responseCode != 200) {
+                throw IllegalStateException("Облачный демо-сервер сейчас выключен (HTTP ${conn.responseCode})")
+            }
+            val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val primary = j.optString("live_url")
+            val backup = j.optString("backup_url")
+            val subTok = j.optString("demo_sub_token")
+            val bestUrl = primary.ifBlank { backup }
+            if (bestUrl.isBlank() || subTok.isBlank()) {
+                throw IllegalStateException("Данные облачного демо-сервера не полные")
+            }
+            bestUrl to subTok
+        }
     }
 
     private fun normalizeUrl(controlPlaneUrl: String): String {

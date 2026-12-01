@@ -373,6 +373,22 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                                 syncSubscription(controlPlaneUrl, subToken, switchToTunnelTab = true)
                             }
                         },
+                        onConnectLiveCloudDemo = {
+                            scope.launch {
+                                isSyncingSub = true
+                                statusBanner = null
+                                repo.discoverLiveCloudDemo()
+                                    .onSuccess { (liveUrl, demoTok) ->
+                                        controlPlaneUrl = liveUrl
+                                        subToken = demoTok
+                                        syncSubscription(liveUrl, demoTok, switchToTunnelTab = true)
+                                    }
+                                    .onFailure { err ->
+                                        isSyncingSub = false
+                                        statusBanner = err.message ?: "Облачный демо-сервер недоступен"
+                                    }
+                            }
+                        },
                         onResetDevices = {
                             scope.launch {
                                 isSyncingSub = true
@@ -782,6 +798,7 @@ private fun ProfileAndSettingsTab(
     onTokenChange: (String) -> Unit,
     onScanQr: () -> Unit,
     onActivateSub: () -> Unit,
+    onConnectLiveCloudDemo: () -> Unit,
     onResetDevices: () -> Unit,
     onToggleKillSwitch: (Boolean) -> Unit,
     onToggleAutoStart: (Boolean) -> Unit,
@@ -903,6 +920,20 @@ private fun ProfileAndSettingsTab(
                         fontWeight = FontWeight.Bold
                     )
                 }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onConnectLiveCloudDemo,
+                enabled = !isSyncing,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "🌐 Демо-режим (Живой Облачный VPN-Сервер)",
+                    color = CyberEmeraldBright,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
             }
         }
 

@@ -539,7 +539,7 @@ func (s *Store) GetSettings() ServerSettings {
 }
 
 // UpdateSettings updates configurable server metadata and syncs the local primary node card.
-func (s *Store) UpdateSettings(serverName, publicEndpoint string, dns []string, mtu int, obfuscation bool, newAdminPassword string) (ServerSettings, error) {
+func (s *Store) UpdateSettings(serverName, publicEndpoint string, dns []string, mtu int, obfuscation bool, newAdminPassword string, publicTLSEndpoint ...string) (ServerSettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -548,6 +548,9 @@ func (s *Store) UpdateSettings(serverName, publicEndpoint string, dns []string, 
 	}
 	if strings.TrimSpace(publicEndpoint) != "" {
 		s.settings.PublicEndpoint = strings.TrimSpace(publicEndpoint)
+	}
+	if len(publicTLSEndpoint) > 0 && strings.TrimSpace(publicTLSEndpoint[0]) != "" {
+		s.settings.PublicTLSEndpoint = strings.TrimSpace(publicTLSEndpoint[0])
 	}
 	if len(dns) > 0 {
 		s.settings.DNSServers = dns
@@ -1191,12 +1194,12 @@ func (s *Store) ExportClientProfileForNode(peerID string, nodeID string) (*Clien
 }
 
 const (
-	CurrentAndroidVersionCode = 4
-	CurrentAndroidVersionName = "2.2.0"
+	CurrentAndroidVersionCode = 5
+	CurrentAndroidVersionName = "2.3.0"
 	DefaultApkDownloadURL     = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Android.apk"
 
-	CurrentAdminVersionCode = 3
-	CurrentAdminVersionName = "2.1.0"
+	CurrentAdminVersionCode = 4
+	CurrentAdminVersionName = "2.2.0"
 	DefaultAdminApkURL      = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Admin.apk"
 )
 

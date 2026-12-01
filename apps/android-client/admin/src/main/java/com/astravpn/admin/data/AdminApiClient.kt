@@ -265,6 +265,45 @@ class AdminApiClient {
         )
     }
 
+    suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val endpointUrl = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/live-demo-endpoint.json"
+            var cur = endpointUrl
+            var redirects = 0
+            var conn: HttpURLConnection
+            while (true) {
+                conn = (URL(cur).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                }
+                val c = conn.responseCode
+                if (c in 301..308 && redirects < 5) {
+                    cur = conn.getHeaderField("Location") ?: break
+                    redirects++
+                } else break
+            }
+            if (conn.responseCode != 200) {
+                throw IllegalStateException("Облачный демо-сервер сейчас выключен (код ${conn.responseCode})")
+            }
+            val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val primary = j.optString("live_url")
+            val backup = j.optString("backup_url")
+            val pass = j.optString("admin_password", "admin")
+
+            // Probe primary URL first, fallback to backup if needed
+            val reachable = listOf(primary, backup).firstOrNull { candidate ->
+                candidate.isNotBlank() && runCatching {
+                    requestJson(candidate, "", "GET", "/api/auth/status")
+                    true
+                }.getOrDefault(false)
+            } ?: primary.ifBlank { backup }
+
+            if (reachable.isBlank()) throw IllegalStateException("Адрес демо-сервера пуст")
+            reachable to pass
+        }
+    }
+
     suspend fun login(baseUrl: String, password: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val st = requestJson(baseUrl, "", "GET", "/api/auth/status")

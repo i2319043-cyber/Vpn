@@ -1,14 +1,17 @@
 package engine
 
 import (
+	"bufio"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -346,25 +349,36 @@ func (c *Client) handshakeTLS(
 		}
 	}
 
-	rawTCP, err := dialer.Dial("tcp", tlsEP)
+	rawTCP, err := dialer.Dial("tcp", dialTargetAddr(tlsEP))
 	if err != nil {
 		return fmt.Errorf("dial TCP/TLS fallback %s: %w", tlsEP, err)
 	}
 
-	// Perform TLS 1.3 handshake with browser-like ALPN; inner AstraVPN handshake verifies server static X25519 + PSK
-	tlsConn := tls.Client(rawTCP, &tls.Config{
-		InsecureSkipVerify: true, // Cryptographic identity is verified via pinned ServerPublicKey + PSK inside AstraVPN
-		ServerName:         "cdn.cloudflare-ech.com",
-		NextProtos:         []string{"h2", "http/1.1"},
-		MinVersion:         tls.VersionTLS13,
-	})
-	_ = tlsConn.SetDeadline(time.Now().Add(timeout))
-	if err := tlsConn.Handshake(); err != nil {
-		_ = rawTCP.Close()
-		return fmt.Errorf("TLS 1.3 handshake: %w", err)
+	var streamConn net.Conn
+	if strings.HasPrefix(tlsEP, "wss://") || strings.HasPrefix(tlsEP, "ws://") {
+		upgraded, err := performWSUpgrade(rawTCP, tlsEP, timeout)
+		if err != nil {
+			_ = rawTCP.Close()
+			return err
+		}
+		streamConn = upgraded
+	} else {
+		// Perform TLS 1.3 handshake with browser-like ALPN; inner AstraVPN handshake verifies server static X25519 + PSK
+		tlsConn := tls.Client(rawTCP, &tls.Config{
+			InsecureSkipVerify: true, // Cryptographic identity is verified via pinned ServerPublicKey + PSK inside AstraVPN
+			ServerName:         "cdn.cloudflare-ech.com",
+			NextProtos:         []string{"h2", "http/1.1"},
+			MinVersion:         tls.VersionTLS13,
+		})
+		_ = tlsConn.SetDeadline(time.Now().Add(timeout))
+		if err := tlsConn.Handshake(); err != nil {
+			_ = rawTCP.Close()
+			return fmt.Errorf("TLS 1.3 handshake: %w", err)
+		}
+		streamConn = tlsConn
 	}
 
-	fc := newTLSFrameConn(tlsConn)
+	fc := newTLSFrameConn(streamConn)
 	if err := fc.WriteFrame(initPkt.Marshal()); err != nil {
 		_ = fc.Close()
 		return err
@@ -388,10 +402,91 @@ func (c *Client) handshakeTLS(
 		return err
 	}
 
-	_ = tlsConn.SetDeadline(time.Time{})
+	_ = streamConn.SetDeadline(time.Time{})
 	c.tlsStream = fc
 	c.activeTransport = "tls"
 	return nil
+}
+
+func dialTargetAddr(ep string) string {
+	if strings.HasPrefix(ep, "wss://") || strings.HasPrefix(ep, "ws://") {
+		if u, err := url.Parse(ep); err == nil {
+			if u.Port() != "" {
+				return u.Host
+			}
+			if u.Scheme == "wss" {
+				return u.Hostname() + ":443"
+			}
+			return u.Hostname() + ":80"
+		}
+	}
+	return ep
+}
+
+func performWSUpgrade(rawTCP net.Conn, rawURL string, timeout time.Duration) (net.Conn, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	conn := rawTCP
+	if u.Scheme == "wss" {
+		tlsConn := tls.Client(rawTCP, &tls.Config{
+			ServerName: u.Hostname(),
+			NextProtos: []string{"http/1.1"}, // HTTP/1.1 required for Upgrade: websocket
+			MinVersion: tls.VersionTLS12,
+		})
+		_ = tlsConn.SetDeadline(time.Now().Add(timeout))
+		if err := tlsConn.Handshake(); err != nil {
+			return nil, fmt.Errorf("WSS TLS handshake (%s): %w", u.Hostname(), err)
+		}
+		conn = tlsConn
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+	}
+
+	var keyBytes [16]byte
+	_, _ = rand.Read(keyBytes[:])
+	wsKey := base64.StdEncoding.EncodeToString(keyBytes[:])
+	path := u.RequestURI()
+	if path == "" || path == "/" {
+		path = "/api/tunnel/ws"
+	}
+
+	reqStr := fmt.Sprintf(
+		"GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\nUser-Agent: Mozilla/5.0\r\n\r\n",
+		path, u.Host, wsKey,
+	)
+	if _, err := conn.Write([]byte(reqStr)); err != nil {
+		return nil, err
+	}
+
+	br := bufio.NewReader(conn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, "101") {
+		return nil, fmt.Errorf("WSS upgrade rejected: %s", strings.TrimSpace(statusLine))
+	}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		if line == "\r\n" || line == "\n" {
+			break
+		}
+	}
+	if br.Buffered() > 0 {
+		return &bufferedConn{Conn: conn, r: io.MultiReader(br, conn)}, nil
+	}
+	return conn, nil
+}
+
+type bufferedConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (b *bufferedConn) Read(p []byte) (int, error) {
+	return b.r.Read(p)
 }
 
 // StartForwarding starts bidirectional TUN <-> (UDP or TLS) packet forwarding and keepalive timers.
