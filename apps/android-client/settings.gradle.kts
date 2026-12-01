@@ -14,5 +14,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AstraVPNClient"
+rootProject.name = "AstraVPNMobile"
 include(":app")
+include(":admin")
