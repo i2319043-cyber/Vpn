@@ -64,27 +64,39 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Generate Release Signing Keystore
+      - name: Restore or Generate Persistent Release Signing Keystore
         run: |
           KEYSTORE_FILE="$RUNNER_TEMP/astravpn-release.jks"
           if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "Using repository secret ANDROID_KEYSTORE_BASE64"
             echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$KEYSTORE_FILE"
             echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> $GITHUB_ENV
             echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> $GITHUB_ENV
             echo "ANDROID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" >> $GITHUB_ENV
           else
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_FILE" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -alias astravpn \
-              -storepass astravpn123 \
-              -keypass astravpn123 \
-              -dname "CN=AstraVPN, OU=Mobile, O=AstraVPN, L=Stockholm, ST=Stockholm, C=SE"
+            # Reuse the exact persistent signing key across all builds via the existing release tag so updates install seamlessly in-place!
+            if gh release download latest-apk --pattern "astravpn-signing-key.jks" --dir "$RUNNER_TEMP" --clobber 2>/dev/null; then
+              echo "Restored persistent signing keystore from latest-apk release"
+              mv "$RUNNER_TEMP/astravpn-signing-key.jks" "$KEYSTORE_FILE"
+            else
+              echo "Creating initial persistent signing keystore..."
+              keytool -genkeypair -v \
+                -keystore "$KEYSTORE_FILE" \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -alias astravpn \
+                -storepass astravpn123 \
+                -keypass astravpn123 \
+                -dname "CN=AstraVPN, OU=Mobile, O=AstraVPN, L=Stockholm, ST=Stockholm, C=SE"
+            fi
+            cp "$KEYSTORE_FILE" astravpn-signing-key.jks
             echo "ANDROID_KEYSTORE_PASSWORD=astravpn123" >> $GITHUB_ENV
             echo "ANDROID_KEY_ALIAS=astravpn" >> $GITHUB_ENV
             echo "ANDROID_KEY_PASSWORD=astravpn123" >> $GITHUB_ENV
           fi
+          keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "${ANDROID_KEYSTORE_PASSWORD:-astravpn123}" | grep -E "Alias|SHA256:" || true
           echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> $GITHUB_ENV
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Assemble Signed Release APKs (Client + Admin)
         working-directory: apps/android-client
@@ -122,3 +134,4 @@ jobs:
           files: |
             AstraVPN-Android.apk
             AstraVPN-Admin.apk
+            astravpn-signing-key.jks
