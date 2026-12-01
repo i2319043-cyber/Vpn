@@ -6,9 +6,6 @@ on:
       - "**"
     tags:
       - "v*"
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
@@ -29,20 +26,22 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Go 1.23
+      - name: Set up Go 1.24
         uses: actions/setup-go@v5
         with:
-          go-version: "1.23.x"
+          go-version: "1.24.x"
           cache: true
 
-      - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK for gomobile
+      - name: Configure Android SDK & NDK (preinstalled on ubuntu-latest)
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMGR="$(find "$SDK_ROOT" -name sdkmanager -type f | head -n 1)"
+          echo "Using SDK_ROOT=$SDK_ROOT and SDKMGR=$SDKMGR"
+          yes | "$SDKMGR" --licenses > /dev/null || true
+          "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/26.3.11579264" >> $GITHUB_ENV
 
       - name: Build Go Tunnel SDK (astravpn.aar via gomobile)
         run: |
@@ -102,12 +101,16 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Publish APK to GitHub Releases (on tag or main branch)
-        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
+      - name: Publish Ready APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN Android Client (${{ github.sha }})"
+          name: "AstraVPN Android Client (Latest APK)"
           body: |
-            Готовый подписанный установочный файл **AstraVPN-Android.apk** (Dual-Transport UDP + TLS 1.3, Split Tunneling, QR Scanner, Kill Switch).
+            Готовый подписанный установочный файл **AstraVPN-Android.apk** для Android 8.0+ (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
+
+            ### Что внутри:
+            - Протокол **AstraVPN v1** (UDP + автоматический обход блокировок **TCP/TLS 1.3**)
+            - **Раздельное туннелирование** (выбор банков, такси и Госуслуг мимо VPN)
+            - **Сканер QR-кодов** подписок и **Kill Switch**
           files: AstraVPN-Android.apk
