@@ -187,7 +187,20 @@ func (s *Server) handleClientSubscription(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	manifest, err := s.store.BuildClientManifest(subToken)
+	reqHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if idx := strings.Index(reqHost, ","); idx >= 0 {
+		reqHost = strings.TrimSpace(reqHost[:idx])
+	}
+	if reqHost == "" {
+		reqHost = strings.TrimSpace(r.Host)
+	}
+	isHTTPS := r.TLS != nil ||
+		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") ||
+		strings.HasSuffix(reqHost, ".lhr.life") ||
+		strings.HasSuffix(reqHost, ".pinggy.link") ||
+		strings.HasSuffix(reqHost, ".trycloudflare.com")
+
+	manifest, err := s.store.BuildClientManifestForRequestHost(subToken, reqHost, isHTTPS)
 	if err != nil {
 		if errors.Is(err, store.ErrInvalidSubToken) {
 			writeJSON(w, http.StatusNotFound, map[string]any{
@@ -588,10 +601,30 @@ func (s *Server) handlePeerConfig(w http.ResponseWriter, r *http.Request) {
 	prettyJSON, _ := json.MarshalIndent(cfg, "", "  ")
 
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	reqHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if idx := strings.Index(reqHost, ","); idx >= 0 {
+		reqHost = strings.TrimSpace(reqHost[:idx])
+	}
+	if reqHost == "" {
+		reqHost = strings.TrimSpace(r.Host)
+	}
+	if r.TLS != nil ||
+		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") ||
+		strings.HasSuffix(reqHost, ".lhr.life") ||
+		strings.HasSuffix(reqHost, ".pinggy.link") ||
+		strings.HasSuffix(reqHost, ".trycloudflare.com") {
 		scheme = "https"
 	}
-	subURL := fmt.Sprintf("%s://%s/api/client/v1/subscription/%s", scheme, r.Host, peer.SubscriptionToken)
+	if reqHost != "" && (strings.HasPrefix(cfg.TLSEndpoint, "wss://") || strings.HasPrefix(cfg.TLSEndpoint, "ws://") || strings.HasSuffix(cfg.ServerEndpoint, ":9")) {
+		wsScheme := "ws"
+		if scheme == "https" || strings.HasPrefix(cfg.TLSEndpoint, "wss://") {
+			wsScheme = "wss"
+		}
+		cfg.TLSEndpoint = fmt.Sprintf("%s://%s/api/tunnel/ws", wsScheme, reqHost)
+		uri, _ = cfg.ToAstraURI()
+		prettyJSON, _ = json.MarshalIndent(cfg, "", "  ")
+	}
+	subURL := fmt.Sprintf("%s://%s/api/client/v1/subscription/%s", scheme, reqHost, peer.SubscriptionToken)
 
 	qrDataURL, _ := GenerateQRBase64PNG(subURL)
 

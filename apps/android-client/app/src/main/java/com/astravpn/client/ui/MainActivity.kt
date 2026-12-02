@@ -525,6 +525,7 @@ private fun TunnelDashboardTab(
 ) {
     val isConnected = tunnelStats.state == "CONNECTED"
     val isConnecting = tunnelStats.state == "CONNECTING"
+    val isError = tunnelStats.state == "ERROR"
 
     Column(
         modifier = Modifier
@@ -541,8 +542,18 @@ private fun TunnelDashboardTab(
             fontFamily = FontFamily.Monospace
         )
         Text(
-            text = if (isConnected) "VIP · ${tunnelStats.detail}" else "Нажмите сферу для мгновенной защиты",
-            color = if (isConnected) CyberEmeraldBright else CyberTextMuted,
+            text = when {
+                isConnected -> "VIP · ${tunnelStats.detail}"
+                isError -> "Ошибка туннеля: ${tunnelStats.detail}"
+                isConnecting -> "Установка шифрованного канала: ${tunnelStats.detail}"
+                else -> "Нажмите сферу для мгновенной защиты"
+            },
+            color = when {
+                isConnected -> CyberEmeraldBright
+                isError -> Color(0xFFFCA5A5)
+                isConnecting -> CyberCyan
+                else -> CyberTextMuted
+            },
             fontSize = 12.sp
         )
 

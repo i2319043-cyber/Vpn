@@ -50,8 +50,8 @@ data class SubscriptionManifest(
 class SubscriptionRepository {
 
     companion object {
-        const val APP_VERSION_CODE = 7
-        const val APP_VERSION_NAME = "2.3.2"
+        const val APP_VERSION_CODE = 8
+        const val APP_VERSION_NAME = "2.3.3"
     }
 
     suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
@@ -76,22 +76,36 @@ class SubscriptionRepository {
                 throw IllegalStateException("Облачный демо-сервер сейчас перезапускается (HTTP ${conn.responseCode})")
             }
             val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            val primary = j.optString("live_url")
-            val backup = j.optString("backup_url")
+            val candidates = mutableListOf<String>()
+            val urlsArr = j.optJSONArray("mirror_urls")
+            if (urlsArr != null) {
+                for (i in 0 until urlsArr.length()) {
+                    val u = urlsArr.optString(i).trim()
+                    if (u.isNotEmpty() && !candidates.contains(u)) candidates.add(u)
+                }
+            }
+            listOf(j.optString("live_url"), j.optString("pinggy_url"), j.optString("backup_url")).forEach { u ->
+                val clean = u.trim()
+                if (clean.isNotEmpty() && !candidates.contains(clean)) candidates.add(clean)
+            }
+            // Prefer non-Cloudflare tunnels (lhr.life / pinggy.link) over trycloudflare.com on RU mobile LTE
+            val ordered = candidates.sortedBy { if (it.contains("trycloudflare.com")) 1 else 0 }
             val subTok = j.optString("demo_sub_token")
 
-            // Probe primary (lhr.life / pinggy.link) first from current network so blocked Cloudflare is skipped
-            val reachable = listOf(primary, backup).firstOrNull { candidate ->
-                candidate.isNotBlank() && runCatching {
+            val reachable = ordered.firstOrNull { candidate ->
+                runCatching {
                     val probe = (URL("$candidate/api/auth/status").openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 4500
-                        readTimeout = 4500
+                        connectTimeout = 4000
+                        readTimeout = 4000
                     }
                     probe.responseCode in 200..499
                 }.getOrDefault(false)
-            } ?: primary.ifBlank { backup }
+            }
 
-            if (reachable.isBlank() || subTok.isBlank()) {
+            if (reachable.isNullOrBlank()) {
+                throw IllegalStateException("Временный облачный демо-сервер сейчас остановлен (истекли 6ч сессии) или все зеркала недоступны в сети оператора")
+            }
+            if (subTok.isBlank()) {
                 throw IllegalStateException("Данные облачного демо-сервера не полные")
             }
             reachable to subTok

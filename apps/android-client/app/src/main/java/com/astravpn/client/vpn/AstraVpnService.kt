@@ -168,16 +168,17 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
             updateNotification("Защищено ($negotiated) · ${preview.assignedIP}")
             startTelemetryLoop(preview.assignedIP, negotiated)
         } catch (e: Exception) {
+            telemetryJob?.cancel()
+            telemetryJob = null
+            mobileTunnel?.stop()
+            runCatching { vpnInterface?.close() }
+            vpnInterface = null
             _runtimeState.value = TunnelRuntimeStats(
                 state = "ERROR",
                 detail = e.message ?: "Tunnel start error",
                 killSwitchActive = killSwitch
             )
-            // If Kill Switch is OFF, tear down interface so user keeps direct internet;
-            // if Kill Switch is ON and user also enabled Android System "Block connections without VPN", traffic stays blocked.
-            if (!killSwitch) {
-                stopTunnel()
-            }
+            updateNotification("Ошибка подключения: ${e.message ?: "проверьте профиль"}")
         }
     }
 

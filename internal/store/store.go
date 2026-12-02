@@ -1194,12 +1194,12 @@ func (s *Store) ExportClientProfileForNode(peerID string, nodeID string) (*Clien
 }
 
 const (
-	CurrentAndroidVersionCode = 7
-	CurrentAndroidVersionName = "2.3.2"
+	CurrentAndroidVersionCode = 8
+	CurrentAndroidVersionName = "2.3.3"
 	DefaultApkDownloadURL     = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Android.apk"
 
-	CurrentAdminVersionCode = 4
-	CurrentAdminVersionName = "2.2.0"
+	CurrentAdminVersionCode = 5
+	CurrentAdminVersionName = "2.2.1"
 	DefaultAdminApkURL      = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Admin.apk"
 )
 
@@ -1295,6 +1295,14 @@ func (s *Store) ResetPeerDevices(subTokenOrPeerID string, specificDeviceID strin
 
 // BuildClientManifest constructs the full multi-server manifest returned to the Android/iOS/Desktop client app.
 func (s *Store) BuildClientManifest(subToken string) (*ClientSubscriptionManifest, error) {
+	return s.BuildClientManifestForRequestHost(subToken, "", false)
+}
+
+// BuildClientManifestForRequestHost constructs the client manifest and, when the embedded local node
+// uses a WebSocket tunnel (`ws://` or `wss://`) and requestHost is present, dynamically binds the WSS/WS
+// tunnel host to the exact domain the client just reached so mirror domains (lhr.life / pinggy.link / trycloudflare)
+// never mismatch!
+func (s *Store) BuildClientManifestForRequestHost(subToken string, requestHost string, requestHTTPS bool) (*ClientSubscriptionManifest, error) {
 	nodes := s.ListNodes()
 
 	s.mu.RLock()
@@ -1324,6 +1332,15 @@ func (s *Store) BuildClientManifest(subToken string) (*ClientSubscriptionManifes
 	bestScore := 999999
 
 	for _, n := range nodes {
+		tlsEP := n.TLSEndpoint
+		if n.IsLocal && requestHost != "" && (strings.HasPrefix(tlsEP, "wss://") || strings.HasPrefix(tlsEP, "ws://") || strings.HasSuffix(n.Endpoint, ":9")) {
+			wsScheme := "ws"
+			if requestHTTPS || strings.HasPrefix(tlsEP, "wss://") {
+				wsScheme = "wss"
+			}
+			tlsEP = fmt.Sprintf("%s://%s/api/tunnel/ws", wsScheme, requestHost)
+		}
+
 		cfg := ClientProfileConfig{
 			Version:         1,
 			ProfileName:     peerCopy.Name,
@@ -1331,7 +1348,7 @@ func (s *Store) BuildClientManifest(subToken string) (*ClientSubscriptionManifes
 			NodeName:        n.Name,
 			CountryCode:     n.CountryCode,
 			ServerEndpoint:  n.Endpoint,
-			TLSEndpoint:     n.TLSEndpoint,
+			TLSEndpoint:     tlsEP,
 			ServerPublicKey: n.PublicKeyHex,
 			PeerShortID:     peerCopy.ShortIDHex,
 			ClientPrivKey:   peerCopy.PrivateKeyHex,

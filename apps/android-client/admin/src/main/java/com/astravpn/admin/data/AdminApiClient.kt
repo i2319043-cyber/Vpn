@@ -287,19 +287,31 @@ class AdminApiClient {
                 throw IllegalStateException("Облачный демо-сервер сейчас выключен (код ${conn.responseCode})")
             }
             val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            val primary = j.optString("live_url")
-            val backup = j.optString("backup_url")
+            val candidates = mutableListOf<String>()
+            val urlsArr = j.optJSONArray("mirror_urls")
+            if (urlsArr != null) {
+                for (i in 0 until urlsArr.length()) {
+                    val u = urlsArr.optString(i).trim()
+                    if (u.isNotEmpty() && !candidates.contains(u)) candidates.add(u)
+                }
+            }
+            listOf(j.optString("live_url"), j.optString("pinggy_url"), j.optString("backup_url")).forEach { u ->
+                val clean = u.trim()
+                if (clean.isNotEmpty() && !candidates.contains(clean)) candidates.add(clean)
+            }
+            val ordered = candidates.sortedBy { if (it.contains("trycloudflare.com")) 1 else 0 }
             val pass = j.optString("admin_password", "admin")
 
-            // Probe primary URL first, fallback to backup if needed
-            val reachable = listOf(primary, backup).firstOrNull { candidate ->
-                candidate.isNotBlank() && runCatching {
+            val reachable = ordered.firstOrNull { candidate ->
+                runCatching {
                     requestJson(candidate, "", "GET", "/api/auth/status")
                     true
                 }.getOrDefault(false)
-            } ?: primary.ifBlank { backup }
+            }
 
-            if (reachable.isBlank()) throw IllegalStateException("Адрес демо-сервера пуст")
+            if (reachable.isNullOrBlank()) {
+                throw IllegalStateException("Временный облачный демо-сервер сейчас остановлен или недоступен в сети оператора")
+            }
             reachable to pass
         }
     }
