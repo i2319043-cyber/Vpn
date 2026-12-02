@@ -104,13 +104,17 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     var rxHistory by remember { mutableStateOf(List(32) { 0L }) }
     var txHistory by remember { mutableStateOf(List(32) { 0L }) }
 
-    LaunchedEffect(tunnelStats.uptimeSec, tunnelStats.state) {
+    LaunchedEffect(tunnelStats.uptimeSec, tunnelStats.state, tunnelStats.detail) {
         if (tunnelStats.state == "CONNECTED") {
             rxHistory = (rxHistory.drop(1) + tunnelStats.rxBps)
             txHistory = (txHistory.drop(1) + tunnelStats.txBps)
+            statusBanner = null
         } else {
             rxHistory = List(32) { 0L }
             txHistory = List(32) { 0L }
+            if (tunnelStats.state == "ERROR" && tunnelStats.detail.isNotBlank()) {
+                statusBanner = "Ошибка VPN-туннеля: ${tunnelStats.detail}"
+            }
         }
     }
 
@@ -184,20 +188,27 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             val stop = Intent(context, AstraVpnService::class.java).apply {
                 action = AstraVpnService.ACTION_DISCONNECT
             }
-            context.startService(stop)
+            runCatching { context.startService(stop) }
+                .onFailure { err -> statusBanner = "Ошибка остановки сервиса: ${err.message}" }
         } else {
             val targetUri = selectedNode?.astraUri
+                ?: prefs.lastAstraUri.takeIf { it.startsWith("astra://") }
                 ?: if (subToken.startsWith("astra://")) subToken else null
             if (targetUri.isNullOrBlank()) {
                 currentTab = BottomTab.PROFILE
                 statusBanner = "Отсканируйте QR-код или активируйте подписку sub_..."
                 return
             }
+            statusBanner = null
             val prep = VpnService.prepare(context)
             if (prep != null) {
                 vpnPermissionLauncher.launch(prep)
             } else {
-                startVpnService(context, targetUri, transportMode, killSwitchEnabled, excludedApps)
+                runCatching {
+                    startVpnService(context, targetUri, transportMode, killSwitchEnabled, excludedApps)
+                }.onFailure { err ->
+                    statusBanner = "Не удалось запустить VPN-сервис: ${err.message}"
+                }
             }
         }
     }

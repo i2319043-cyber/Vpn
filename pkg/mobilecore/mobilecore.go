@@ -178,6 +178,83 @@ func (m *MobileTunnel) StartWithFD(uriOrJSON string, endpointOverride string, tu
 	return m.StartWithFDAndMode(uriOrJSON, endpointOverride, "auto", tunFD)
 }
 
+// PreHandshake establishes and authenticates the encrypted UDP or TLS/WSS session with the remote VPN server
+// BEFORE Android calls VpnService.Builder.establish(). Follow up with ActivateTUN(tunFD) once Builder.establish() returns.
+func (m *MobileTunnel) PreHandshake(uriOrJSON string, endpointOverride string, transportMode string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.client != nil {
+		_ = m.client.Close()
+		m.client = nil
+	}
+
+	m.notify("CONNECTING", "Проверка профиля...")
+	cfg, err := parseFlexibleConfig(uriOrJSON)
+	if err != nil {
+		m.notify("ERROR", err.Error())
+		return err
+	}
+
+	var protectFn func(fd int) error
+	if m.protector != nil {
+		protectFn = func(fd int) error {
+			// Best-effort: before Builder.establish(), Android protect(fd) may return false while our package
+			// is also excluded via addDisallowedApplication(packageName) once Builder.establish() runs.
+			_ = m.protector.Protect(fd)
+			return nil
+		}
+	}
+
+	cli, err := engine.NewClientWithSocketProtector(cfg, endpointOverride, nil, protectFn)
+	if err != nil {
+		m.notify("ERROR", err.Error())
+		return err
+	}
+	cli.SetTransportMode(transportMode)
+
+	m.notify("CONNECTING", "Шифрованное рукопожатие с сервером...")
+	if err := cli.Handshake(10 * time.Second); err != nil {
+		_ = cli.Close()
+		m.notify("ERROR", err.Error())
+		return err
+	}
+
+	m.client = cli
+	return nil
+}
+
+// ActivateTUN attaches the Android ParcelFileDescriptor.fd created by Builder.establish() to an already-authenticated
+// PreHandshake client and starts bidirectional packet forwarding.
+func (m *MobileTunnel) ActivateTUN(tunFD int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.client == nil {
+		return errors.New("client handshake not initialized")
+	}
+
+	fdDev, err := tun.WrapFD(tunFD, "astra-android0", m.client.MTU())
+	if err != nil {
+		_ = m.client.Close()
+		m.client = nil
+		m.notify("ERROR", err.Error())
+		return err
+	}
+
+	m.client.AttachTUN(fdDev)
+	if err := m.client.StartForwarding(); err != nil {
+		_ = m.client.Close()
+		m.client = nil
+		m.notify("ERROR", err.Error())
+		return err
+	}
+
+	m.connectedAt = time.Now()
+	m.notify("CONNECTED", fmt.Sprintf("%s (%s)", m.client.AssignedCIDR(), strings.ToUpper(m.client.ActiveTransport())))
+	return nil
+}
+
 // StartWithFDAndMode allows explicitly choosing transportMode: "auto" (UDP -> TLS 443 fallback), "udp", or "tls".
 func (m *MobileTunnel) StartWithFDAndMode(uriOrJSON string, endpointOverride string, transportMode string, tunFD int) error {
 	m.mu.Lock()
@@ -195,34 +272,41 @@ func (m *MobileTunnel) StartWithFDAndMode(uriOrJSON string, endpointOverride str
 		return err
 	}
 
-	fdDev, err := tun.WrapFD(tunFD, "astra-android0", cfg.MTU)
-	if err != nil {
-		m.notify("ERROR", err.Error())
-		return err
-	}
-
 	var protectFn func(fd int) error
 	if m.protector != nil {
 		protectFn = func(fd int) error {
-			if !m.protector.Protect(fd) {
-				return errors.New("VpnService.protect(fd) returned false")
-			}
+			// Best-effort socket protection: our own package is already excluded via addDisallowedApplication(),
+			// and calling VpnService.protect(fd) BEFORE Builder.establish() returns false on Android!
+			_ = m.protector.Protect(fd)
 			return nil
 		}
 	}
 
-	cli, err := engine.NewClientWithSocketProtector(cfg, endpointOverride, fdDev, protectFn)
+	// 1. Perform full TCP/TLS/WSS/UDP + X25519 cryptographic handshake BEFORE claiming the Android TUN FD
+	// so DNS & socket routing are 100% native and zero stale VPN key icons ever appear on failure!
+	cli, err := engine.NewClientWithSocketProtector(cfg, endpointOverride, nil, protectFn)
 	if err != nil {
-		_ = fdDev.Close()
 		m.notify("ERROR", err.Error())
 		return err
 	}
 	cli.SetTransportMode(transportMode)
 
+	m.notify("CONNECTING", "Cryptographic X25519 + WSS handshake...")
 	if err := cli.Handshake(10 * time.Second); err != nil {
 		_ = cli.Close()
 		m.notify("ERROR", err.Error())
 		return err
+	}
+
+	// 2. Only attach the established OS TUN descriptor after the server handshake succeeded!
+	if tunFD >= 0 {
+		fdDev, err := tun.WrapFD(tunFD, "astra-android0", cfg.MTU)
+		if err != nil {
+			_ = cli.Close()
+			m.notify("ERROR", err.Error())
+			return err
+		}
+		cli.AttachTUN(fdDev)
 	}
 
 	if err := cli.StartForwarding(); err != nil {

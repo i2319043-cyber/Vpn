@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -99,7 +100,15 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
                 activeKillSwitch = intent.getBooleanExtra(EXTRA_KILL_SWITCH, true)
                 activeExcludedApps = intent.getStringArrayListExtra(EXTRA_SPLIT_APPS).orEmpty()
 
-                startForeground(NOTIFICATION_ID, buildNotification("Подключение к AstraVPN..."))
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        buildNotification("Подключение к AstraVPN..."),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, buildNotification("Подключение к AstraVPN..."))
+                }
                 registerAutoReconnectMonitor()
 
                 serviceScope.launch {
@@ -124,8 +133,24 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
         disallowedPackages: List<String>
     ) {
         try {
-            val preview = Mobilecore.parseProfileForBuilder(astraUri)
+            _runtimeState.value = TunnelRuntimeStats(
+                state = "CONNECTING",
+                detail = "Подключение к серверу...",
+                transport = transportMode,
+                killSwitchActive = killSwitch
+            )
 
+            // Tear down any previous TUN interface BEFORE handshake so system DNS & sockets use clean LTE/Wi-Fi
+            runCatching { vpnInterface?.close() }
+            vpnInterface = null
+
+            val preview = Mobilecore.parseProfileForBuilder(astraUri)
+            val tunEngine = mobileTunnel ?: throw IllegalStateException("MobileTunnel engine not initialized")
+
+            // Step 1: Complete X25519 + WSS/TLS/UDP handshake over real network BEFORE Builder.establish()!
+            tunEngine.preHandshake(astraUri, "", transportMode)
+
+            // Step 2: Handshake succeeded! Now create Android TUN interface & exclude our own app sockets
             val builder = Builder()
                 .setSession("AstraVPN (${preview.profileName})")
                 .setMtu(preview.mtu.toInt())
@@ -137,8 +162,6 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
                 builder.setMetered(false)
             }
 
-            // Note: when Kill Switch is disabled, apps could explicitly bind outside VPN;
-            // when Kill Switch is ON (default), allowBypass() is NOT called -> strict fail-closed routing.
             if (!killSwitch) {
                 builder.allowBypass()
             }
@@ -149,7 +172,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
                 .forEach { dns -> builder.addDnsServer(dns) }
 
             // Always exclude our own VPN client package (`com.astravpn.client`) AND Admin app (`com.astravpn.admin`)
-            // from the virtual TUN route so DNS & Control Plane / handshake sockets never loop back into the unestablished TUN!
+            // so the active WSS/TLS/UDP socket and Control Plane requests never loop into TUN!
             runCatching { builder.addDisallowedApplication(packageName) }
             runCatching { builder.addDisallowedApplication("com.astravpn.admin") }
 
@@ -157,28 +180,30 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
                 runCatching { builder.addDisallowedApplication(pkg) }
             }
 
-            vpnInterface?.close()
             val pfd = builder.establish()
                 ?: throw IllegalStateException("Android VpnService.Builder.establish() returned null")
             vpnInterface = pfd
 
-            // Start Go Dual-Transport engine (auto tries UDP first, then falls back to TLS 1.3 on port 443/8443)
-            mobileTunnel?.startWithFDAndMode(astraUri, "", transportMode, pfd.fd.toLong())
-            val negotiated = mobileTunnel?.activeTransport().orEmpty().uppercase()
+            // Step 3: Attach the established TUN FD and start bidirectional encrypted packet forwarding
+            tunEngine.activateTUN(pfd.fd.toLong())
+            val negotiated = tunEngine.activeTransport().uppercase()
             updateNotification("Защищено ($negotiated) · ${preview.assignedIP}")
             startTelemetryLoop(preview.assignedIP, negotiated)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             telemetryJob?.cancel()
             telemetryJob = null
-            mobileTunnel?.stop()
+            runCatching { mobileTunnel?.stop() }
             runCatching { vpnInterface?.close() }
             vpnInterface = null
+            val errMsg = e.message ?: e.javaClass.simpleName
             _runtimeState.value = TunnelRuntimeStats(
                 state = "ERROR",
-                detail = e.message ?: "Tunnel start error",
+                detail = errMsg,
                 killSwitchActive = killSwitch
             )
-            updateNotification("Ошибка подключения: ${e.message ?: "проверьте профиль"}")
+            updateNotification("Ошибка подключения: $errMsg")
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { stopSelf() }
         }
     }
 

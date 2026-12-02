@@ -495,6 +495,22 @@ func (b *bufferedConn) Read(p []byte) (int, error) {
 	return b.r.Read(p)
 }
 
+// AttachTUN binds or replaces the OS TUN device before StartForwarding is called.
+func (c *Client) AttachTUN(dev tun.Device) {
+	c.tunDev = dev
+}
+
+// MTU returns the negotiated or configured tunnel MTU.
+func (c *Client) MTU() int {
+	if c.mtu >= 1200 {
+		return int(c.mtu)
+	}
+	if c.cfg != nil && c.cfg.MTU >= 1200 {
+		return c.cfg.MTU
+	}
+	return 1360
+}
+
 // StartForwarding starts bidirectional TUN <-> (UDP or TLS) packet forwarding and keepalive timers.
 func (c *Client) StartForwarding() error {
 	if c.cipher == nil {

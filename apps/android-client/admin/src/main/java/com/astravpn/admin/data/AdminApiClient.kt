@@ -295,7 +295,7 @@ class AdminApiClient {
                     if (u.isNotEmpty() && !candidates.contains(u)) candidates.add(u)
                 }
             }
-            listOf(j.optString("live_url"), j.optString("pinggy_url"), j.optString("backup_url")).forEach { u ->
+            listOf(j.optString("live_url"), j.optString("pinggy_url"), j.optString("serveo_url"), j.optString("backup_url")).forEach { u ->
                 val clean = u.trim()
                 if (clean.isNotEmpty() && !candidates.contains(clean)) candidates.add(clean)
             }
