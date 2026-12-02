@@ -1194,12 +1194,12 @@ func (s *Store) ExportClientProfileForNode(peerID string, nodeID string) (*Clien
 }
 
 const (
-	CurrentAndroidVersionCode = 9
-	CurrentAndroidVersionName = "2.3.4"
+	CurrentAndroidVersionCode = 10
+	CurrentAndroidVersionName = "2.3.5"
 	DefaultApkDownloadURL     = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Android.apk"
 
-	CurrentAdminVersionCode = 6
-	CurrentAdminVersionName = "2.2.2"
+	CurrentAdminVersionCode = 7
+	CurrentAdminVersionName = "2.2.3"
 	DefaultAdminApkURL      = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Admin.apk"
 )
 

@@ -120,13 +120,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN — Client v2.3.4 + Admin Pro v2.2.2 (Live Cloud Demo)"
+          name: "AstraVPN — Client v2.3.5 + Admin Pro v2.2.3 (Live Cloud Demo)"
           body: |
-            [versionCode=9]
-            [adminVersionCode=6]
+            [versionCode=10]
+            [adminVersionCode=7]
             Два готовых подписанных Android-приложения (ставятся на один смартфон одновременно, а Веб-доступ к админке по порту `:8080` / `https` продолжает работать параллельно):
-            1. **AstraVPN-Android.apk (v2.3.4)** — Клиентское VPN-приложение (Pre-Handshake до открытия TUN, исправлен `systemExempted` сервис и защита сокета, 4-канальные облачные зеркала `lhr.life` / `pinggy.link` / `serveo.net` / `cloudflare`, RFC 6455 Binary WebSocket).
-            2. **AstraVPN-Admin.apk (v2.2.2 Pro)** — Мобильный пульт владельца (CRM-карточки клиентов, отпечаток пальца, облачный Live Demo стенд + автономный демо-режим).
+            1. **AstraVPN-Android.apk (v2.3.5)** — Клиентское VPN-приложение (строгая проверка подлинности JSON-ответа AstraVPN при выборе живого зеркала, исключение служебного `console.serveo.net`, Pre-Handshake до открытия TUN, RFC 6455 Binary WebSocket).
+            2. **AstraVPN-Admin.apk (v2.2.3 Pro)** — Мобильный пульт владельца (CRM-карточки клиентов, отпечаток пальца, облачный Live Demo стенд + автономный демо-режим).
           files: |
             AstraVPN-Android.apk
             AstraVPN-Admin.apk
@@ -218,9 +218,9 @@ jobs:
           CFD_URL=""
           touch /tmp/serveo.log
           for i in $(seq 1 20); do
-            LHR_URL=$(tr -d '\r' < /tmp/lhr.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.lhr\.life' | tail -n 1 || true)
-            PINGGY_URL=$(tr -d '\r' < /tmp/pinggy.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.[a-z0-9.-]*pinggy\.link' | tail -n 1 || true)
-            SERVEO_URL=$(tr -d '\r' < /tmp/serveo.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.serveo\.net' | tail -n 1 || true)
+            LHR_URL=$(tr -d '\r' < /tmp/lhr.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.lhr\.life' | grep -vE 'https://(admin|nokey|docs|www)\.' | tail -n 1 || true)
+            PINGGY_URL=$(tr -d '\r' < /tmp/pinggy.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.[a-z0-9.-]*pinggy\.link' | grep -vE 'dashboard\.pinggy' | tail -n 1 || true)
+            SERVEO_URL=$(tr -d '\r' < /tmp/serveo.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.(serveousercontent\.com|serveo\.net)' | grep -v 'console\.serveo\.net' | tail -n 1 || true)
             CFD_URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cfd.log | tail -n 1 || true)
             if [ -n "$LHR_URL" ] && { [ -n "$PINGGY_URL" ] || [ -n "$SERVEO_URL" ] || [ -n "$CFD_URL" ]; }; then
               break

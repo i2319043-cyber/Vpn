@@ -198,6 +198,8 @@ func (s *Server) handleClientSubscription(w http.ResponseWriter, r *http.Request
 		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") ||
 		strings.HasSuffix(reqHost, ".lhr.life") ||
 		strings.HasSuffix(reqHost, ".pinggy.link") ||
+		strings.HasSuffix(reqHost, ".serveousercontent.com") ||
+		strings.HasSuffix(reqHost, ".serveo.net") ||
 		strings.HasSuffix(reqHost, ".trycloudflare.com")
 
 	manifest, err := s.store.BuildClientManifestForRequestHost(subToken, reqHost, isHTTPS)
@@ -612,6 +614,7 @@ func (s *Server) handlePeerConfig(w http.ResponseWriter, r *http.Request) {
 		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") ||
 		strings.HasSuffix(reqHost, ".lhr.life") ||
 		strings.HasSuffix(reqHost, ".pinggy.link") ||
+		strings.HasSuffix(reqHost, ".serveousercontent.com") ||
 		strings.HasSuffix(reqHost, ".serveo.net") ||
 		strings.HasSuffix(reqHost, ".trycloudflare.com") {
 		scheme = "https"

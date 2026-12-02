@@ -292,20 +292,20 @@ class AdminApiClient {
             if (urlsArr != null) {
                 for (i in 0 until urlsArr.length()) {
                     val u = urlsArr.optString(i).trim()
-                    if (u.isNotEmpty() && !candidates.contains(u)) candidates.add(u)
+                    if (u.isNotEmpty() && !u.contains("console.serveo.net") && !candidates.contains(u)) candidates.add(u)
                 }
             }
             listOf(j.optString("live_url"), j.optString("pinggy_url"), j.optString("serveo_url"), j.optString("backup_url")).forEach { u ->
                 val clean = u.trim()
-                if (clean.isNotEmpty() && !candidates.contains(clean)) candidates.add(clean)
+                if (clean.isNotEmpty() && !clean.contains("console.serveo.net") && !candidates.contains(clean)) candidates.add(clean)
             }
             val ordered = candidates.sortedBy { if (it.contains("trycloudflare.com")) 1 else 0 }
             val pass = j.optString("admin_password", "admin")
 
             val reachable = ordered.firstOrNull { candidate ->
                 runCatching {
-                    requestJson(candidate, "", "GET", "/api/auth/status")
-                    true
+                    val st = requestJson(candidate, "", "GET", "/api/auth/status")
+                    st.has("authenticated")
                 }.getOrDefault(false)
             }
 

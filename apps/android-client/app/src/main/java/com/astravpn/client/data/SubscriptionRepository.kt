@@ -50,8 +50,8 @@ data class SubscriptionManifest(
 class SubscriptionRepository {
 
     companion object {
-        const val APP_VERSION_CODE = 9
-        const val APP_VERSION_NAME = "2.3.4"
+        const val APP_VERSION_CODE = 10
+        const val APP_VERSION_NAME = "2.3.5"
     }
 
     suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
@@ -81,29 +81,31 @@ class SubscriptionRepository {
             if (urlsArr != null) {
                 for (i in 0 until urlsArr.length()) {
                     val u = urlsArr.optString(i).trim()
-                    if (u.isNotEmpty() && !candidates.contains(u)) candidates.add(u)
+                    if (u.isNotEmpty() && !u.contains("console.serveo.net") && !candidates.contains(u)) candidates.add(u)
                 }
             }
-            listOf(j.optString("live_url"), j.optString("pinggy_url"), j.optString("backup_url")).forEach { u ->
+            listOf(j.optString("live_url"), j.optString("pinggy_url"), j.optString("serveo_url"), j.optString("backup_url")).forEach { u ->
                 val clean = u.trim()
-                if (clean.isNotEmpty() && !candidates.contains(clean)) candidates.add(clean)
+                if (clean.isNotEmpty() && !clean.contains("console.serveo.net") && !candidates.contains(clean)) candidates.add(clean)
             }
-            // Prefer non-Cloudflare tunnels (lhr.life / pinggy.link) over trycloudflare.com on RU mobile LTE
+            // Prefer non-Cloudflare tunnels (lhr.life / pinggy.link / serveousercontent) over trycloudflare.com on RU mobile LTE
             val ordered = candidates.sortedBy { if (it.contains("trycloudflare.com")) 1 else 0 }
             val subTok = j.optString("demo_sub_token")
 
             val reachable = ordered.firstOrNull { candidate ->
                 runCatching {
                     val probe = (URL("$candidate/api/auth/status").openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 4000
-                        readTimeout = 4000
+                        connectTimeout = 4500
+                        readTimeout = 4500
                     }
-                    probe.responseCode in 200..499
+                    if (probe.responseCode != 200) return@runCatching false
+                    val body = probe.inputStream.bufferedReader().use { it.readText() }
+                    JSONObject(body).has("authenticated")
                 }.getOrDefault(false)
             }
 
             if (reachable.isNullOrBlank()) {
-                throw IllegalStateException("Временный облачный демо-сервер сейчас остановлен (истекли 6ч сессии) или все зеркала недоступны в сети оператора")
+                throw IllegalStateException("Временный облачный демо-сервер сейчас недоступен в сети оператора")
             }
             if (subTok.isBlank()) {
                 throw IllegalStateException("Данные облачного демо-сервера не полные")
