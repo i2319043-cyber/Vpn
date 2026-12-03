@@ -11,6 +11,9 @@ bin/
 /vpn-client-gui
 /telegram-bot
 
+# Self-hosted APK distribution (signed binaries never go into git)
+downloads/*.apk
+
 # Runtime data
 data/*.json
 data/*.db
