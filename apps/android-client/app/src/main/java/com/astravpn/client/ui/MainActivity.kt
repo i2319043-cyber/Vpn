@@ -229,6 +229,9 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     // If the saved control plane stops answering, look the new address up in the release manifest
     // and retry — the user never has to type the URL or reinstall the APK.
     suspend fun refreshDemoEndpointAndRetry(): Boolean {
+        // Only the Lab build may talk to the public demo stand. A paying customer's app must
+        // never silently switch itself to somebody else's demo server.
+        if (BuildConfig.IS_COMMERCIAL) return false
         val found = repo.discoverLiveCloudDemo().getOrNull() ?: return false
         val (liveUrl, demoTok) = found
         if (liveUrl.isBlank() || demoTok.isBlank()) return false
