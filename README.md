@@ -59,6 +59,12 @@ sudo ./scripts/install-vps.sh vpn.yourdomain.com MyStrongPass123 123456:ABC-DEF_
 | `AstraVPN-Android.apk` | `com.astravpn.client` | **AstraVPN Lab** | Владелец. Живой облачный демо-сервер |
 | `AstraVPN-Admin.apk` | `com.astravpn.admin` | **AstraVPN Admin Lab** | Владелец. Live Cloud Demo + офлайн-стенд на телефоне |
 
+![Иконки AstraVPN и AstraVPN Lab на рабочем столе](docs/launcher-icons.png)
+
+Лабораторные сборки используют отдельную фиолетовую иконку с плашкой **LAB**, поэтому на домашнем экране
+их невозможно перепутать с рабочими приложениями. Иконки — векто��ные adaptive icons
+(`app/src/demo/res`, `admin/src/demo/res`), масштабируются без потерь на любом экране.
+
 ### Что нового в коммерческой редакции (v2.4.0)
 
 - **Вход одним ключом из бота**: поле «Ключ доступа» + «📋 Вставить» из буфера, QR-сканер, ручной ввод сервера — и
