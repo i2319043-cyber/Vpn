@@ -172,8 +172,10 @@ jobs:
 
   live-demo-server:
     name: Temporary Live Cloud Demo Server (Real Linux TUN + HTTPS/WSS)
+    # Runners die silently: keep the stand below 2 hours so a restart cannot get stuck
+    # behind a previous run (a hung 5h run blocked everything today).
+    timeout-minutes: 105
     runs-on: ubuntu-latest
-    timeout-minutes: 350
     concurrency:
       group: astravpn-live-demo-${{ github.ref }}
       cancel-in-progress: true
@@ -271,7 +273,7 @@ jobs:
           done
 
           BACKUP_URL=""
-          for probe_round in $(seq 1 12); do
+          for probe_round in $(seq 1 8); do
             if [ -n "$CFD_URL" ]; then
               /tmp/cloudflared tunnel --url http://127.0.0.1:8080 --no-autoupdate > /tmp/cfd.recheck.log 2>&1 &
               sleep 12
