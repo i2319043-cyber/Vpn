@@ -83,6 +83,9 @@ class SubscriptionRepository {
                 throw IllegalStateException("Облачный демо-сервер сейчас перезапускается (HTTP ${conn.responseCode})")
             }
             val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            if (!j.optBoolean("active", true)) {
+                throw IllegalStateException("Облачный демо-сервер сейчас выключен — попробуйте позже")
+            }
             val candidates = mutableListOf<String>()
             val urlsArr = j.optJSONArray("mirror_urls")
             if (urlsArr != null) {

@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
+import java.net.HttpURLConnection
+import java.net.URL
 import android.os.Build
 import android.os.Bundle
 import androidx.core.content.ContextCompat
@@ -223,6 +225,23 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         isSyncingSub = false
     }
 
+    // The cloud demo stand lives in GitHub Actions: its public URL changes on every restart.
+    // If the saved control plane stops answering, look the new address up in the release manifest
+    // and retry — the user never has to type the URL or reinstall the APK.
+    suspend fun refreshDemoEndpointAndRetry(): Boolean {
+        val found = repo.discoverLiveCloudDemo().getOrNull() ?: return false
+        val (liveUrl, demoTok) = found
+        if (liveUrl.isBlank() || demoTok.isBlank()) return false
+        val ok = repo.loadSubscription(liveUrl, demoTok, prefs.deviceId, prefs.deviceName).isSuccess
+        if (ok) {
+            controlPlaneUrl = liveUrl
+            subToken = demoTok
+            prefs.controlPlaneUrl = liveUrl
+            prefs.subToken = demoTok
+        }
+        return ok
+    }
+
     // Load installed apps in background + auto-restore saved subscription or deep link on boot
     LaunchedEffect(Unit) {
         launch(Dispatchers.IO) {
@@ -230,7 +249,14 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             withContext(Dispatchers.Main) { installedApps = apps }
         }
         if (subToken.isNotBlank()) {
-            syncSubscription(controlPlaneUrl, subToken, switchToTunnelTab = false)
+            val reachable = runCatching {
+                URL(controlPlaneUrl).openConnection().let { it as HttpURLConnection }
+                    .apply { connectTimeout = 4000; readTimeout = 4000 }
+                    .responseCode in 200..399
+            }.getOrDefault(false)
+            val healed = !reachable && initialDeepLink.isNullOrBlank() &&
+                refreshDemoEndpointAndRetry()
+            if (!healed) syncSubscription(controlPlaneUrl, subToken, switchToTunnelTab = false)
         } else {
             availableUpdate = InAppApkUpdater.checkUpdateAvailable(null, prefs.controlPlaneUrl)
         }

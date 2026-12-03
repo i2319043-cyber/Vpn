@@ -290,6 +290,21 @@ jobs:
             cat /tmp/pinggy.log || true
             cat /tmp/serveo.log || true
             cat /tmp/cfd.log || true
+            # The server itself starts fine but without a public tunnel nobody can reach it.
+            # Publish that fact so the Lab builds can say "demo stand is off" instead of
+            # showing a stale address, then stop the job instead of burning 5.5 idle hours.
+            jq -n --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{
+              active: false,
+              reason: "no public tunnel could be established from the GitHub runner",
+              live_url: "", pinggy_url: "", serveo_url: "", backup_url: "",
+              mirror_urls: [], wss_endpoint: "",
+              demo_sub_token: "", admin_password: "",
+              started_at: $started
+            }' > /tmp/live-demo-endpoint.json
+            for r in $(seq 1 20); do
+              gh release upload latest-apk /tmp/live-demo-endpoint.json --clobber && break
+              sleep 10
+            done
             exit 1
           fi
 
@@ -325,7 +340,7 @@ jobs:
               --arg pass "admin" \
               --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
               '{
-                active: true,
+                active: (($url | length) > 0 and ($url | contains("console.") | not)),
                 live_url: $url,
                 pinggy_url: $pinggy,
                 serveo_url: $serveo,
@@ -337,6 +352,14 @@ jobs:
                 started_at: $started
               }' > /tmp/live-demo-endpoint.json
           }
+
+          case "$LIVE_URL" in
+            *console.*)
+              echo "Refusing to publish a vendor console page as the demo endpoint: $LIVE_URL"
+              cat /tmp/serveo.log || true
+              exit 1
+              ;;
+          esac
 
           write_live_json
 
@@ -350,9 +373,9 @@ jobs:
 
           END_TS=$(( $(date +%s) + 335 * 60 ))
           while [ $(date +%s) -lt $END_TS ]; do
-            NEW_LHR=$(tr -d '\r' < /tmp/lhr.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.lhr\.life' | tail -n 1 || true)
+            NEW_LHR=$(tr -d '\r' < /tmp/lhr.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.lhr\.life' | grep -vE 'https://(admin|nokey|docs|www)\.' | tail -n 1 || true)
             NEW_PINGGY=$(tr -d '\r' < /tmp/pinggy.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.[a-z0-9.-]*pinggy\.link' | tail -n 1 || true)
-            NEW_SERVEO=$(tr -d '\r' < /tmp/serveo.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.serveo\.net' | tail -n 1 || true)
+            NEW_SERVEO=$(tr -d '\r' < /tmp/serveo.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.(serveousercontent\.com|serveo\.net)' | grep -v 'console\.serveo\.net' | tail -n 1 || true)
             NEW_CFD=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cfd.log | tail -n 1 || true)
             CHANGED=0
             if [ -n "$NEW_LHR" ] && [ "$NEW_LHR" != "$LHR_URL" ]; then
