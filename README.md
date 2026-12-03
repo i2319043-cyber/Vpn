@@ -47,6 +47,78 @@ sudo ./scripts/install-vps.sh vpn.yourdomain.com MyStrongPass123 123456:ABC-DEF_
 
 ---
 
+## Свой сервер: как поднять и как управлять
+
+Демо-стенд в GitHub Actions — временный (живёт до 5.5 часов и перезапускается на каждый push).
+Постоянный сервис ставится на обычный VPS за один шаг.
+
+### 1. Установка (один раз)
+
+Нужен чистый VPS с **Ubuntu 22.04+/Debian 12**, root-доступ и белый IP.
+Минимум: 1 CPU, 1 ГБ RAM, 10 ГБ диска. Откройте в firewall (или в панели провайдера)
+**UDP 51820**, **TCP 8443**, **TCP 80** и **TCP 443**.
+
+```bash
+# на сервере
+apt-get update && apt-get install -y git
+git clone https://github.com/i2319043-cyber/Vpn.git
+cd Vpn
+sudo ./scripts/install-vps.sh vpn.вашдомен.ru 'МойПароль123' '123456:ABC-DEF_токен_бота'
+```
+
+Аргументы: `домен` (можно оставить пустым — тогда будет IP), `пароль админки`, `токен бота` (необязательно).
+Домен должен уже указывать A-записью на IP сервера — Caddy сам получит Let's Encrypt сертификат.
+
+Скрипт делает всё сам: ставит Go/Caddy, собирает бинарники, включает NAT, поднимает
+systemd-сервисы, настраивает HTTPS и **прописывает публичные адреса узла** в панели.
+
+### 2. Проверка
+
+```bash
+systemctl status astravpn-server     # должно быть active (running)
+curl -s http://127.0.0.1:8080/api/auth/status
+```
+
+В панели (`https://вашдомен`) в настройках должно стоять:
+`public_endpoint = вашдомен:51820`, `public_tls_endpoint = вашдомен:8443`.
+Если там `127.0.0.1` — клиенты не смогут подключиться, задайте адреса вручную.
+
+### 3. Каждый день (эксплуатация)
+
+```bash
+# обновить код и пересобрать
+cd /opt/astravpn && git pull
+CGO_ENABLED=1 go build -o bin/vpn-server ./cmd/vpn-server
+systemctl restart astravpn-server
+
+# логи
+journalctl -u astravpn-server -f
+journalctl -u astravpn-bot -f
+
+# перезапуск / остановка
+systemctl restart astravpn-server
+systemctl stop astravpn-server
+
+# резервная копия базы (SQLite WAL)
+cp /opt/astravpn/data/astravpn.db /root/backup-$(date +%F).db
+```
+
+Сервер поднимается автоматически при загрузке VPS (`systemctl enable`) и перезапускается
+при падении (`Restart=always`). Руками его запускать не нужно — только после правок кода.
+
+### 4. Раздача APK со своего сервера
+
+Положите подписанные файлы в `/opt/astravpn/downloads/`:
+
+```bash
+scp AstraVPN.apk AstraVPN-Admin.apk root@вашдомен:/opt/astravpn/downloads/
+```
+
+Клиенты скачивают их с `https://вашдомен/download/AstraVPN.apk` и обновляются оттуда же —
+без GitHub и сторонних магазинов.
+
+---
+
 ## Две редакции APK: Commercial и Demo Lab
 
 Обе редакции собираются из одного кода с Gradle-флейворами и **устанавливаются на один смартфон одновременно**
