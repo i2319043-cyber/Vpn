@@ -219,7 +219,7 @@ jobs:
         run: |
           mkdir -p ~/.ssh
           ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519 -q
-          touch /tmp/lhr.log /tmp/pinggy.log /tmp/cfd.log
+          touch /tmp/lhr.log /tmp/pinggy.log /tmp/serveo.log /tmp/cfd.log
 
           # 1. Auto-reconnecting SSH reverse tunnel via localhost.run (*.lhr.life — NOT blocked by RU mobile DPI!)
           (
@@ -247,10 +247,17 @@ jobs:
             done
           ) &
 
-          # 4. Backup tunnel via Cloudflare
-          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared
-          chmod +x /tmp/cloudflared
-          /tmp/cloudflared tunnel --url http://127.0.0.1:8080 --no-autoupdate > /tmp/cfd.log 2>&1 &
+          # 4. Backup tunnel via Cloudflare (optional: a failed download must not kill the stand)
+          if curl -fsSL --retry 3 --retry-delay 2 --max-time 120 \
+               https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+               -o /tmp/cloudflared 2>/tmp/cloudflared-download.log; then
+            chmod +x /tmp/cloudflared
+            /tmp/cloudflared tunnel --url http://127.0.0.1:8080 --no-autoupdate > /tmp/cfd.log 2>&1 &
+            echo "cloudflared backup tunnel started"
+          else
+            echo "cloudflared unavailable, continuing without the Cloudflare mirror"
+            touch /tmp/cfd.log
+          fi
 
           LIVE_URL=""
           LHR_URL=""
@@ -274,12 +281,7 @@ jobs:
 
           BACKUP_URL=""
           for probe_round in $(seq 1 8); do
-            if [ -n "$CFD_URL" ]; then
-              /tmp/cloudflared tunnel --url http://127.0.0.1:8080 --no-autoupdate > /tmp/cfd.recheck.log 2>&1 &
-              sleep 12
-              NEW_CFD_RECHECK=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cfd.recheck.log | tail -n 1 || true)
-              [ -n "$NEW_CFD_RECHECK" ] && CFD_URL="$NEW_CFD_RECHECK"
-            fi
+
             pick_mirrors
             [ ${#HEALTHY_MIRRORS[@]} -gt 0 ] && break
             echo "no healthy mirror yet (round $probe_round), retrying..."
@@ -318,9 +320,17 @@ jobs:
           echo "BACKUP DEMO URL:               $BACKUP_URL"
           echo "LIVE WSS VPN TUNNEL:           $WSS_ENDPOINT"
 
-          TOK=$(curl -fsS -X POST http://127.0.0.1:8080/api/auth/login \
-            -H "Content-Type: application/json" \
-            -d '{"password":"admin"}' | jq -r '.token')
+          TOK=""
+          for login_try in $(seq 1 10); do
+            TOK=$(curl -fsS --max-time 10 -X POST http://127.0.0.1:8080/api/auth/login \
+              -H "Content-Type: application/json" \
+              -d '{"password":"admin"}' 2>/dev/null | jq -r '.token // empty' || true)
+            [ -n "$TOK" ] && break
+            sleep 3
+          done
+          if [ -z "$TOK" ]; then
+            echo "::warning::local admin login failed; server settings were not updated"
+          fi
 
           curl -fsS -X PUT http://127.0.0.1:8080/api/settings \
             -H "Authorization: Bearer $TOK" \
