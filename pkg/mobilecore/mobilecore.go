@@ -152,11 +152,18 @@ func ResetSubscriptionDevices(controlPlaneURL, subToken, keepDeviceID, keepDevic
 	return string(body), nil
 }
 
+// HostResolver allows Android Kotlin/Java (InetAddress.getAllByName) to resolve DNS hostnames
+// via the native Android OS network stack, avoiding CGO-disabled Go 127.0.0.1:53 DNS hangs on Android!
+type HostResolver interface {
+	ResolveIPv4(host string) string
+}
+
 // MobileTunnel manages an active AstraVPN session inside Android VpnService (or iOS PacketTunnelProvider).
 type MobileTunnel struct {
 	mu          sync.Mutex
 	protector   SocketProtector
 	listener    StateListener
+	resolver    HostResolver
 	client      *engine.Client
 	connectedAt time.Time
 	state       string
@@ -171,6 +178,13 @@ func NewMobileTunnel(protector SocketProtector, listener StateListener) *MobileT
 	}
 }
 
+// SetHostResolver attaches a native Android/iOS DNS resolver to bypass Go's /etc/resolv.conf fallback.
+func (m *MobileTunnel) SetHostResolver(r HostResolver) {
+	m.mu.Lock()
+	m.resolver = r
+	m.mu.Unlock()
+}
+
 // StartWithFD attaches AstraVPN to the TUN file descriptor returned by Android's
 // `ParcelFileDescriptor.detachFd()` (or `.fd`), performs the X25519+PSK handshake
 // (auto UDP -> TLS 1.3 fallback), and starts encrypted packet forwarding.
@@ -182,11 +196,13 @@ func (m *MobileTunnel) StartWithFD(uriOrJSON string, endpointOverride string, tu
 // BEFORE Android calls VpnService.Builder.establish(). Follow up with ActivateTUN(tunFD) once Builder.establish() returns.
 func (m *MobileTunnel) PreHandshake(uriOrJSON string, endpointOverride string, transportMode string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	oldCli := m.client
+	m.client = nil
+	m.connectedAt = time.Time{}
+	m.mu.Unlock()
 
-	if m.client != nil {
-		_ = m.client.Close()
-		m.client = nil
+	if oldCli != nil {
+		_ = oldCli.Close()
 	}
 
 	m.notify("CONNECTING", "Проверка профиля...")
@@ -211,16 +227,33 @@ func (m *MobileTunnel) PreHandshake(uriOrJSON string, endpointOverride string, t
 		m.notify("ERROR", err.Error())
 		return err
 	}
+	m.mu.Lock()
+	res := m.resolver
+	m.mu.Unlock()
+	if res != nil {
+		cli.SetHostResolver(func(h string) string {
+			return res.ResolveIPv4(h)
+		})
+	}
 	cli.SetTransportMode(transportMode)
 
-	m.notify("CONNECTING", "Шифрованное рукопожатие с сервером...")
-	if err := cli.Handshake(10 * time.Second); err != nil {
+	targetLabel := cfg.TLSEndpoint
+	if targetLabel == "" {
+		targetLabel = cfg.ServerEndpoint
+	}
+	m.notify("CONNECTING", fmt.Sprintf("Шифрованное рукопожатие (%s)...", targetLabel))
+	if err := cli.Handshake(9 * time.Second); err != nil {
 		_ = cli.Close()
 		m.notify("ERROR", err.Error())
 		return err
 	}
 
+	m.mu.Lock()
+	if m.client != nil {
+		_ = m.client.Close()
+	}
 	m.client = cli
+	m.mu.Unlock()
 	return nil
 }
 
@@ -228,96 +261,43 @@ func (m *MobileTunnel) PreHandshake(uriOrJSON string, endpointOverride string, t
 // PreHandshake client and starts bidirectional packet forwarding.
 func (m *MobileTunnel) ActivateTUN(tunFD int) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	cli := m.client
+	m.mu.Unlock()
 
-	if m.client == nil {
+	if cli == nil {
 		return errors.New("client handshake not initialized")
 	}
 
-	fdDev, err := tun.WrapFD(tunFD, "astra-android0", m.client.MTU())
+	fdDev, err := tun.WrapFD(tunFD, "astra-android0", cli.MTU())
 	if err != nil {
-		_ = m.client.Close()
-		m.client = nil
+		m.Stop()
 		m.notify("ERROR", err.Error())
 		return err
 	}
 
-	m.client.AttachTUN(fdDev)
-	if err := m.client.StartForwarding(); err != nil {
-		_ = m.client.Close()
-		m.client = nil
+	cli.AttachTUN(fdDev)
+	if err := cli.StartForwarding(); err != nil {
+		m.Stop()
 		m.notify("ERROR", err.Error())
 		return err
 	}
 
-	m.connectedAt = time.Now()
-	m.notify("CONNECTED", fmt.Sprintf("%s (%s)", m.client.AssignedCIDR(), strings.ToUpper(m.client.ActiveTransport())))
+	now := time.Now()
+	m.mu.Lock()
+	m.connectedAt = now
+	m.mu.Unlock()
+	m.notify("CONNECTED", fmt.Sprintf("%s (%s)", cli.AssignedCIDR(), strings.ToUpper(cli.ActiveTransport())))
 	return nil
 }
 
 // StartWithFDAndMode allows explicitly choosing transportMode: "auto" (UDP -> TLS 443 fallback), "udp", or "tls".
 func (m *MobileTunnel) StartWithFDAndMode(uriOrJSON string, endpointOverride string, transportMode string, tunFD int) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if m.client != nil {
-		_ = m.client.Close()
-		m.client = nil
-	}
-
-	m.notify("CONNECTING", "Parsing profile and initializing TUN descriptor")
-	cfg, err := parseFlexibleConfig(uriOrJSON)
-	if err != nil {
-		m.notify("ERROR", err.Error())
+	if err := m.PreHandshake(uriOrJSON, endpointOverride, transportMode); err != nil {
 		return err
 	}
-
-	var protectFn func(fd int) error
-	if m.protector != nil {
-		protectFn = func(fd int) error {
-			// Best-effort socket protection: our own package is already excluded via addDisallowedApplication(),
-			// and calling VpnService.protect(fd) BEFORE Builder.establish() returns false on Android!
-			_ = m.protector.Protect(fd)
-			return nil
-		}
-	}
-
-	// 1. Perform full TCP/TLS/WSS/UDP + X25519 cryptographic handshake BEFORE claiming the Android TUN FD
-	// so DNS & socket routing are 100% native and zero stale VPN key icons ever appear on failure!
-	cli, err := engine.NewClientWithSocketProtector(cfg, endpointOverride, nil, protectFn)
-	if err != nil {
-		m.notify("ERROR", err.Error())
-		return err
-	}
-	cli.SetTransportMode(transportMode)
-
-	m.notify("CONNECTING", "Cryptographic X25519 + WSS handshake...")
-	if err := cli.Handshake(10 * time.Second); err != nil {
-		_ = cli.Close()
-		m.notify("ERROR", err.Error())
-		return err
-	}
-
-	// 2. Only attach the established OS TUN descriptor after the server handshake succeeded!
 	if tunFD >= 0 {
-		fdDev, err := tun.WrapFD(tunFD, "astra-android0", cfg.MTU)
-		if err != nil {
-			_ = cli.Close()
-			m.notify("ERROR", err.Error())
-			return err
-		}
-		cli.AttachTUN(fdDev)
+		return m.ActivateTUN(tunFD)
 	}
-
-	if err := cli.StartForwarding(); err != nil {
-		_ = cli.Close()
-		m.notify("ERROR", err.Error())
-		return err
-	}
-
-	m.client = cli
-	m.connectedAt = time.Now()
-	m.notify("CONNECTED", fmt.Sprintf("%s (%s)", cli.AssignedCIDR(), strings.ToUpper(cli.ActiveTransport())))
 	return nil
 }
 

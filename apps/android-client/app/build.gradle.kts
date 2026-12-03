@@ -11,8 +11,8 @@ android {
         applicationId = "com.astravpn.client"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "2.3.5"
+        versionCode = 11
+        versionName = "2.3.6"
     }
 
     signingConfigs {

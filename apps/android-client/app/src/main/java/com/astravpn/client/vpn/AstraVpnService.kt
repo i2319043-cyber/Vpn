@@ -18,10 +18,13 @@ import com.astravpn.client.ui.MainActivity
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import mobilecore.HostResolver
 import mobilecore.MobileTunnel
 import mobilecore.Mobilecore
 import mobilecore.SocketProtector
 import mobilecore.StateListener
+import java.net.Inet4Address
+import java.net.InetAddress
 
 data class TunnelRuntimeStats(
     val state: String = "DISCONNECTED",
@@ -42,7 +45,7 @@ data class TunnelRuntimeStats(
  * 3. Kill Switch / Fail-Closed (`allowBypass` disabled unless split-tunneling)
  * 4. Seamless Auto-Reconnect via ConnectivityManager.NetworkCallback (Wi-Fi <-> LTE handoff)
  */
-class AstraVpnService : VpnService(), SocketProtector, StateListener {
+class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolver {
 
     companion object {
         const val ACTION_CONNECT = "com.astravpn.client.ACTION_CONNECT"
@@ -64,6 +67,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
     private var mobileTunnel: MobileTunnel? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
+    private var connectJob: Job? = null
     private var telemetryJob: Job? = null
 
     // Saved session desired config for automatic Wi-Fi <-> LTE reconnection
@@ -75,8 +79,12 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            if (!userRequestedStop && activeAstraUri.isNotEmpty() && mobileTunnel?.isConnected == false) {
-                serviceScope.launch {
+            if (!userRequestedStop &&
+                activeAstraUri.isNotEmpty() &&
+                connectJob?.isActive != true &&
+                mobileTunnel?.isConnected == false
+            ) {
+                connectJob = serviceScope.launch {
                     delay(500)
                     establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps)
                 }
@@ -87,8 +95,19 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        mobileTunnel = Mobilecore.newMobileTunnel(this, this)
+        mobileTunnel = Mobilecore.newMobileTunnel(this, this).also {
+            it.setHostResolver(this)
+        }
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    }
+
+    override fun resolveIPv4(host: String?): String {
+        val h = host?.trim().orEmpty()
+        if (h.isEmpty()) return ""
+        return runCatching {
+            val addrs = InetAddress.getAllByName(h)
+            (addrs.firstOrNull { it is Inet4Address } ?: addrs.firstOrNull())?.hostAddress.orEmpty()
+        }.getOrDefault("")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -111,16 +130,24 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
                 }
                 registerAutoReconnectMonitor()
 
-                serviceScope.launch {
+                connectJob?.cancel()
+                connectJob = serviceScope.launch {
                     establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps)
                 }
             }
             ACTION_DISCONNECT -> {
                 userRequestedStop = true
+                connectJob?.cancel()
+                connectJob = null
                 unregisterAutoReconnectMonitor()
-                stopTunnel()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                // Run stopTunnel on IO thread so ANR never occurs on Android Main Thread!
+                serviceScope.launch {
+                    stopTunnel()
+                    withContext(Dispatchers.Main) {
+                        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                        runCatching { stopSelf() }
+                    }
+                }
             }
         }
         return START_STICKY
@@ -189,6 +216,8 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
             val negotiated = tunEngine.activeTransport().uppercase()
             updateNotification("Защищено ($negotiated) · ${preview.assignedIP}")
             startTelemetryLoop(preview.assignedIP, negotiated)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             telemetryJob?.cancel()
             telemetryJob = null
@@ -285,15 +314,32 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener {
 
     override fun onRevoke() {
         userRequestedStop = true
+        connectJob?.cancel()
+        connectJob = null
         unregisterAutoReconnectMonitor()
-        stopTunnel()
+        val tun = mobileTunnel
+        val pfd = vpnInterface
+        vpnInterface = null
+        _runtimeState.value = TunnelRuntimeStats(state = "DISCONNECTED")
+        Thread {
+            runCatching { tun?.stop() }
+            runCatching { pfd?.close() }
+        }.start()
         super.onRevoke()
     }
 
     override fun onDestroy() {
+        connectJob?.cancel()
+        connectJob = null
         unregisterAutoReconnectMonitor()
-        stopTunnel()
+        val tun = mobileTunnel
+        val pfd = vpnInterface
+        vpnInterface = null
         serviceScope.cancel()
+        Thread {
+            runCatching { tun?.stop() }
+            runCatching { pfd?.close() }
+        }.start()
         super.onDestroy()
     }
 

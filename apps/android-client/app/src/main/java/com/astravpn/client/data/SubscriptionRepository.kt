@@ -50,8 +50,8 @@ data class SubscriptionManifest(
 class SubscriptionRepository {
 
     companion object {
-        const val APP_VERSION_CODE = 10
-        const val APP_VERSION_NAME = "2.3.5"
+        const val APP_VERSION_CODE = 11
+        const val APP_VERSION_NAME = "2.3.6"
     }
 
     suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
@@ -124,8 +124,8 @@ class SubscriptionRepository {
     }
 
     /**
-     * Fetches the multi-server subscription manifest while registering/verifying this smartphone
-     * against the per-subscription Device Limit (max 3 devices).
+     * Fetches the multi-server subscription manifest directly over Android's native HTTPS stack
+     * (using carrier/Wi-Fi DNS & Private DNS without Go /etc/resolv.conf issues).
      */
     suspend fun loadSubscription(
         controlPlaneUrl: String,
@@ -135,13 +135,32 @@ class SubscriptionRepository {
     ): Result<SubscriptionManifest> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val rawJson = Mobilecore.fetchSubscriptionManifestWithDevice(
-                    normalizeUrl(controlPlaneUrl),
-                    subToken,
-                    deviceId,
-                    deviceName,
-                    APP_VERSION_NAME
-                )
+                val base = normalizeUrl(controlPlaneUrl).trimEnd('/')
+                val tok = java.net.URLEncoder.encode(subToken.trim(), "UTF-8")
+                val qp = buildList {
+                    if (deviceId.isNotBlank()) {
+                        add("device_id=" + java.net.URLEncoder.encode(deviceId.trim(), "UTF-8"))
+                        add("platform=android")
+                    }
+                    if (deviceName.isNotBlank()) {
+                        add("device_name=" + java.net.URLEncoder.encode(deviceName.trim(), "UTF-8"))
+                    }
+                    add("app_version=" + java.net.URLEncoder.encode(APP_VERSION_NAME, "UTF-8"))
+                }.joinToString("&")
+                val fullUrl = "$base/api/client/v1/subscription/$tok?$qp"
+                val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val rawJson = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) {
+                    val errMsg = runCatching { JSONObject(rawJson).optString("error") }.getOrDefault("")
+                        .ifBlank { "HTTP $code: $rawJson" }
+                    throw IllegalStateException(errMsg)
+                }
                 parseManifestJson(rawJson)
             }
         }
@@ -157,12 +176,26 @@ class SubscriptionRepository {
     ): Result<SubscriptionManifest> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val rawJson = Mobilecore.resetSubscriptionDevices(
-                    normalizeUrl(controlPlaneUrl),
-                    subToken,
-                    keepDeviceId,
-                    keepDeviceName
-                )
+                val base = normalizeUrl(controlPlaneUrl).trimEnd('/')
+                val tok = java.net.URLEncoder.encode(subToken.trim(), "UTF-8")
+                val conn = (URL("$base/api/client/v1/subscription/$tok/devices/reset").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                val payload = JSONObject()
+                    .put("keep_device_id", keepDeviceId)
+                    .put("keep_device_name", keepDeviceName)
+                    .toString()
+                conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(payload) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val rawJson = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code: $rawJson")
+                }
                 parseManifestJson(rawJson)
             }
         }

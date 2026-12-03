@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
@@ -32,6 +33,7 @@ type Client struct {
 	transportPref    string // "auto" (default: UDP then TLS fallback), "udp", or "tls"
 	activeTransport  string // "udp" or "tls"
 	protectSocket    func(fd int) error
+	resolveHost      func(host string) string
 	tunDev           tun.Device
 
 	udpConn    *net.UDPConn
@@ -86,6 +88,11 @@ func NewClientWithSocketProtector(
 		clientSessionID:  clientSID,
 		stopCh:           make(chan struct{}),
 	}, nil
+}
+
+// SetHostResolver attaches an OS-native DNS resolver (e.g. Android Java InetAddress).
+func (c *Client) SetHostResolver(fn func(host string) string) {
+	c.resolveHost = fn
 }
 
 // SetTransportMode sets "auto" (UDP with automatic TLS fallback), "udp", or "tls".
@@ -252,9 +259,13 @@ func (c *Client) handshakeUDP(
 	if c.endpointOverride != "" {
 		ep = c.endpointOverride
 	}
-	raddr, err := net.ResolveUDPAddr("udp", ep)
+	resolvedUDP, err := resolveHostPortWithFallback(ep, c.resolveHost, 3*time.Second)
 	if err != nil {
 		return fmt.Errorf("resolve UDP endpoint %q: %w", ep, err)
+	}
+	raddr, err := net.ResolveUDPAddr("udp", resolvedUDP)
+	if err != nil {
+		return fmt.Errorf("resolve UDP endpoint %q: %w", resolvedUDP, err)
 	}
 	udpConn, err := net.ListenUDP("udp", nil)
 	if err != nil {
@@ -426,6 +437,58 @@ func dialTargetAddr(ep string) string {
 		}
 	}
 	return ep
+}
+
+// resolveHostPortWithFallback resolves host:port cleanly across Linux, Desktop, and Android CGO-disabled gomobile builds
+// (where /etc/resolv.conf does not exist on Android, causing Go's default resolver to query 127.0.0.1:53 and hang!).
+func resolveHostPortWithFallback(hostPort string, nativeResolve func(string) string, timeout time.Duration) (string, error) {
+	host, port, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		return hostPort, nil
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return hostPort, nil
+	}
+
+	// 1. Prefer Android/iOS native OS resolver first (uses carrier/Wi-Fi DNS, Private DNS / DoT, etc.)
+	if nativeResolve != nil {
+		if resolvedIP := strings.TrimSpace(nativeResolve(host)); resolvedIP != "" && net.ParseIP(resolvedIP) != nil {
+			return net.JoinHostPort(resolvedIP, port), nil
+		}
+	}
+
+	// 2. Fallback to fast public DNS servers over UDP
+	publicDNS := []string{"8.8.8.8:53", "1.1.1.1:53", "77.88.8.8:53", "9.9.9.9:53"}
+	for _, dnsSrv := range publicDNS {
+		srv := dnsSrv
+		r := &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				d := net.Dialer{Timeout: 1800 * time.Millisecond}
+				return d.DialContext(ctx, "udp", srv)
+			},
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ips, lookupErr := r.LookupIPAddr(ctx, host)
+		cancel()
+		if lookupErr == nil && len(ips) > 0 {
+			for _, cand := range ips {
+				if v4 := cand.IP.To4(); v4 != nil {
+					return net.JoinHostPort(v4.String(), port), nil
+				}
+			}
+			return net.JoinHostPort(ips[0].IP.String(), port), nil
+		}
+	}
+
+	// 3. Last-resort system resolver with strict context deadline
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return "", fmt.Errorf("cannot resolve %s: %v", host, err)
+	}
+	return net.JoinHostPort(ips[0].IP.String(), port), nil
 }
 
 func performWSUpgrade(rawTCP net.Conn, rawURL string, timeout time.Duration) (net.Conn, error) {

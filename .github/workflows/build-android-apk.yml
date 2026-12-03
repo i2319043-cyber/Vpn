@@ -120,12 +120,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN — Client v2.3.5 + Admin Pro v2.2.3 (Live Cloud Demo)"
+          name: "AstraVPN — Client v2.3.6 + Admin Pro v2.2.3 (Live Cloud Demo)"
           body: |
-            [versionCode=10]
+            [versionCode=11]
             [adminVersionCode=7]
             Два готовых подписанных Android-приложения (ставятся на один смартфон одновременно, а Веб-доступ к админке по порту `:8080` / `https` продолжает работать параллельно):
-            1. **AstraVPN-Android.apk (v2.3.5)** — Клиентское VPN-приложение (строгая проверка подлинности JSON-ответа AstraVPN при выборе живого зеркала, исключение служебного `console.serveo.net`, Pre-Handshake до открытия TUN, RFC 6455 Binary WebSocket).
+            1. **AstraVPN-Android.apk (v2.3.6)** — Клиентское VPN-приложение (устранён deadlock мьютекса при старте/отмене, добавлен нативный Android DNS-резолвер вместо зависающего `127.0.0.1:53` в Go, Pre-Handshake + RFC 6455 Binary WebSocket).
             2. **AstraVPN-Admin.apk (v2.2.3 Pro)** — Мобильный пульт владельца (CRM-карточки клиентов, отпечаток пальца, облачный Live Demo стенд + автономный демо-режим).
           files: |
             AstraVPN-Android.apk
