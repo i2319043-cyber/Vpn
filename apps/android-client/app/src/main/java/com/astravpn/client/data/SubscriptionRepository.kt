@@ -110,7 +110,9 @@ class SubscriptionRepository {
                     }
                     if (probe.responseCode != 200) return@runCatching false
                     val body = probe.inputStream.bufferedReader().use { it.readText() }
-                    JSONObject(body).has("authenticated")
+                    // Tunnel providers may answer 200 with an HTML interstitial page
+                    // ("Continue to Site"), so confirm we really reached an AstraVPN server.
+                    body.trimStart().startsWith("{") && JSONObject(body).has("authenticated")
                 }.getOrDefault(false)
             }
 

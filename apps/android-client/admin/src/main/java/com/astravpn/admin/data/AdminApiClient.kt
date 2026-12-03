@@ -313,7 +313,9 @@ class AdminApiClient {
             val reachable = ordered.firstOrNull { candidate ->
                 runCatching {
                     val st = requestJson(candidate, "", "GET", "/api/auth/status")
-                    st.has("authenticated")
+                    // An interstitial HTML page from the tunnel provider parses as an empty
+                    // JSON object, so require the real AstraVPN field to be present.
+                    st.optBoolean("authenticated", false) || st.has("password_required")
                 }.getOrDefault(false)
             }
 
