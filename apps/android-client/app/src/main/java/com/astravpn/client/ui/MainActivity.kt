@@ -236,20 +236,15 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         }
     }
 
-    // Telegram bot 1-tap links (astravpn://connect?...) and admin QR codes (astra-sub://host/sub_...)
+    // Telegram bot 1-tap links (astravpn://connect?..., https://host/connect/sub_…),
+    // admin QR codes (astra-sub://host/sub_...) and raw astra:// keys.
     LaunchedEffect(initialDeepLink) {
         val raw = initialDeepLink?.trim().orEmpty()
         if (raw.isBlank()) return@LaunchedEffect
         var host: String? = null
         var tok = raw
-        if (raw.startsWith("astravpn://connect", ignoreCase = true) || raw.startsWith("astravpn://sub", ignoreCase = true)) {
-            val parsed = Uri.parse(raw)
-            host = parsed.getQueryParameter("server") ?: parsed.getQueryParameter("host")
-            tok = parsed.getQueryParameter("token") ?: parsed.getQueryParameter("key") ?: parsed.getQueryParameter("sub") ?: ""
-        } else {
-            parseDeepLinkOrToken(raw) { h, t -> host = h; tok = t }
-        }
-        if (host != null) controlPlaneUrl = host!!
+        parseDeepLinkOrToken(raw) { h, t -> host = h; tok = t }
+        if (!host.isNullOrBlank()) controlPlaneUrl = host!!
         subToken = tok
         if (tok.startsWith("astra://")) {
             prefs.lastAstraUri = tok

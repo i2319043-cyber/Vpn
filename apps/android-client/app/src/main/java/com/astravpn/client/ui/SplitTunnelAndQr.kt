@@ -99,6 +99,34 @@ fun parseDeepLinkOrToken(
     raw: String,
     onResult: (controlPlaneUrl: String?, tokenOrUri: String) -> Unit
 ) {
+    // 1. Telegram bot 1-tap link: astravpn://connect?server=https://vpn.example.com&token=sub_xxx
+    val lower = raw.lowercase()
+    if (lower.startsWith("astravpn://connect") || lower.startsWith("astravpn-lab://connect")) {
+        val parsed = android.net.Uri.parse(raw)
+        val srv = parsed.getQueryParameter("server") ?: parsed.getQueryParameter("host")
+        val tok = parsed.getQueryParameter("token") ?: parsed.getQueryParameter("key")
+            ?: parsed.getQueryParameter("sub")
+        if (!tok.isNullOrBlank()) {
+            onResult(srv, tok)
+            return
+        }
+    }
+
+    // 2. Operator web page: https://vpn.example.com/connect/sub_xxx
+    if (lower.startsWith("http://") || lower.startsWith("https://")) {
+        val parsed = android.net.Uri.parse(raw)
+        val path = parsed.path.orEmpty()
+        val marker = "/connect/"
+        val idx = path.indexOf(marker)
+        if (idx >= 0) {
+            val tok = path.substring(idx + marker.length).trim('/')
+            if (tok.isNotBlank()) {
+                onResult(parsed.scheme + "://" + parsed.host + if (parsed.port > 0) ":${parsed.port}" else "", tok)
+                return
+            }
+        }
+    }
+
     if (raw.startsWith("astra-sub://")) {
         val withoutScheme = raw.removePrefix("astra-sub://")
         val slashIdx = withoutScheme.lastIndexOf('/')

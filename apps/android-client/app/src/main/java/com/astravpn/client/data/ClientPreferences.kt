@@ -24,8 +24,17 @@ class ClientPreferences(context: Context) {
     val deviceName: String
         get() = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}".trim()
 
+    /**
+     * Control Plane origin. When the commercial APK was built with
+     * `-PastraControlPlaneUrl=https://vpn.example.com`, that domain is used until the user
+     * overrides it (e.g. by a Telegram 1-tap link pointing at another server).
+     */
     var controlPlaneUrl: String
-        get() = prefs.getString("control_plane_url", "") ?: ""
+        get() {
+            val saved = prefs.getString("control_plane_url", "") ?: ""
+            if (saved.isNotBlank()) return saved
+            return com.astravpn.client.BuildConfig.DEFAULT_CONTROL_PLANE_URL
+        }
         set(value) = prefs.edit().putString("control_plane_url", value.trim()).apply()
 
     var subToken: String

@@ -25,6 +25,10 @@ android {
      */
     flavorDimensions += "edition"
 
+    // Optional: bake the operator's production domain into the commercial APK.
+    // Build with  -PastraControlPlaneUrl=https://vpn.example.com
+    val bakedControlPlane = (project.findProperty("astraControlPlaneUrl") as String?)?.trim().orEmpty()
+
     productFlavors {
         create("demo") {
             dimension = "edition"
@@ -34,6 +38,7 @@ android {
             manifestPlaceholders["deepLinkScheme"] = "astravpn-lab"
             buildConfigField("boolean", "IS_COMMERCIAL", "false")
             buildConfigField("String", "DEFAULT_APP_TITLE", "\"AstraVPN Lab\"")
+            buildConfigField("String", "DEFAULT_CONTROL_PLANE_URL", "\"\"")
         }
         create("commercial") {
             dimension = "edition"
@@ -42,6 +47,7 @@ android {
             manifestPlaceholders["deepLinkScheme"] = "astravpn"
             buildConfigField("boolean", "IS_COMMERCIAL", "true")
             buildConfigField("String", "DEFAULT_APP_TITLE", "\"AstraVPN\"")
+            buildConfigField("String", "DEFAULT_CONTROL_PLANE_URL", "\"$bakedControlPlane\"")
         }
     }
 
