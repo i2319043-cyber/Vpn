@@ -15,7 +15,9 @@ data class VpnNodeItem(
     val status: String,
     val loadPercent: Int,
     val latencyMs: Int,
-    val astraUri: String
+    val astraUri: String,
+    val udpEndpoint: String = "",
+    val tlsEndpoint: String = ""
 )
 
 data class AppUpdateMetadata(
@@ -44,14 +46,19 @@ data class SubscriptionManifest(
     val devices: List<BoundDeviceItem>,
     val appUpdate: AppUpdateMetadata?,
     val recommendedNodeId: String,
-    val nodes: List<VpnNodeItem>
+    val nodes: List<VpnNodeItem>,
+    val expiresAt: String = "",
+    val blockReasonRaw: String = "",
+    val botRenewUrl: String = "",
+    val supportUrl: String = "",
+    val privacyUrl: String = ""
 )
 
 class SubscriptionRepository {
 
     companion object {
-        const val APP_VERSION_CODE = 11
-        const val APP_VERSION_NAME = "2.3.6"
+        const val APP_VERSION_CODE = 12
+        const val APP_VERSION_NAME = "2.4.0"
     }
 
     suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
@@ -208,6 +215,7 @@ class SubscriptionRepository {
         if (nodesArr != null) {
             for (i in 0 until nodesArr.length()) {
                 val n = nodesArr.getJSONObject(i)
+                val tun = n.optJSONObject("tunnel_config")
                 nodes.add(
                     VpnNodeItem(
                         id = n.optString("id"),
@@ -217,7 +225,9 @@ class SubscriptionRepository {
                         status = n.optString("status", "online"),
                         loadPercent = n.optInt("load_percent", 10),
                         latencyMs = n.optInt("latency_ms", 20),
-                        astraUri = n.optString("astra_uri")
+                        astraUri = n.optString("astra_uri"),
+                        udpEndpoint = tun?.optString("server_endpoint", "").orEmpty(),
+                        tlsEndpoint = tun?.optString("tls_endpoint", "").orEmpty()
                     )
                 )
             }
@@ -261,7 +271,12 @@ class SubscriptionRepository {
             devices = devs,
             appUpdate = appUpdate,
             recommendedNodeId = root.optString("recommended_node_id"),
-            nodes = nodes
+            nodes = nodes,
+            expiresAt = root.optString("expires_at", ""),
+            blockReasonRaw = root.optString("block_reason", ""),
+            botRenewUrl = root.optString("bot_renew_url", ""),
+            supportUrl = root.optString("support_url", ""),
+            privacyUrl = root.optString("privacy_url", "")
         )
     }
 }

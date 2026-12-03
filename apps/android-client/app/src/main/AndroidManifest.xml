@@ -17,7 +17,7 @@
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="AstraVPN"
+        android:label="${appLabel}"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.AstraVPN">
@@ -37,6 +37,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="astra" />
                 <data android:scheme="astra-sub" />
+                <data android:scheme="${deepLinkScheme}" />
             </intent-filter>
         </activity>
 
@@ -56,7 +57,7 @@
             android:name=".vpn.AstraTileService"
             android:exported="true"
             android:icon="@drawable/ic_qs_shield"
-            android:label="AstraVPN"
+            android:label="${appLabel}"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

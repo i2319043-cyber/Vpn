@@ -52,6 +52,11 @@ class ClientPreferences(context: Context) {
         get() = prefs.getBoolean("auto_start_boot", false)
         set(value) = prefs.edit().putBoolean("auto_start_boot", value).apply()
 
+    /** Last known support/renewal Telegram link, cached so it still works offline. */
+    var supportTelegram: String
+        get() = prefs.getString("support_telegram", "") ?: ""
+        set(value) = prefs.edit().putString("support_telegram", value.trim()).apply()
+
     var excludedApps: Set<String>
         get() = prefs.getStringSet("excluded_apps", emptySet())?.toSet() ?: emptySet()
         set(value) = prefs.edit().putStringSet("excluded_apps", HashSet(value)).apply()

@@ -8,11 +8,32 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.astravpn.admin"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "2.2.3"
+        versionCode = 8
+        versionName = "2.3.0"
+    }
+
+    /**
+     * demo       → `com.astravpn.admin`      ("AstraVPN Admin Lab")   — keeps Live Cloud Demo + offline demo cluster
+     * commercial → `com.astravpn.pro.admin`  ("AstraVPN Admin")       — clean, production-only owner console
+     */
+    flavorDimensions += "edition"
+
+    productFlavors {
+        create("demo") {
+            dimension = "edition"
+            applicationId = "com.astravpn.admin"
+            versionNameSuffix = "-lab"
+            manifestPlaceholders["appLabel"] = "AstraVPN Admin Lab"
+            buildConfigField("boolean", "IS_COMMERCIAL", "false")
+        }
+        create("commercial") {
+            dimension = "edition"
+            applicationId = "com.astravpn.pro.admin"
+            manifestPlaceholders["appLabel"] = "AstraVPN Admin"
+            buildConfigField("boolean", "IS_COMMERCIAL", "true")
+        }
     }
 
     signingConfigs {
@@ -50,6 +71,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {

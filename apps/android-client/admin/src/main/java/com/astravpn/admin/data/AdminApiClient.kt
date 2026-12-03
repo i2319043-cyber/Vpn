@@ -266,6 +266,11 @@ class AdminApiClient {
     }
 
     suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        if (com.astravpn.admin.BuildConfig.IS_COMMERCIAL) {
+            return@withContext Result.failure(
+                IllegalStateException("Демо-стенд недоступен в коммерческой версии")
+            )
+        }
         runCatching {
             val endpointUrl = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/live-demo-endpoint.json"
             var cur = endpointUrl
@@ -639,6 +644,40 @@ class AdminApiClient {
                 )
             }
         }
+
+    data class ClientLinks(
+        val botRenewUrl: String,
+        val supportUrl: String,
+        val privacyUrl: String
+    )
+
+    suspend fun fetchClientLinks(baseUrl: String, token: String): Result<ClientLinks> = withContext(Dispatchers.IO) {
+        runCatching {
+            val j = requestJson(baseUrl, token, "GET", "/api/settings")
+            ClientLinks(
+                botRenewUrl = j.optString("bot_renew_url", ""),
+                supportUrl = j.optString("support_url", ""),
+                privacyUrl = j.optString("privacy_url", "")
+            )
+        }
+    }
+
+    suspend fun updateClientLinks(
+        baseUrl: String,
+        token: String,
+        botRenewUrl: String,
+        supportUrl: String,
+        privacyUrl: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject()
+                .put("bot_renew_url", botRenewUrl.trim())
+                .put("support_url", supportUrl.trim())
+                .put("privacy_url", privacyUrl.trim())
+            requestJson(baseUrl, token, "PUT", "/api/settings", body)
+            Unit
+        }
+    }
 
     suspend fun exportBackupJson(baseUrl: String, token: String): Result<String> =
         withContext(Dispatchers.IO) {

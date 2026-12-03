@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -54,6 +56,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/client/v1/subscription/{token}/devices/reset", s.handleClientResetDevices)
 	mux.HandleFunc("GET /api/client/v1/app-update", s.handleClientAppUpdate)
 	mux.HandleFunc("GET /api/admin/v1/app-update", s.handleAdminAppUpdate)
+
+	// 1b. Self-hosted APK distribution (no GitHub / third-party dependency in production)
+	mux.HandleFunc("GET /download/", s.handleDownloadApk)
+	mux.HandleFunc("GET /download", s.handleDownloadApk)
 	mux.HandleFunc("GET /api/tunnel/ws", s.handleTunnelUpgrade)
 
 	// 2. Remote VPN Node Agent Sync & Heartbeat API (used by cmd/vpn-node on secondary VPS locations)
@@ -241,21 +247,76 @@ func (s *Server) handleClientResetDevices(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleClientAppUpdate(w http.ResponseWriter, r *http.Request) {
+	host, https := requestHostAndScheme(r)
 	writeJSON(w, http.StatusOK, store.AppUpdateInfo{
 		LatestVersionCode: store.CurrentAndroidVersionCode,
 		LatestVersionName: store.CurrentAndroidVersionName,
-		ApkDownloadURL:    store.DefaultApkDownloadURL,
-		ReleaseNotes:      "Плитка быстрого включения в шторке Android, лимит устройств и автообновление",
+		ApkDownloadURL:    store.AbsoluteAppURL(store.DefaultApkDownloadURL, host, https),
+		ReleaseNotes:      "Упрощённый вход по ключу из бота, пресет банков РФ в один тап, реальный пинг смартфона и статус подписки",
 	})
 }
 
 func (s *Server) handleAdminAppUpdate(w http.ResponseWriter, r *http.Request) {
+	host, https := requestHostAndScheme(r)
 	writeJSON(w, http.StatusOK, store.AppUpdateInfo{
 		LatestVersionCode: store.CurrentAdminVersionCode,
 		LatestVersionName: store.CurrentAdminVersionName,
-		ApkDownloadURL:    store.DefaultAdminApkURL,
-		ReleaseNotes:      "CRM-продление подписок, биометрия (отпечаток), живые графики, промокоды, рассылка в Telegram и бэкап базы",
+		ApkDownloadURL:    store.AbsoluteAppURL(store.DefaultAdminApkURL, host, https),
+		ReleaseNotes:      "Живые метрики без переносов текста, настройка ссылок «Продлить»/«Поддержка» и чистая коммерческая сборка без демо-кнопок",
 	})
+}
+
+// requestHostAndScheme resolves the externally visible host + scheme (honouring Caddy/nginx proxies).
+func requestHostAndScheme(r *http.Request) (string, bool) {
+	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if idx := strings.Index(host, ","); idx >= 0 {
+		host = strings.TrimSpace(host[:idx])
+	}
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	https := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	return host, https
+}
+
+// handleDownloadApk serves the operator's own signed APKs from the `downloads/` directory so
+// the commercial edition never depends on GitHub Releases (self-hosted update loop).
+//
+// Layout on the VPS:
+//
+//	./downloads/AstraVPN.apk        — client APK (commercial)
+//	./downloads/AstraVPN-Admin.apk  — admin APK (commercial)
+func (s *Server) handleDownloadApk(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/download/")
+	name = strings.TrimPrefix(name, "/")
+	if name == "" || name == "download" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"client": store.DefaultApkDownloadURL,
+			"admin":  store.DefaultAdminApkURL,
+		})
+		return
+	}
+	// Only allow a flat, safe file name.
+	if strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid file name"})
+		return
+	}
+
+	dir := strings.TrimSpace(os.Getenv("ASTRAVPN_DOWNLOAD_DIR"))
+	if dir == "" {
+		dir = "downloads"
+	}
+	filePath := filepath.Join(dir, name)
+	st, err := os.Stat(filePath)
+	if err != nil || st.IsDir() {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "APK не найден на сервере"})
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", st.Size()))
+	http.ServeFile(w, r, filePath)
 }
 
 func (s *Server) handleAdminResetPeerDevices(w http.ResponseWriter, r *http.Request) {
@@ -696,14 +757,18 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	st := s.store.GetSettings()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"server_name":     st.ServerName,
-		"public_endpoint": st.PublicEndpoint,
-		"listen_udp":      st.ListenUDP,
-		"subnet_cidr":     st.SubnetCIDR,
-		"dns_servers":     st.DNSServers,
-		"mtu":             st.MTU,
-		"public_key_hex":  st.PublicKeyHex,
-		"obfuscation":     st.Obfuscation,
+		"server_name":         st.ServerName,
+		"public_endpoint":     st.PublicEndpoint,
+		"public_tls_endpoint": st.PublicTLSEndpoint,
+		"listen_udp":          st.ListenUDP,
+		"subnet_cidr":         st.SubnetCIDR,
+		"dns_servers":         st.DNSServers,
+		"mtu":                 st.MTU,
+		"public_key_hex":      st.PublicKeyHex,
+		"obfuscation":         st.Obfuscation,
+		"bot_renew_url":       st.BotRenewURL,
+		"support_url":         st.SupportURL,
+		"privacy_url":         st.PrivacyURL,
 	})
 }
 
@@ -714,19 +779,26 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		PublicTLSEndpoint string   `json:"public_tls_endpoint"`
 		DNSServers        []string `json:"dns_servers"`
 		MTU               int      `json:"mtu"`
-		Obfuscation       bool     `json:"obfuscation"`
+		Obfuscation       *bool    `json:"obfuscation"`
 		NewPassword       string   `json:"new_password"`
+		BotRenewURL       *string  `json:"bot_renew_url,omitempty"`
+		SupportURL        *string  `json:"support_url,omitempty"`
+		PrivacyURL        *string  `json:"privacy_url,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		return
+	}
+	obfuscation := true
+	if body.Obfuscation != nil {
+		obfuscation = *body.Obfuscation
 	}
 	st, err := s.store.UpdateSettings(
 		body.ServerName,
 		body.PublicEndpoint,
 		body.DNSServers,
 		body.MTU,
-		body.Obfuscation,
+		obfuscation,
 		body.NewPassword,
 		body.PublicTLSEndpoint,
 	)
@@ -734,12 +806,20 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if body.BotRenewURL != nil || body.SupportURL != nil || body.PrivacyURL != nil {
+		_ = s.store.UpdateClientLinks(body.BotRenewURL, body.SupportURL, body.PrivacyURL)
+		st = s.store.GetSettings()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"server_name":     st.ServerName,
-		"public_endpoint": st.PublicEndpoint,
-		"dns_servers":     st.DNSServers,
-		"mtu":             st.MTU,
-		"obfuscation":     st.Obfuscation,
+		"server_name":         st.ServerName,
+		"public_endpoint":     st.PublicEndpoint,
+		"public_tls_endpoint": st.PublicTLSEndpoint,
+		"dns_servers":         st.DNSServers,
+		"mtu":                 st.MTU,
+		"obfuscation":         st.Obfuscation,
+		"bot_renew_url":       st.BotRenewURL,
+		"support_url":         st.SupportURL,
+		"privacy_url":         st.PrivacyURL,
 	})
 }
 

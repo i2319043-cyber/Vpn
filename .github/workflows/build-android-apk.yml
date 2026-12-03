@@ -98,19 +98,35 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Assemble Signed Release APKs (Client + Admin)
+      - name: Assemble Signed Release APKs (Demo Lab + Commercial editions)
         working-directory: apps/android-client
         run: |
-          gradle :app:assembleRelease :admin:assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk ../../AstraVPN-Android.apk
-          cp admin/build/outputs/apk/release/admin-release.apk ../../AstraVPN-Admin.apk
-          ls -lh ../../AstraVPN-Android.apk ../../AstraVPN-Admin.apk
+          gradle :app:assembleDemoRelease :app:assembleCommercialRelease \
+                 :admin:assembleDemoRelease :admin:assembleCommercialRelease \
+                 --no-daemon --stacktrace
+
+          # Commercial edition → clean customer product (AstraVPN / AstraVPN Admin)
+          cp app/build/outputs/apk/commercial/release/app-commercial-release.apk ../../AstraVPN-Commercial.apk
+          cp admin/build/outputs/apk/commercial/release/admin-commercial-release.apk ../../AstraVPN-Admin-Commercial.apk
+
+          # Demo edition → owner's live-cloud testbench (AstraVPN Lab / AstraVPN Admin Lab)
+          cp app/build/outputs/apk/demo/release/app-demo-release.apk ../../AstraVPN-Android.apk
+          cp admin/build/outputs/apk/demo/release/admin-demo-release.apk ../../AstraVPN-Admin.apk
+
+          mkdir -p ../../downloads
+          cp ../../AstraVPN-Commercial.apk ../../downloads/AstraVPN.apk
+          cp ../../AstraVPN-Admin-Commercial.apk ../../downloads/AstraVPN-Admin.apk
+
+          ls -lh ../../AstraVPN-Commercial.apk ../../AstraVPN-Admin-Commercial.apk \
+                 ../../AstraVPN-Android.apk ../../AstraVPN-Admin.apk
 
       - name: Upload AstraVPN APKs Artifact
         uses: actions/upload-artifact@v4
         with:
           name: AstraVPN-APKs
           path: |
+            AstraVPN-Commercial.apk
+            AstraVPN-Admin-Commercial.apk
             AstraVPN-Android.apk
             AstraVPN-Admin.apk
           if-no-files-found: error
@@ -120,14 +136,23 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN — Client v2.3.6 + Admin Pro v2.2.3 (Live Cloud Demo)"
+          name: "AstraVPN v2.4.0 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=11]
-            [adminVersionCode=7]
-            Два готовых подписанных Android-приложения (ставятся на один смартфон одновременно, а Веб-доступ к админке по порту `:8080` / `https` продолжает работать параллельно):
-            1. **AstraVPN-Android.apk (v2.3.6)** — Клиентское VPN-приложение (устранён deadlock мьютекса при старте/отмене, добавлен нативный Android DNS-резолвер вместо зависающего `127.0.0.1:53` в Go, Pre-Handshake + RFC 6455 Binary WebSocket).
-            2. **AstraVPN-Admin.apk (v2.2.3 Pro)** — Мобильный пульт владельца (CRM-карточки клиентов, отпечаток пальца, облачный Live Demo стенд + автономный демо-режим).
+            [versionCode=12]
+            [adminVersionCode=8]
+
+            ## Коммерческая версия (для клиентов) — `com.astravpn.pro`
+            1. **AstraVPN-Commercial.apk (v2.4.0)** — чистый клиент без демо-кнопок: вход одним ключом из Telegram-бота (или QR/буфер обмена), реальный пинг с вашего телефона, пресет банков РФ в 1 тап, статус подписки с кнопками «Продлить» и «Поддержка», обновление с вашего собственного сервера.
+            2. **AstraVPN-Admin-Commercial.apk (v2.3.0)** — пульт владельца без демо-стендов, настройка ссылок «Продлить»/«Поддержка»/«Оферта», живые метрики канала без переносов текста.
+
+            ## Демо-версия для владельца (лаборатория) — `com.astravpn.client`
+            3. **AstraVPN-Android.apk (v2.4.0-lab)** — тот же клиент, но с кнопкой «Живой облачный демо-сервер».
+            4. **AstraVPN-Admin.apk (v2.3.0-lab)** — пульт с Live Cloud Demo и автономным офлайн-стендом на телефоне.
+
+            Все 4 приложения ставятся на один смартфон одновременно (разные package id и FileProvider).
           files: |
+            AstraVPN-Commercial.apk
+            AstraVPN-Admin-Commercial.apk
             AstraVPN-Android.apk
             AstraVPN-Admin.apk
             astravpn-signing-key.jks

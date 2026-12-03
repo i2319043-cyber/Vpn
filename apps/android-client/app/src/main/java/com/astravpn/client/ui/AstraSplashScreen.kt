@@ -229,7 +229,9 @@ fun AstraSplashOverlay(visible: Boolean) {
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "NEXT-GEN STEALTH TUNNEL",
+                    text = if (com.astravpn.client.BuildConfig.IS_COMMERCIAL)
+                        "ЗАЩИЩЁННЫЙ ИНТЕРНЕТ"
+                    else "NEXT-GEN STEALTH TUNNEL",
                     color = CyberCyan,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,

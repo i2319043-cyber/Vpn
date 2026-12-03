@@ -8,11 +8,41 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.astravpn.client"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "2.3.6"
+        versionCode = 12
+        versionName = "2.4.0"
+    }
+
+    /**
+     * Two independent editions ship side-by-side on the same phone:
+     *
+     *  • demo       → `com.astravpn.client`  ("AstraVPN Lab")        — owner's Live Cloud Demo testbench
+     *  • commercial → `com.astravpn.pro`     ("AstraVPN")            — clean customer build, no demo UI
+     *
+     * Distinct applicationIds + `${applicationId}.fileprovider` authorities mean all four APKs
+     * (AstraVPN, AstraVPN Admin, AstraVPN Lab, AstraVPN Admin Lab) install simultaneously.
+     */
+    flavorDimensions += "edition"
+
+    productFlavors {
+        create("demo") {
+            dimension = "edition"
+            applicationId = "com.astravpn.client"
+            versionNameSuffix = "-lab"
+            manifestPlaceholders["appLabel"] = "AstraVPN Lab"
+            manifestPlaceholders["deepLinkScheme"] = "astravpn-lab"
+            buildConfigField("boolean", "IS_COMMERCIAL", "false")
+            buildConfigField("String", "DEFAULT_APP_TITLE", "\"AstraVPN Lab\"")
+        }
+        create("commercial") {
+            dimension = "edition"
+            applicationId = "com.astravpn.pro"
+            manifestPlaceholders["appLabel"] = "AstraVPN"
+            manifestPlaceholders["deepLinkScheme"] = "astravpn"
+            buildConfigField("boolean", "IS_COMMERCIAL", "true")
+            buildConfigField("String", "DEFAULT_APP_TITLE", "\"AstraVPN\"")
+        }
     }
 
     signingConfigs {
@@ -54,6 +84,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {

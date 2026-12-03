@@ -120,6 +120,7 @@ fun SplitTunnelingDialog(
     installedApps: List<InstalledAppEntry>,
     excludedPackages: Set<String>,
     onTogglePackage: (String) -> Unit,
+    onApplyRuPreset: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
@@ -139,18 +140,41 @@ fun SplitTunnelingDialog(
                 Text("Раздельное туннелирование", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Выбранные приложения (банки, такси, Госуслуги) работают напрямую МИМО VPN:",
+                    "Отмеченные приложения (банки, такси, Госуслуги) работают напрямую, мимо VPN",
                     color = Color(0xFF94A3B8),
                     fontSize = 12.sp
                 )
             }
         },
         text = {
-            Column(modifier = Modifier.height(410.dp)) {
+            Column(modifier = Modifier.height(430.dp)) {
+                Button(
+                    onClick = onApplyRuPreset,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D4ED8)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "🇷🇺 Пресет РФ в 1 тап",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "Сбер, Т-Банк, ВТБ, Альфа, Госуслуги, Яндекс Go, Ozon, Wildberries, VK, Авито и операторы",
+                    color = Color(0xFF64748B),
+                    fontSize = 10.sp,
+                    maxLines = 2
+                )
+                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    label = { Text("Поиск (Сбер, Т-Банк, Такси...)") },
+                    label = { Text("Поиск приложения", fontSize = 12.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -223,7 +247,13 @@ fun SplitTunnelingDialog(
                 onClick = onDismiss,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF06B6D4))
             ) {
-                Text("Сохранить (${excludedPackages.size})", color = Color(0xFF041019), fontWeight = FontWeight.Bold)
+                Text(
+                    "Сохранить (${excludedPackages.size})",
+                    color = Color(0xFF041019),
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     )

@@ -130,6 +130,9 @@ type ServerSettings struct {
 	PublicKeyHex     string   `json:"public_key_hex"`
 	AdminPassHashHex string   `json:"admin_pass_hash_hex"`
 	WebhookSecret    string   `json:"webhook_secret,omitempty"`
+	BotRenewURL      string   `json:"bot_renew_url,omitempty"`
+	SupportURL       string   `json:"support_url,omitempty"`
+	PrivacyURL       string   `json:"privacy_url,omitempty"`
 	Obfuscation      bool     `json:"obfuscation"`
 }
 
@@ -232,6 +235,9 @@ type ClientSubscriptionManifest struct {
 	MaxDevices        int                `json:"max_devices"`
 	DevicesUsed       int                `json:"devices_used"`
 	Devices           []PeerDevice       `json:"devices,omitempty"`
+	BotRenewURL       string             `json:"bot_renew_url,omitempty"`
+	SupportURL        string             `json:"support_url,omitempty"`
+	PrivacyURL        string             `json:"privacy_url,omitempty"`
 	AppUpdate         AppUpdateInfo      `json:"app_update"`
 	RecommendedNodeID string             `json:"recommended_node_id"`
 	Nodes             []ClientNodeOption `json:"nodes"`
@@ -567,6 +573,22 @@ func (s *Store) UpdateSettings(serverName, publicEndpoint string, dns []string, 
 		return s.settings, err
 	}
 	return s.settings, nil
+}
+
+// UpdateClientLinks updates commercial customer links (Telegram Renewal Bot, Support Chat, Privacy Policy/Offer).
+func (s *Store) UpdateClientLinks(botRenewURL, supportURL, privacyURL *string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if botRenewURL != nil {
+		s.settings.BotRenewURL = strings.TrimSpace(*botRenewURL)
+	}
+	if supportURL != nil {
+		s.settings.SupportURL = strings.TrimSpace(*supportURL)
+	}
+	if privacyURL != nil {
+		s.settings.PrivacyURL = strings.TrimSpace(*privacyURL)
+	}
+	return s.saveLocked()
 }
 
 // VerifyAdminPassword checks admin login credentials.
@@ -1194,14 +1216,44 @@ func (s *Store) ExportClientProfileForNode(peerID string, nodeID string) (*Clien
 }
 
 const (
-	CurrentAndroidVersionCode = 11
-	CurrentAndroidVersionName = "2.3.6"
-	DefaultApkDownloadURL     = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Android.apk"
+	CurrentAndroidVersionCode = 12
+	CurrentAndroidVersionName = "2.4.0"
+	// Self-hosted fallback: served by the Control Plane itself from ./downloads
+	DefaultApkDownloadURL = "/download/AstraVPN.apk"
 
-	CurrentAdminVersionCode = 7
-	CurrentAdminVersionName = "2.2.3"
-	DefaultAdminApkURL      = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Admin.apk"
+	CurrentAdminVersionCode = 8
+	CurrentAdminVersionName = "2.3.0"
+	DefaultAdminApkURL      = "/download/AstraVPN-Admin.apk"
 )
+
+// AbsoluteAppURL turns a possibly-relative APK path into an absolute URL bound to the exact
+// Control Plane host the client reached (works both for the owner's VPS and the demo mirrors).
+func AbsoluteAppURL(rawURL, requestHost string, https bool) string {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return ""
+	}
+	if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+		return u
+	}
+	if requestHost == "" {
+		return u
+	}
+	scheme := "http"
+	if https {
+		scheme = "https"
+	}
+	return scheme + "://" + requestHost + "/" + strings.TrimPrefix(u, "/")
+}
+
+func appUpdateInfo(versionCode int, versionName, apkURL, notes, requestHost string, https bool) AppUpdateInfo {
+	return AppUpdateInfo{
+		LatestVersionCode: versionCode,
+		LatestVersionName: versionName,
+		ApkDownloadURL:    AbsoluteAppURL(apkURL, requestHost, https),
+		ReleaseNotes:      notes,
+	}
+}
 
 // RegisterOrVerifyDevice enforces the per-subscription device limit (default 3 smartphones/devices).
 // If deviceID is empty (legacy CLI/tests), it succeeds without consuming a device slot.
@@ -1319,6 +1371,9 @@ func (s *Store) BuildClientManifestForRequestHost(subToken string, requestHost s
 	}
 	dnsCopy := append([]string(nil), s.settings.DNSServers...)
 	mtu := s.settings.MTU
+	botRenewURL := s.settings.BotRenewURL
+	supportURL := s.settings.SupportURL
+	privacyURL := s.settings.PrivacyURL
 	s.mu.RUnlock()
 
 	allowed, reason := peerCopy.IsAllowed()
@@ -1400,12 +1455,17 @@ func (s *Store) BuildClientManifestForRequestHost(subToken string, requestHost s
 		MaxDevices:        maxDevs,
 		DevicesUsed:       len(devsCopy),
 		Devices:           devsCopy,
-		AppUpdate: AppUpdateInfo{
-			LatestVersionCode: CurrentAndroidVersionCode,
-			LatestVersionName: CurrentAndroidVersionName,
-			ApkDownloadURL:    DefaultApkDownloadURL,
-			ReleaseNotes:      "Плитка в шторке Android (Quick Settings Tile), контроль устройств (до 3 смартфонов) и автообновление в 1 касание",
-		},
+		AppUpdate: appUpdateInfo(
+			CurrentAndroidVersionCode,
+			CurrentAndroidVersionName,
+			DefaultApkDownloadURL,
+			"Упрощённый вход по ключу из бота, пресет банков РФ в один тап, реальный пинг смартфона и напоминания о подписке",
+			requestHost,
+			requestHTTPS,
+		),
+		BotRenewURL:       botRenewURL,
+		SupportURL:        supportURL,
+		PrivacyURL:        privacyURL,
 		RecommendedNodeID: recommendedID,
 		Nodes:             nodeOptions,
 	}, nil

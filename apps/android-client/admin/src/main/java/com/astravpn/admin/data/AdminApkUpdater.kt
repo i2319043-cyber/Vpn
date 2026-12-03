@@ -3,6 +3,7 @@ package com.astravpn.admin.data
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import com.astravpn.admin.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -19,20 +20,29 @@ data class AdminAppUpdateInfo(
 
 object AdminApkUpdater {
 
-    const val ADMIN_VERSION_CODE = 7
-    const val ADMIN_VERSION_NAME = "2.2.3"
+    const val ADMIN_VERSION_CODE = 8
+    const val ADMIN_VERSION_NAME = "2.3.0"
 
     private const val GITHUB_LATEST_RELEASE_API =
         "https://api.github.com/repos/i2319043-cyber/Vpn/releases/tags/latest-apk"
-    private const val DIRECT_ADMIN_APK_URL =
+    private const val GITHUB_DIRECT_ADMIN_APK_URL =
         "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Admin.apk"
 
+    /** Commercial Admin always updates from the operator's own Control Plane (`/download/AstraVPN-Admin.apk`). */
+    fun resolveSelfHostedUrl(baseUrl: String, path: String): String {
+        val cleanPath = path.ifBlank { "/download/AstraVPN-Admin.apk" }
+        if (cleanPath.startsWith("http://") || cleanPath.startsWith("https://")) return cleanPath
+        val base = baseUrl.trim().trimEnd('/')
+        if (base.isBlank()) return ""
+        return base + "/" + cleanPath.trimStart('/')
+    }
+
     suspend fun checkAdminUpdate(baseUrl: String): AdminAppUpdateInfo? = withContext(Dispatchers.IO) {
-        // 1. Try Control Plane /api/admin/v1/app-update first
+        // 1. Control Plane `/api/admin/v1/app-update` — the only source in the commercial build
         if (baseUrl.isNotBlank() && !LocalDemoAdminBackend.isDemoUrl(baseUrl)) {
             val fromCp = runCatching {
-                val u = (if (baseUrl.startsWith("http")) baseUrl.trimEnd('/') else "http://${baseUrl.trimEnd('/')}") +
-                    "/api/admin/v1/app-update"
+                val normalized = if (baseUrl.startsWith("http")) baseUrl.trimEnd('/') else "http://${baseUrl.trimEnd('/')}"
+                val u = "$normalized/api/admin/v1/app-update"
                 val conn = (URL(u).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 5000
                     readTimeout = 5000
@@ -41,10 +51,16 @@ object AdminApkUpdater {
                     val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                     val code = j.optInt("latest_version_code", 0)
                     if (code > ADMIN_VERSION_CODE) {
+                        val rawUrl = j.optString("apk_download_url", "")
+                        val resolved = when {
+                            rawUrl.isBlank() -> resolveSelfHostedUrl(normalized, "/download/AstraVPN-Admin.apk")
+                            rawUrl.startsWith("http") -> rawUrl
+                            else -> resolveSelfHostedUrl(normalized, rawUrl)
+                        }
                         return@runCatching AdminAppUpdateInfo(
                             latestVersionCode = code,
                             latestVersionName = j.optString("latest_version_name", ""),
-                            apkDownloadUrl = j.optString("apk_download_url", DIRECT_ADMIN_APK_URL),
+                            apkDownloadUrl = resolved,
                             releaseNotes = j.optString("release_notes", "")
                         )
                     }
@@ -54,7 +70,8 @@ object AdminApkUpdater {
             if (fromCp != null) return@withContext fromCp
         }
 
-        // 2. Fallback to GitHub Release marker [adminVersionCode=N]
+        // 2. Demo (owner's lab) edition keeps the GitHub Releases marker [adminVersionCode=N]
+        if (BuildConfig.IS_COMMERCIAL) return@withContext null
         runCatching {
             val conn = (URL(GITHUB_LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 6000
@@ -70,7 +87,7 @@ object AdminApkUpdater {
                     return@withContext AdminAppUpdateInfo(
                         latestVersionCode = remoteCode,
                         latestVersionName = json.optString("name", "Обновление Admin APK"),
-                        apkDownloadUrl = DIRECT_ADMIN_APK_URL,
+                        apkDownloadUrl = GITHUB_DIRECT_ADMIN_APK_URL,
                         releaseNotes = body
                     )
                 }
@@ -85,10 +102,14 @@ object AdminApkUpdater {
         onProgress: (Int) -> Unit
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            val fallback = if (BuildConfig.IS_COMMERCIAL) "" else GITHUB_DIRECT_ADMIN_APK_URL
+            val targetUrl = downloadUrl.ifBlank { fallback }
+            require(targetUrl.isNotBlank()) { "Сервер не сообщил адрес обновления Admin APK" }
+
             val targetDir = File(context.cacheDir, "apk_updates").apply { mkdirs() }
             val apkFile = File(targetDir, "AstraVPN-Admin-update.apk")
 
-            var currentUrl = downloadUrl.ifBlank { DIRECT_ADMIN_APK_URL }
+            var currentUrl = targetUrl
             var redirects = 0
             var conn: HttpURLConnection
             while (true) {

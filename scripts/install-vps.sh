@@ -36,7 +36,7 @@ if ! command -v go >/dev/null 2>&1; then
 fi
 
 echo "==> [3/6] Копирование и компиляция бинарников AstraVPN в ${INSTALL_DIR}..."
-mkdir -p "${INSTALL_DIR}/bin" "${INSTALL_DIR}/data"
+mkdir -p "${INSTALL_DIR}/bin" "${INSTALL_DIR}/data" "${INSTALL_DIR}/downloads"
 cp -r . "${INSTALL_DIR}/"
 cd "${INSTALL_DIR}"
 
@@ -48,9 +48,20 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${INSTALL_DIR}/bin/vpn-cli
 cat > "${INSTALL_DIR}/.env" <<EOF
 ADMIN_PASSWORD=${ADMIN_PASS}
 TELEGRAM_BOT_TOKEN=${TG_BOT_TOKEN}
-APK_DOWNLOAD_URL=https://${DOMAIN:-$PUBLIC_IP}/astravpn.apk
+APK_DOWNLOAD_URL=https://${DOMAIN:-$PUBLIC_IP}/download/AstraVPN.apk
+ADMIN_APK_DOWNLOAD_URL=https://${DOMAIN:-$PUBLIC_IP}/download/AstraVPN-Admin.apk
+ASTRAVPN_DOWNLOAD_DIR=${INSTALL_DIR}/downloads
 EOF
 chmod 600 "${INSTALL_DIR}/.env"
+
+# Self-hosted APK distribution: put the signed commercial APKs here once.
+# Clients then auto-update straight from this VPS — no GitHub, no third-party stores.
+cat > "${INSTALL_DIR}/downloads/README.txt" <<'EOF'
+Положите сюда два подписанных файла:
+  AstraVPN.apk        — клиент для пользователей (commercial)
+  AstraVPN-Admin.apk  — пульт владельца (commercial)
+Ссылки для клиентов: https://<ваш-домен>/download/AstraVPN.apk
+EOF
 
 echo "==> [4/6] Включение IPv4 NAT и открытие портов (UDP 51820 + TLS Fallback 8443)..."
 chmod +x "${INSTALL_DIR}/scripts/enable-nat.sh"

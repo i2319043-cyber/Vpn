@@ -185,6 +185,18 @@ object LocalDemoAdminBackend {
                 .put("auth_disabled", true)
                 .toString()
 
+            path == "/api/settings" -> JSONObject()
+                .put("server_name", "AstraVPN Lab · офлайн-стенд")
+                .put("public_endpoint", "10.8.0.1:51820")
+                .put("public_tls_endpoint", "wss://demo.lab/api/tunnel/ws")
+                .put("dns_servers", JSONArray().put("1.1.1.1").put("8.8.8.8"))
+                .put("mtu", 1360)
+                .put("obfuscation", true)
+                .put("bot_renew_url", "https://t.me/AstraVPN_bot")
+                .put("support_url", "https://t.me/AstraVPN_support")
+                .put("privacy_url", "https://example.com/astravpn/privacy")
+                .toString()
+
             path == "/api/overview" -> {
                 val uptimeSec = (System.currentTimeMillis() - startedAtMs) / 1000L
                 val totalRx = peers.sumOf { it.bytesRx }

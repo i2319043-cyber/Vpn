@@ -454,7 +454,15 @@ private fun AdminLoginScreen(
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("👑 AstraVPN Admin v2.0", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = GoldLight)
+            Text(
+                if (com.astravpn.admin.BuildConfig.IS_COMMERCIAL) "👑 AstraVPN Admin"
+                else "👑 AstraVPN Admin Lab",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = GoldLight,
+                maxLines = 1,
+                softWrap = false
+            )
             Spacer(Modifier.height(6.dp))
             Text(
                 "Мобильный пульт владельца. Веб-версия по этому же адресу остаётся доступной из любого браузера.",
@@ -535,6 +543,7 @@ private fun AdminLoginScreen(
                 )
             }
 
+            if (!com.astravpn.admin.BuildConfig.IS_COMMERCIAL) {
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = {
@@ -571,6 +580,15 @@ private fun AdminLoginScreen(
                     color = EmeraldOk,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp
+                )
+            }
+            } else {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Введите адрес вашего VPS и пароль администратора. Эта же панель доступна в браузере по тому же адресу.",
+                    fontSize = 11.sp,
+                    color = TextMuted,
+                    textAlign = TextAlign.Center
                 )
             }
         }
@@ -991,17 +1009,34 @@ private fun DashboardTab(
                     .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
                     .padding(16.dp)
             ) {
+                Text(
+                    "Живая нагрузка канала",
+                    fontWeight = FontWeight.Bold,
+                    color = GoldLight,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Spacer(Modifier.height(2.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text("Живая нагрузка канала", fontWeight = FontWeight.Bold, color = GoldLight, fontSize = 15.sp)
                     Text(
-                        String.format(Locale.US, "↓ %.2f Мбит/с  ↑ %.2f Мбит/с", curRx, curTx),
-                        color = CyanNeon,
+                        String.format(Locale.US, "↓ %.2f Мбит/с", curRx),
+                        color = EmeraldOk,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        String.format(Locale.US, "↑ %.2f Мбит/с", curTx),
+                        color = GoldPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -2060,6 +2095,9 @@ private fun SecurityBackupTab(
             }
         }
 
+        // Commercial customer links: "Продлить" bot, support chat, privacy/offer page
+        ClientLinksCard(serverUrl = serverUrl, token = token, api = api)
+
         // App Self-Update & Web Panel Card
         Column(
             modifier = Modifier
@@ -2075,6 +2113,99 @@ private fun SecurityBackupTab(
             OutlinedButton(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) {
                 Text("Проверить обновления Admin APK", color = GoldPrimary)
             }
+        }
+    }
+}
+
+@Composable
+private fun ClientLinksCard(serverUrl: String, token: String, api: AdminApiClient) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var renewUrl by remember { mutableStateOf("") }
+    var supportUrl by remember { mutableStateOf("") }
+    var privacyUrl by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(serverUrl, token) {
+        api.fetchClientLinks(serverUrl, token).onSuccess { links ->
+            renewUrl = links.botRenewUrl
+            supportUrl = links.supportUrl
+            privacyUrl = links.privacyUrl
+        }
+        loading = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(BgCard)
+            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            "Ссылки для клиентов",
+            color = GoldLight,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            "Кнопки «Продлить» и «Поддержка» в приложении ведут на эти адреса",
+            color = TextMuted,
+            fontSize = 11.sp
+        )
+        OutlinedTextField(
+            value = renewUrl,
+            onValueChange = { renewUrl = it },
+            label = { Text("Telegram-бот продления (https://t.me/...)", fontSize = 11.sp) },
+            singleLine = true,
+            enabled = !loading,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = supportUrl,
+            onValueChange = { supportUrl = it },
+            label = { Text("Поддержка (https://t.me/...)", fontSize = 11.sp) },
+            singleLine = true,
+            enabled = !loading,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = privacyUrl,
+            onValueChange = { privacyUrl = it },
+            label = { Text("Политика и оферта (https://...)", fontSize = 11.sp) },
+            singleLine = true,
+            enabled = !loading,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(
+            onClick = {
+                saving = true
+                scope.launch {
+                    api.updateClientLinks(serverUrl, token, renewUrl, supportUrl, privacyUrl)
+                        .onSuccess {
+                            Toast.makeText(context, "Ссылки сохранены на сервере", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { e ->
+                            Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    saving = false
+                }
+            },
+            enabled = !loading && !saving,
+            colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = Color.Black),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                if (saving) "Сохраняем…" else "Сохранить ссылки",
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }

@@ -48,8 +48,8 @@ data class TunnelRuntimeStats(
 class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolver {
 
     companion object {
-        const val ACTION_CONNECT = "com.astravpn.client.ACTION_CONNECT"
-        const val ACTION_DISCONNECT = "com.astravpn.client.ACTION_DISCONNECT"
+        const val ACTION_CONNECT = "com.astravpn.vpn.ACTION_CONNECT"
+        const val ACTION_DISCONNECT = "com.astravpn.vpn.ACTION_DISCONNECT"
         const val EXTRA_ASTRA_URI = "extra_astra_uri"
         const val EXTRA_TRANSPORT_MODE = "extra_transport_mode" // "auto", "udp", "tls"
         const val EXTRA_KILL_SWITCH = "extra_kill_switch"
@@ -198,10 +198,14 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 .filter { it.isNotEmpty() }
                 .forEach { dns -> builder.addDnsServer(dns) }
 
-            // Always exclude our own VPN client package (`com.astravpn.client`) AND Admin app (`com.astravpn.admin`)
-            // so the active WSS/TLS/UDP socket and Control Plane requests never loop into TUN!
+            // Always exclude our own package AND every Admin edition (demo `com.astravpn.admin`
+            // and commercial `com.astravpn.pro.admin`) so the active WSS/TLS/UDP socket and
+            // Control Plane requests never loop back into TUN!
             runCatching { builder.addDisallowedApplication(packageName) }
             runCatching { builder.addDisallowedApplication("com.astravpn.admin") }
+            runCatching { builder.addDisallowedApplication("com.astravpn.pro.admin") }
+            runCatching { builder.addDisallowedApplication("com.astravpn.client") }
+            runCatching { builder.addDisallowedApplication("com.astravpn.pro") }
 
             disallowedPackages.forEach { pkg ->
                 runCatching { builder.addDisallowedApplication(pkg) }
