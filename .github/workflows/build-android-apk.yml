@@ -124,7 +124,17 @@ jobs:
         run: |
           AAPT2="$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/*/aapt2 | sort -V | tail -n 1)"
           chmod +x scripts/verify-apks.sh
-          ./scripts/verify-apks.sh . "$AAPT2"
+          ./scripts/verify-apks.sh . "$AAPT2" 2>&1 | tee /tmp/verify-apks.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Upload APK verification log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-verification-log
+          path: /tmp/verify-apks.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload AstraVPN APKs Artifact
         uses: actions/upload-artifact@v4
