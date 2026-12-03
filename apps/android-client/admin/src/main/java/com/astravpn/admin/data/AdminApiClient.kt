@@ -293,7 +293,11 @@ class AdminApiClient {
             }
             val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             if (!j.optBoolean("active", true)) {
-                throw IllegalStateException("Облачный демо-сервер сейчас выключен — попробуйте позже")
+                val why = j.optString("reason", "").trim()
+                throw IllegalStateException(
+                    "Облачный демо-сервер сейчас выключен" +
+                        if (why.isBlank()) " — попробуйте позже" else " ($why)"
+                )
             }
             val candidates = mutableListOf<String>()
             val urlsArr = j.optJSONArray("mirror_urls")

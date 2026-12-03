@@ -227,7 +227,12 @@ jobs:
           tunnel_healthy() {
             local url="$1"
             [ -z "$url" ] && return 1
-            curl -fsS --max-time 8 "$url/api/auth/status" 2>/dev/null | grep -q '"authenticated"'
+            # Probe with an Android-like User-Agent: serveo's free plan shows its HTML
+            # "Continue to Site" interstitial to browsers/phones but not to plain curl,
+            # so a curl-only check publishes a mirror the app can never use.
+            curl -fsS --max-time 8 \
+              -A "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36" \
+              "$url/api/auth/status" 2>/dev/null | grep -q '"authenticated"'
           }
 
           # Serveo is last resort (interstitial on free plan); prefer tunnels that answer cleanly.
