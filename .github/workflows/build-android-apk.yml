@@ -131,24 +131,6 @@ jobs:
             echo "APK_VERIFY_STATUS=fail" >> $GITHUB_ENV
           fi
 
-      - name: Publish APK verification report to the release body (debug)
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          {
-            echo "[versionCode=12]"
-            echo "[adminVersionCode=8]"
-            echo
-            echo "### APK verification: ${APK_VERIFY_STATUS:-unknown}"
-            echo '```'
-            cat /tmp/verify-apks.log 2>/dev/null || echo "(no log captured)"
-            echo '```'
-          } > /tmp/verify-notes.md
-          gh release view latest-apk --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && \
-            gh release edit latest-apk --repo "$GITHUB_REPOSITORY" --notes-file /tmp/verify-notes.md || \
-            echo "release not available yet"
-
       - name: Upload AstraVPN APKs Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -179,6 +161,7 @@ jobs:
             4. **AstraVPN-Admin.apk (v2.3.0-lab)** — пульт с Live Cloud Demo и автономным офлайн-стендом на телефоне.
 
             Все 4 приложения ставятся на один смартфон одновременно (разные package id и FileProvider).
+            Лабораторные версии теперь с отдельной фиолетовой иконкой и плашкой **LAB** — их не перепутать с рабочими.
           files: |
             AstraVPN-Commercial.apk
             AstraVPN-Admin-Commercial.apk
