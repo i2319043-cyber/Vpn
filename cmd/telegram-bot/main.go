@@ -78,6 +78,7 @@ type BotService struct {
 	botToken        string
 	controlPlaneURL string
 	adminToken      string
+	publicURL       string
 	apkDownloadURL  string
 	yookassaShopID  string
 	yookassaSecret  string
@@ -86,12 +87,50 @@ type BotService struct {
 	httpClient      *http.Client
 }
 
+// connectPageURL builds the one-tap activation link that opens the app with the key pre-filled.
+func (b *BotService) connectPageURL(subToken string) string {
+	base := strings.TrimRight(b.publicBaseURL(), "/")
+	if base == "" || strings.TrimSpace(subToken) == "" {
+		return ""
+	}
+	return base + "/connect/" + subToken
+}
+
+// publicBaseURL is the externally reachable Control Plane origin (never 127.0.0.1 on production).
+func (b *BotService) publicBaseURL() string {
+	if v := strings.TrimSpace(b.publicURL); v != "" {
+		return v
+	}
+	return b.controlPlaneURL
+}
+
+
+// keyDelivery renders the key block plus a keyboard whose first row is a one-tap
+// «Открыть AstraVPN» button (deep link `astravpn://connect?...` handled by the app).
+func (b *BotService) keyDelivery(subToken string) (string, [][]inlineButton) {
+	kb := b.mainMenuKeyboard()
+	link := b.connectPageURL(subToken)
+	text := fmt.Sprintf("Код подключения:\n<code>%s</code>", subToken)
+	if link != "" {
+		text = fmt.Sprintf(
+			"🔑 Ключ: <code>%s</code>\n\nНажмите «Открыть AstraVPN» — сервер и ключ подставятся автоматически.",
+			subToken,
+		)
+		kb = append([][]inlineButton{
+			{{Text: "🚀 Открыть AstraVPN", URL: link}},
+			{{Text: "📲 Скачать приложение", URL: b.apkDownloadURL}},
+		}, kb...)
+	}
+	return text, kb
+}
+
 func main() {
 	var (
 		botToken       = flag.String("bot-token", os.Getenv("TELEGRAM_BOT_TOKEN"), "Telegram Bot Token from @BotFather")
 		controlURL     = flag.String("control-url", "http://127.0.0.1:8080", "AstraVPN Control Plane base URL")
 		adminPass      = flag.String("admin-pass", "admin", "Control Plane admin password")
-		apkDownloadURL = flag.String("apk-url", "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/AstraVPN-Android.apk", "Direct link to download AstraVPN Android APK")
+		publicURL      = flag.String("public-url", os.Getenv("ASTRAVPN_PUBLIC_URL"), "Public HTTPS origin of the Control Plane (used for 1-tap connect links)")
+		apkDownloadURL = flag.String("apk-url", os.Getenv("ASTRAVPN_APK_URL"), "Direct link to download AstraVPN Android APK (defaults to <public-url>/download/AstraVPN.apk)")
 		yooShopID      = flag.String("yookassa-shop-id", os.Getenv("YOOKASSA_SHOP_ID"), "YooKassa Shop ID for real RUB checkout links")
 		yooSecret      = flag.String("yookassa-secret", os.Getenv("YOOKASSA_SECRET_KEY"), "YooKassa Secret Key")
 		cryptoToken    = flag.String("cryptobot-token", os.Getenv("CRYPTOBOT_API_TOKEN"), "CryptoBot (@CryptoBot) API Token for real USDT invoices")
@@ -102,10 +141,19 @@ func main() {
 		log.Fatal("TELEGRAM_BOT_TOKEN or --bot-token is required (get one from @BotFather)")
 	}
 
+	apkURL := strings.TrimSpace(*apkDownloadURL)
+	if strings.TrimSpace(*publicURL) != "" {
+		apkURL = strings.TrimRight(strings.TrimSpace(*publicURL), "/") + "/download/AstraVPN.apk"
+	}
+	if apkURL == "" {
+		apkURL = strings.TrimRight(*controlURL, "/") + "/download/AstraVPN.apk"
+	}
+
 	svc := &BotService{
 		botToken:        strings.TrimSpace(*botToken),
 		controlPlaneURL: strings.TrimRight(*controlURL, "/"),
-		apkDownloadURL:  *apkDownloadURL,
+		publicURL:       strings.TrimRight(strings.TrimSpace(*publicURL), "/"),
+		apkDownloadURL:  apkURL,
 		yookassaShopID:  strings.TrimSpace(*yooShopID),
 		yookassaSecret:  strings.TrimSpace(*yooSecret),
 		cryptobotToken:  strings.TrimSpace(*cryptoToken),
@@ -429,13 +477,10 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 			SubscriptionToken string `json:"subscription_token"`
 		}
 		_ = json.Unmarshal(raw, &paidRes)
-		msg := fmt.Sprintf(
-			"🎉 <b>Оплата Telegram Stars прошла успешно!</b>\n\n"+
-				"Ваша подписка активирована/продлена.\n"+
-				"Код подключения для Android:\n<code>%s</code>",
-			paidRes.SubscriptionToken,
-		)
-		b.sendMessage(chatID, msg, b.mainMenuKeyboard())
+		keyText, keyKb := b.keyDelivery(paidRes.SubscriptionToken)
+		msg := "🎉 <b>Оплата Telegram Stars прошла успешно!</b>\n\n" +
+			"Ваша подписка активирована/продлена.\n" + keyText
+		b.sendMessage(chatID, msg, keyKb)
 		return
 	}
 
@@ -468,10 +513,11 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 				} `json:"promo"`
 			}
 			_ = json.Unmarshal(raw, &res)
+			keyText, keyKb := b.keyDelivery(res.Peer.SubscriptionToken)
 			b.sendMessage(chatID, fmt.Sprintf(
-				"🎁 <b>Промокод %s активирован!</b>\nНачислено бонусных дней: <b>+%d дн.</b>\nВаш ключ: <code>%s</code>",
-				res.Promo.Code, res.Promo.BonusDays, res.Peer.SubscriptionToken,
-			), b.mainMenuKeyboard())
+				"🎁 <b>Промокод %s активирован!</b>\nНачислено бонусных дней: <b>+%d дн.</b>\n\n%s",
+				res.Promo.Code, res.Promo.BonusDays, keyText,
+			), keyKb)
 			return
 		}
 
@@ -550,15 +596,15 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 			if !st.Peer.Allowed {
 				statusEmoji = "🔴 Приостановлена / Истекла"
 			}
+			keyText, keyKb := b.keyDelivery(st.Peer.SubscriptionToken)
 			msg := fmt.Sprintf(
 				"👤 <b>Ваша подписка AstraVPN</b>\n"+
 					"Статус: %s\n"+
 					"Устройств привязано: <b>%d из %d</b>\n"+
-					"Туннельный IP: <code>%s</code>\n\n"+
-					"Код подключения:\n<code>%s</code>",
-				statusEmoji, st.Peer.DevicesUsed, st.Peer.MaxDevices, st.Peer.AssignedIP, st.Peer.SubscriptionToken,
+					"Туннельный IP: <code>%s</code>\n\n%s",
+				statusEmoji, st.Peer.DevicesUsed, st.Peer.MaxDevices, st.Peer.AssignedIP, keyText,
 			)
-			b.sendMessage(chatID, msg, b.mainMenuKeyboard())
+			b.sendMessage(chatID, msg, keyKb)
 
 		case cb.Data == "reset_devices":
 			b.answerCallback(cb.ID, "Отвязываем старые устройства...")

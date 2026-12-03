@@ -10,6 +10,7 @@ EnvironmentFile=/opt/astravpn/.env
 ExecStart=/opt/astravpn/bin/telegram-bot \
   --control-url http://127.0.0.1:8080 \
   --admin-pass ${ADMIN_PASSWORD} \
+  --public-url ${ASTRAVPN_PUBLIC_URL} \
   --apk-url ${APK_DOWNLOAD_URL}
 Restart=always
 RestartSec=5

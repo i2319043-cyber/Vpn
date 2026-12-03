@@ -120,6 +120,26 @@ jobs:
           ls -lh ../../AstraVPN-Commercial.apk ../../AstraVPN-Admin-Commercial.apk \
                  ../../AstraVPN-Android.apk ../../AstraVPN-Admin.apk
 
+      - name: Verify package ids are distinct (all 4 APKs install side-by-side)
+        working-directory: apps/android-client
+        run: |
+          AAPT="$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/*/aapt2 | sort -V | tail -n 1)"
+          echo "Using $AAPT"
+          check() {
+            local apk="$1"; local expected="$2"
+            local actual
+            actual="$("$AAPT" dump badging "$apk" | head -n 1 | sed -E "s/^package: name='([^']+)'.*/\1/")"
+            echo "$apk -> $actual (expected $expected)"
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::Package id mismatch for $apk: $actual != $expected"
+              exit 1
+            fi
+          }
+          check ../../AstraVPN-Commercial.apk        com.astravpn.pro
+          check ../../AstraVPN-Admin-Commercial.apk  com.astravpn.pro.admin
+          check ../../AstraVPN-Android.apk           com.astravpn.client
+          check ../../AstraVPN-Admin.apk             com.astravpn.admin
+
       - name: Upload AstraVPN APKs Artifact
         uses: actions/upload-artifact@v4
         with:

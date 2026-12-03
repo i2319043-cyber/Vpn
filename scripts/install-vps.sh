@@ -48,6 +48,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${INSTALL_DIR}/bin/vpn-cli
 cat > "${INSTALL_DIR}/.env" <<EOF
 ADMIN_PASSWORD=${ADMIN_PASS}
 TELEGRAM_BOT_TOKEN=${TG_BOT_TOKEN}
+ASTRAVPN_PUBLIC_URL=https://${DOMAIN:-$PUBLIC_IP}
 APK_DOWNLOAD_URL=https://${DOMAIN:-$PUBLIC_IP}/download/AstraVPN.apk
 ADMIN_APK_DOWNLOAD_URL=https://${DOMAIN:-$PUBLIC_IP}/download/AstraVPN-Admin.apk
 ASTRAVPN_DOWNLOAD_DIR=${INSTALL_DIR}/downloads

@@ -60,6 +60,9 @@ func (s *Server) Handler() http.Handler {
 	// 1b. Self-hosted APK distribution (no GitHub / third-party dependency in production)
 	mux.HandleFunc("GET /download/", s.handleDownloadApk)
 	mux.HandleFunc("GET /download", s.handleDownloadApk)
+
+	// 1c. One-tap activation page linked from the Telegram bot («🔑 Моя подписка»)
+	mux.HandleFunc("GET /connect/{token}", s.handleConnectPage)
 	mux.HandleFunc("GET /api/tunnel/ws", s.handleTunnelUpgrade)
 
 	// 2. Remote VPN Node Agent Sync & Heartbeat API (used by cmd/vpn-node on secondary VPS locations)
