@@ -231,9 +231,13 @@ jobs:
             # the real site. That page can come back with HTTP 200, so a status-code check is
             # not enough: require an actual AstraVPN JSON body, and never treat an HTML page
             # (interstitial) as a working mirror.
+            # Probe with the exact headers our Android client sends. Java's HttpURLConnection
+            # defaults to "Accept: text/html", and that is what triggers serveo's warning page,
+            # so probing with different headers makes CI green while phones see HTML.
             local body
             body=$(curl -fsS --max-time 8 \
-              -A "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36" \
+              -H "Accept: application/json" \
+              -A "AstraVPN-Android/2.4.0" \
               "$url/api/auth/status" 2>/dev/null || true)
             case "$body" in
               *"<html"*|*"<!DOCTYPE"*|*"Continue to Site"*) return 1 ;;

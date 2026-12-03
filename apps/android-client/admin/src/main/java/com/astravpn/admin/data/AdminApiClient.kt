@@ -194,6 +194,10 @@ class AdminApiClient {
             connectTimeout = 8000
             readTimeout = 12000
             setRequestProperty("Content-Type", "application/json")
+            // Java defaults to Accept: text/html, which makes serveo's free tunnel show its
+            // "Continue to Site" warning page instead of proxying the request to our API.
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "AstraVPN-Android/2.3.0")
             if (token.isNotBlank()) {
                 setRequestProperty("Authorization", "Bearer $token")
             }
@@ -279,6 +283,7 @@ class AdminApiClient {
             while (true) {
                 conn = (URL(cur).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
+                    setRequestProperty("Accept", "application/json")
                     connectTimeout = 8000
                     readTimeout = 8000
                 }

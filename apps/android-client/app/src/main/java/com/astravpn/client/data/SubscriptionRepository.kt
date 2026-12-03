@@ -70,6 +70,7 @@ class SubscriptionRepository {
             while (true) {
                 conn = (URL(cur).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
+                    setRequestProperty("Accept", "application/json")
                     connectTimeout = 8000
                     readTimeout = 8000
                 }
@@ -105,6 +106,7 @@ class SubscriptionRepository {
             val reachable = ordered.firstOrNull { candidate ->
                 runCatching {
                     val probe = (URL("$candidate/api/auth/status").openConnection() as HttpURLConnection).apply {
+                        setRequestProperty("Accept", "application/json")
                         connectTimeout = 4500
                         readTimeout = 4500
                     }
@@ -196,6 +198,10 @@ class SubscriptionRepository {
                     readTimeout = 8000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
+                    // Java defaults to Accept: text/html, which makes serveo's free tunnel
+                    // serve its warning page instead of proxying to the API.
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "AstraVPN-Android/2.4.0")
                 }
                 val payload = JSONObject()
                     .put("keep_device_id", keepDeviceId)
