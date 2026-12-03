@@ -44,3 +44,68 @@ CGO_ENABLED=0 go build -o bin/vpn-client ./cmd/vpn-client
 # Боевой деплой на чистый Ubuntu / Debian VPS одной командой:
 sudo ./scripts/install-vps.sh vpn.yourdomain.com MyStrongPass123 123456:ABC-DEF_YourTelegramBotToken
 ```
+
+---
+
+## Две редакции APK: Commercial и Demo Lab
+
+Обе редакции собираются из одного кода с Gradle-флейворами и **устанавливаются на один смартфон одновременно**
+(разные `applicationId` и разные `FileProvider` authorities).
+
+| Файл релиза | Package ID | Название | Для кого |
+|---|---|---|---|
+| `AstraVPN-Commercial.apk` | `com.astravpn.pro` | **AstraVPN** | Клиенты. Ноль демо-кнопок, обновления только со своего сервера |
+| `AstraVPN-Admin-Commercial.apk` | `com.astravpn.pro.admin` | **AstraVPN Admin** | Владелец. Прод-пульт без демо-стендов |
+| `AstraVPN-Android.apk` | `com.astravpn.client` | **AstraVPN Lab** | Владелец. Живой облачный демо-сервер |
+| `AstraVPN-Admin.apk` | `com.astravpn.admin` | **AstraVPN Admin Lab** | Владелец. Live Cloud Demo + офлайн-стенд на телефоне |
+
+### Что нового в коммерческой редакции (v2.4.0)
+
+- **Вход одним ключом из бота**: поле «Ключ доступа» + «📋 Вставить» из буфера, QR-сканер, ручной ввод сервера — и
+  автоподстановка по ссылкам `astravpn://connect?server=…&token=…`, `https://<домен>/connect/sub_…`, `astra-sub://…`.
+- **Пресет РФ в один тап** в раздельном туннелировании: Сбер, Т-Банк, ВТБ, Альфа, ГПБ, Госуслуги/налоги,
+  Яндекс Go/Карты/Маркет, Ozon, Wildberries, VK, Авито, МТС/МегаФон/Билайн/Т2.
+- **Реальный пинг со смартфона**: TCP/HTTPS-замер с вашего LTE/Wi-Fi до каждой ноды (не серверная оценка),
+  пересчёт при обновлении подписки и по кнопке «Пинг».
+- **Жизненный цикл подписки**: дата окончания, «осталось N дней», карточки «Подписка истекла» с кнопками
+  **«Продлить в Telegram»** и **«Поддержка»**.
+- **Android 13+**: запрос разрешения на уведомления при первом запуске (иначе статус VPN скрыт).
+- **Документы**: политика конфиденциальности и публичная оферта прямо в приложении.
+- **Без переносов текста** в шапке, метриках канала и переключателях транспорта.
+
+### Ссылки «Продлить» и «Поддержка»
+
+Задаются на сервере и раздаются всем клиентам в манифесте подписки
+(`bot_renew_url`, `support_url`, `privacy_url`):
+
+```bash
+# из мобильного Admin APK: вкладка «Опции» → «Ссылки для клиентов»
+# или напрямую:
+curl -X PUT https://vpn.example.com/api/settings \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"bot_renew_url":"https://t.me/your_bot","support_url":"https://t.me/your_support","privacy_url":"https://vpn.example.com/privacy"}'
+```
+
+### Самообновление APK без сторонних магазинов
+
+Сервер раздаёт подписанные APK сам (`GET /download/AstraVPN.apk`, `GET /download/AstraVPN-Admin.apk`)
+из каталога `downloads/` (переопределяется `ASTRAVPN_DOWNLOAD_DIR`). Клиент и Admin берут URL обновления из
+`/api/client/v1/app-update` и `/api/admin/v1/app-update`, поэтому GitHub в коммерческой сборке не используется.
+
+```bash
+cp AstraVPN-Commercial.apk        /opt/astravpn/downloads/AstraVPN.apk
+cp AstraVPN-Admin-Commercial.apk  /opt/astravpn/downloads/AstraVPN-Admin.apk
+```
+
+Чтобы «зашить» домен в APK заранее:
+
+```bash
+cd apps/android-client
+gradle :app:assembleCommercialRelease -PastraControlPlaneUrl=https://vpn.example.com
+```
+
+### Один тап из Telegram-бота
+
+Бот отдаёт кнопку **«🚀 Открыть AstraVPN»** на страницу `https://<домен>/connect/sub_…`
+(флаг `--public-url` / переменная `ASTRAVPN_PUBLIC_URL`). Страница открывает приложение по deep link,
+подставляет сервер и ключ, а если приложение не установлено — предлагает скачать APK с этого же сервера.
