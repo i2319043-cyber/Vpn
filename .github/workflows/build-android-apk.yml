@@ -221,6 +221,61 @@ jobs:
           ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519 -q
           touch /tmp/lhr.log /tmp/pinggy.log /tmp/serveo.log /tmp/cfd.log
 
+          # A tunnel can be "up" and still be useless: serveo's free plan serves an HTML
+          # interstitial warning before the real site, which breaks every API client.
+          # Only publish mirrors that actually answer with the AstraVPN JSON.
+          tunnel_healthy() {
+            local url="$1"
+            [ -z "$url" ] && return 1
+            curl -fsS --max-time 8 "$url/api/auth/status" 2>/dev/null | grep -q '"authenticated"'
+          }
+
+          # Serveo is last resort (interstitial on free plan); prefer tunnels that answer cleanly.
+          HEALTHY_MIRRORS=()
+          pick_mirrors() {
+            HEALTHY_MIRRORS=()
+            local u
+            for u in "$LHR_URL" "$PINGGY_URL" "$CFD_URL" "$SERVEO_URL"; do
+              [ -z "$u" ] && continue
+              if tunnel_healthy "$u"; then
+                HEALTHY_MIRRORS+=("$u")
+              else
+                echo "mirror skipped (not answering AstraVPN API): $u"
+              fi
+            done
+            LIVE_URL="${HEALTHY_MIRRORS[0]:-}"
+          }
+
+          write_live_json() {
+            local mirrors_json="[]" active="false" wss=""
+            if [ ${#HEALTHY_MIRRORS[@]} -gt 0 ]; then
+              mirrors_json=$(printf '%s\n' "${HEALTHY_MIRRORS[@]}" | jq -R . | jq -s 'unique')
+              active="true"
+              wss="wss://${LIVE_URL#https://}/api/tunnel/ws"
+            fi
+            jq -n \
+              --argjson active "$active" \
+              --arg url "$LIVE_URL" \
+              --argjson mirrors "$mirrors_json" \
+              --arg wss "$wss" \
+              --arg sub "$SUB_TOK" \
+              --arg pass "admin" \
+              --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              '{
+                active: $active,
+                live_url: $url,
+                pinggy_url: "",
+                serveo_url: "",
+                backup_url: "",
+                mirror_urls: $mirrors,
+                wss_endpoint: $wss,
+                demo_sub_token: $sub,
+                admin_password: $pass,
+                started_at: $started
+              }' > /tmp/live-demo-endpoint.json
+          }
+
+
           # 1. Auto-reconnecting SSH reverse tunnel via localhost.run (*.lhr.life — NOT blocked by RU mobile DPI!)
           (
             while true; do
@@ -339,60 +394,6 @@ jobs:
 
           SUB_TOK=$(curl -fsS http://127.0.0.1:8080/api/peers \
             -H "Authorization: Bearer $TOK" | jq -r '.peers[0].subscription_token')
-
-          # A tunnel can be "up" and still be useless: serveo's free plan serves an HTML
-          # interstitial warning before the real site, which breaks every API client.
-          # Only publish mirrors that actually answer with the AstraVPN JSON.
-          tunnel_healthy() {
-            local url="$1"
-            [ -z "$url" ] && return 1
-            curl -fsS --max-time 8 "$url/api/auth/status" 2>/dev/null | grep -q '"authenticated"'
-          }
-
-          # Serveo is last resort (interstitial on free plan); prefer tunnels that answer cleanly.
-          HEALTHY_MIRRORS=()
-          pick_mirrors() {
-            HEALTHY_MIRRORS=()
-            local u
-            for u in "$LHR_URL" "$PINGGY_URL" "$CFD_URL" "$SERVEO_URL"; do
-              [ -z "$u" ] && continue
-              if tunnel_healthy "$u"; then
-                HEALTHY_MIRRORS+=("$u")
-              else
-                echo "mirror skipped (not answering AstraVPN API): $u"
-              fi
-            done
-            LIVE_URL="${HEALTHY_MIRRORS[0]:-}"
-          }
-
-          write_live_json() {
-            local mirrors_json="[]" active="false" wss=""
-            if [ ${#HEALTHY_MIRRORS[@]} -gt 0 ]; then
-              mirrors_json=$(printf '%s\n' "${HEALTHY_MIRRORS[@]}" | jq -R . | jq -s 'unique')
-              active="true"
-              wss="wss://${LIVE_URL#https://}/api/tunnel/ws"
-            fi
-            jq -n \
-              --argjson active "$active" \
-              --arg url "$LIVE_URL" \
-              --argjson mirrors "$mirrors_json" \
-              --arg wss "$wss" \
-              --arg sub "$SUB_TOK" \
-              --arg pass "admin" \
-              --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-              '{
-                active: $active,
-                live_url: $url,
-                pinggy_url: "",
-                serveo_url: "",
-                backup_url: "",
-                mirror_urls: $mirrors,
-                wss_endpoint: $wss,
-                demo_sub_token: $sub,
-                admin_password: $pass,
-                started_at: $started
-              }' > /tmp/live-demo-endpoint.json
-          }
 
           case "$LIVE_URL" in
             *console.*)
