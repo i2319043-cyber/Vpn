@@ -120,48 +120,11 @@ jobs:
           ls -lh ../../AstraVPN-Commercial.apk ../../AstraVPN-Admin-Commercial.apk \
                  ../../AstraVPN-Android.apk ../../AstraVPN-Admin.apk
 
-      - name: Verify package ids and launcher labels of all 4 APKs
-        working-directory: apps/android-client
+      - name: Verify package ids, labels and Lab launcher icons of all 4 APKs
         run: |
-          AAPT="$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/*/aapt2 | sort -V | tail -n 1)"
-          echo "Using $AAPT"
-
-          verify() {
-            local apk="$1" want_pkg="$2" want_label="$3"
-            local line pkg label icon
-            line="$("$AAPT" dump badging "$apk" | head -n 1)"
-            pkg="$(printf '%s' "$line" | sed -E "s/^package: name='([^']+)'.*/\1/")"
-            label="$(printf '%s' "$line" | sed -E "s/.*application-label:'([^']*)'.*/\1/")"
-            icon="$(printf '%s' "$line" | sed -E "s/.*application: label='[^']*' icon='([^']*)'.*/\1/")"
-            echo "$apk -> package=$pkg label=$label icon=$icon"
-            if [ "$pkg" != "$want_pkg" ]; then
-              echo "::error::Package id mismatch for $apk: $pkg != $want_pkg"
-              exit 1
-            fi
-            if [ "$label" != "$want_label" ]; then
-              echo "::error::Launcher label mismatch for $apk: $label != $want_label"
-              exit 1
-            fi
-          }
-
-          verify ../../AstraVPN-Commercial.apk        com.astravpn.pro        "AstraVPN"
-          verify ../../AstraVPN-Admin-Commercial.apk  com.astravpn.pro.admin  "AstraVPN Admin"
-          verify ../../AstraVPN-Android.apk           com.astravpn.client     "AstraVPN Lab"
-          verify ../../AstraVPN-Admin.apk             com.astravpn.admin      "AstraVPN Admin Lab"
-
-          # The Lab builds must resolve their own launcher mipmap, not the production drawable.
-          lab_icon="$("$AAPT" dump badging ../../AstraVPN-Android.apk | head -n 1 | sed -E "s/.*icon='([^']*)'.*/\1/")"
-          admin_lab_icon="$("$AAPT" dump badging ../../AstraVPN-Admin.apk | head -n 1 | sed -E "s/.*icon='([^']*)'.*/\1/")"
-          echo "Lab client icon: $lab_icon"
-          echo "Lab admin  icon: $admin_lab_icon"
-          case "$lab_icon" in
-            *ic_launcher_lab*) ;;
-            *) echo "::error::AstraVPN Lab does not use its own launcher icon ($lab_icon)"; exit 1 ;;
-          esac
-          case "$admin_lab_icon" in
-            *ic_launcher_lab*) ;;
-            *) echo "::error::AstraVPN Admin Lab does not use its own launcher icon ($admin_lab_icon)"; exit 1 ;;
-          esac
+          AAPT2="$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/*/aapt2 | sort -V | tail -n 1)"
+          chmod +x scripts/verify-apks.sh
+          ./scripts/verify-apks.sh . "$AAPT2"
 
       - name: Upload AstraVPN APKs Artifact
         uses: actions/upload-artifact@v4
