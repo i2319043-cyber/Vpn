@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AstraVPN Lab edition foreground: identical shield + lightning tunnel as production,
+     with an amber "LAB" badge so the two apps never get mixed up on the home screen. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Cyber shield -->
+    <path
+        android:pathData="M54,26 L74,34.5 L74,50.5 C74,64.5 66.4,74.6 54,79.4 C41.6,74.6 34,64.5 34,50.5 L34,34.5 Z"
+        android:strokeWidth="2.9"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="34"
+                android:startY="26"
+                android:endX="74"
+                android:endY="79"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#337C3AED" />
+                <item android:offset="1.0" android:color="#3310B981" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="34"
+                android:startY="26"
+                android:endX="74"
+                android:endY="79"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#A78BFA" />
+                <item android:offset="0.5" android:color="#38BDF8" />
+                <item android:offset="1.0" android:color="#34D399" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Lightning tunnel core -->
+    <path android:pathData="M56.2,35.5 L45.4,52.6 L53.4,52.6 L52.2,66.6 L63.2,49.4 L55.2,49.4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="45"
+                android:startY="35"
+                android:endX="63"
+                android:endY="67"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#ECFEFF" />
+                <item android:offset="0.5" android:color="#67E8F9" />
+                <item android:offset="1.0" android:color="#34D399" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- LAB badge (kept inside the 72dp adaptive-icon safe zone) -->
+    <path
+        android:pathData="M45.5,64 L62.5,64 A7,7 0 0,1 62.5,78 L45.5,78 A7,7 0 0,1 45.5,64 Z"
+        android:fillColor="#0A0618"
+        android:strokeColor="#FBBF24"
+        android:strokeWidth="1.7" />
+
+    <path
+        android:pathData="M45.7,68.2 L45.7,74.8 L50.1,74.8"
+        android:strokeColor="#FBBF24"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M52.3,74.8 L54.9,68.2 L57.5,74.8"
+        android:strokeColor="#FBBF24"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M53.2,72.3 L56.6,72.3"
+        android:strokeColor="#FBBF24"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M59.7,68.2 L59.7,74.8"
+        android:strokeColor="#FBBF24"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M59.7,68.2 L62.2,68.2 A1.65,1.65 0 0,1 62.2,71.5 L59.7,71.5"
+        android:strokeColor="#FBBF24"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M59.7,71.5 L62.6,71.5 A1.65,1.65 0 0,1 62.6,74.8 L59.7,74.8"
+        android:strokeColor="#FBBF24"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+</vector>

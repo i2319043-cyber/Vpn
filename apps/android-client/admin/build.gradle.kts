@@ -26,12 +26,17 @@ android {
             applicationId = "com.astravpn.admin"
             versionNameSuffix = "-lab"
             manifestPlaceholders["appLabel"] = "AstraVPN Admin Lab"
+            // Lab edition ships its own violet/cyan + «LAB» adaptive icon (src/demo/res)
+            manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher_lab"
+            manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_lab_round"
             buildConfigField("boolean", "IS_COMMERCIAL", "false")
         }
         create("commercial") {
             dimension = "edition"
             applicationId = "com.astravpn.pro.admin"
             manifestPlaceholders["appLabel"] = "AstraVPN Admin"
+            manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher"
+            manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_round"
             buildConfigField("boolean", "IS_COMMERCIAL", "true")
         }
     }

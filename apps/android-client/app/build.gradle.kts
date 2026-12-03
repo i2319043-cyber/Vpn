@@ -36,6 +36,9 @@ android {
             versionNameSuffix = "-lab"
             manifestPlaceholders["appLabel"] = "AstraVPN Lab"
             manifestPlaceholders["deepLinkScheme"] = "astravpn-lab"
+            // Lab edition ships its own violet + «LAB» adaptive icon (src/demo/res)
+            manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher_lab"
+            manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_lab_round"
             buildConfigField("boolean", "IS_COMMERCIAL", "false")
             buildConfigField("String", "DEFAULT_APP_TITLE", "\"AstraVPN Lab\"")
             buildConfigField("String", "DEFAULT_CONTROL_PLANE_URL", "\"\"")
@@ -45,6 +48,8 @@ android {
             applicationId = "com.astravpn.pro"
             manifestPlaceholders["appLabel"] = "AstraVPN"
             manifestPlaceholders["deepLinkScheme"] = "astravpn"
+            manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher"
+            manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_round"
             buildConfigField("boolean", "IS_COMMERCIAL", "true")
             buildConfigField("String", "DEFAULT_APP_TITLE", "\"AstraVPN\"")
             buildConfigField("String", "DEFAULT_CONTROL_PLANE_URL", "\"$bakedControlPlane\"")
