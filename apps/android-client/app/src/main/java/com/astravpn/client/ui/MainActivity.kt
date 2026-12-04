@@ -17,10 +17,24 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -38,8 +52,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.sp
 import com.astravpn.client.BuildConfig
 import com.astravpn.client.data.AppUpdateMetadata
@@ -68,11 +84,18 @@ class MainActivity : ComponentActivity() {
         incomingDeepLink.value = intent?.data?.toString()
         requestNotificationPermissionIfNeeded()
         setContent {
+            // Deeper, less saturated surfaces than the old palette: glass cards now carry
+            // the depth, so the raw Material surfaces sit further back.
             val cyberScheme = darkColorScheme(
                 primary = CyberCyan,
                 secondary = CyberEmeraldBright,
                 background = CyberBgTop,
-                surface = Color(0xFF0D162B)
+                surface = Color(0xFF0A1220),
+                surfaceVariant = Color(0xFF111C31),
+                onSurfaceVariant = CyberTextMuted,
+                outline = Color(0xFF243550),
+                outlineVariant = Color(0xFF16233A),
+                error = CyberRed
             )
             MaterialTheme(colorScheme = cyberScheme) {
                 AstraVpnFlagshipApp(initialDeepLink = incomingDeepLink.value)
@@ -126,10 +149,10 @@ private fun readClipboardText(context: Context): String {
     return clip.getItemAt(0).coerceToText(context)?.toString().orEmpty().trim()
 }
 
-private enum class BottomTab(val title: String, val badgeGlyph: String) {
-    TUNNEL("Туннель", "⚡"),
-    LOCATIONS("Локации", "🌍"),
-    PROFILE("Профиль", "🛡")
+private enum class BottomTab(val title: String, val icon: AstraIconKind) {
+    TUNNEL("Туннель", AstraIconKind.BOLT),
+    LOCATIONS("Локации", AstraIconKind.GLOBE),
+    PROFILE("Профиль", AstraIconKind.SHIELD)
 }
 
 @Composable
@@ -334,9 +357,13 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(CyberBgTop, CyberBgBottom)))
+    ) {
         Scaffold(
-            containerColor = CyberBgTop,
+            containerColor = Color.Transparent,
             bottomBar = {
             CyberBottomNavBar(
                 currentTab = currentTab,
@@ -352,6 +379,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 .background(Brush.verticalGradient(listOf(CyberBgTop, CyberBgBottom)))
                 .padding(innerPadding)
         ) {
+            CyberAmbientBackground(modifier = Modifier.fillMaxSize())
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -470,7 +498,33 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                                 startVpnService(context, uri, mode, killSwitchEnabled, excludedApps)
                             }
                         },
-                        onOpenLocations = { currentTab = BottomTab.LOCATIONS }
+                        onOpenLocations = { currentTab = BottomTab.LOCATIONS },
+                        nodeCount = manifest?.nodes?.size ?: 0,
+                        onCopyIp = {
+                            val ip = tunnelStats.detail.substringBefore(" ")
+                            if (ip.isNotBlank()) {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("AstraVPN IP", ip))
+                                statusBanner = "IP-адрес сервера скопирован: $ip"
+                            }
+                        },
+                        onRefreshSubscription = {
+                            if (subToken.isBlank()) {
+                                statusBanner = "Сначала активируйте ключ доступа"
+                            } else {
+                                scope.launch { syncSubscription(controlPlaneUrl, subToken) }
+                            }
+                        },
+                        onOpenQr = {
+                            val host = controlPlaneUrl.trim().trimEnd('/')
+                            val token = subToken.trim()
+                            if (host.isBlank() || token.isBlank()) {
+                                currentTab = BottomTab.PROFILE
+                                statusBanner = "Укажите сервер и ключ в разделе «Профиль»"
+                            } else {
+                                openExternalUrl(context, "$host/connect/$token")
+                            }
+                        }
                     )
 
                     BottomTab.LOCATIONS -> LocationsTab(
@@ -631,28 +685,51 @@ private fun TopCyberHeader(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.weight(1f, fill = false)
         ) {
+            // Glass shield wordmark — the same silhouette as the launcher icon
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .size(42.dp)
+                    .shadow(
+                        elevation = 12.dp,
+                        shape = RoundedCornerShape(13.dp),
+                        clip = false,
+                        ambientColor = CyberCyan.copy(alpha = 0.55f),
+                        spotColor = CyberCyan
+                    )
+                    .clip(RoundedCornerShape(13.dp))
                     .background(
                         Brush.linearGradient(
-                            if (isConnected) listOf(CyberEmerald, CyberCyan)
-                            else listOf(Color(0xFF1E3A8A), CyberCyan)
+                            if (isConnected) listOf(Color(0xFF06281F), Color(0xFF0B3B4A))
+                            else listOf(Color(0xFF0A1226), Color(0xFF0D2338))
                         )
-                    ),
-                contentAlignment = Alignment.Center
+                    )
+                    .border(
+                        1.dp,
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.30f),
+                                (if (isConnected) CyberEmeraldBright else CyberCyan).copy(alpha = 0.45f)
+                            )
+                        ),
+                        RoundedCornerShape(13.dp)
+                    )
             ) {
-                Text("⚡", fontSize = 18.sp)
+                AstraShieldMark(
+                    modifier = Modifier.size(24.dp),
+                    glow = if (isConnected) CyberEmeraldBright else CyberCyan,
+                    core = if (isConnected) CyberCyan else CyberEmeraldBright
+                )
             }
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(11.dp))
             Column(modifier = Modifier.weight(1f, fill = false)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = if (BuildConfig.IS_COMMERCIAL) "AstraVPN" else "AstraVPN Lab",
                         color = Color.White,
-                        fontSize = 19.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.3).sp,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -666,8 +743,9 @@ private fun TopCyberHeader(
                         Text(
                             text = if (isConnected) activeProto.ifBlank { "VPN" } else "PRO",
                             color = if (isConnected) CyberEmeraldBright else CyberCyan,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.6.sp,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -675,11 +753,10 @@ private fun TopCyberHeader(
                 }
                 Text(
                     text = when {
-                        isConnected && countryLabel.isNotBlank() ->
-                            "Соединение защищено · $countryLabel"
+                        isConnected && countryLabel.isNotBlank() -> countryLabel
                         isConnected -> "Соединение защищено"
                         isConnecting -> "Устанавливаем соединение…"
-                        else -> "VPN выключен — трафик виден провайдеру"
+                        else -> "Трафик виден провайдеру"
                     },
                     color = if (isConnected) CyberEmeraldBright else CyberTextMuted,
                     fontSize = 11.sp,
@@ -692,20 +769,23 @@ private fun TopCyberHeader(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        // Quick Split-Tunneling pill — short label + fixed width so «Исключения (N)» never wraps
-        Box(
+        // Split-tunneling shortcut: icon + count, never wraps
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF101B33))
-                .border(1.dp, CyberGlassBorder, RoundedCornerShape(12.dp))
-                .clickable(onClick = onOpenSplitTunnel)
+                .clip(RoundedCornerShape(13.dp))
+                .background(Brush.verticalGradient(listOf(CyberSurfaceRaised, CyberSurfaceSunken)))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(13.dp))
+                .pressable(scaleDown = 0.94f, onClick = onOpenSplitTunnel)
                 .padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
+            AstraIcon(AstraIconKind.SPLIT, iconSize = 13.dp, tint = CyberCyan)
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "Исключения $excludedCount",
-                color = CyberCyan,
+                text = "$excludedCount",
+                color = Color.White,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 softWrap = false
             )
@@ -719,6 +799,7 @@ private fun TunnelDashboardTab(
     selectedNode: VpnNodeItem?,
     manifest: SubscriptionManifest?,
     livePingMs: Int?,
+    nodeCount: Int,
     onOpenRenew: () -> Unit,
     onOpenSupport: () -> Unit,
     transportMode: String,
@@ -726,8 +807,12 @@ private fun TunnelDashboardTab(
     txHistory: List<Long>,
     onTogglePower: () -> Unit,
     onChangeTransport: (String) -> Unit,
-    onOpenLocations: () -> Unit
+    onOpenLocations: () -> Unit,
+    onCopyIp: () -> Unit,
+    onRefreshSubscription: () -> Unit,
+    onOpenQr: () -> Unit
 ) {
+    val context = LocalContext.current
     val isConnected = tunnelStats.state == "CONNECTED"
     val isConnecting = tunnelStats.state == "CONNECTING"
     val isError = tunnelStats.state == "ERROR"
@@ -738,42 +823,97 @@ private fun TunnelDashboardTab(
     val daysLeft = if (hasExpiry) SubscriptionExpiry.daysLeft(expiresAt) else null
     val expiringSoon = daysLeft != null && daysLeft >= 0L && daysLeft <= 5L
 
+    val assignedIp = tunnelStats.detail.substringBefore(" ").takeIf { it.count { ch -> ch == '.' } == 3 && isConnected }
+
+    // Hero content cross-fades instead of snapping when the tunnel changes state
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Session Timer & Assigned Virtual IP Pill
+        StatusPill(isConnected = isConnected, isConnecting = isConnecting, isError = isError)
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        AnimatedContent(
+            targetState = when {
+                isError -> "Ошибка соединения"
+                isConnected && selectedNode != null -> "Ваш IP скрыт"
+                isConnected -> "Соединение защищено"
+                isConnecting -> "Устанавливаем туннель…"
+                else -> "VPN выключен"
+            },
+            transitionSpec = {
+                (fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 6 })
+                    .togetherWith(fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 8 })
+            },
+            label = "heroTitle"
+        ) { title ->
+            Text(
+                text = title,
+                color = if (isConnected) Color.White else Color(0xFFDCE5F2),
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.4).sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        Spacer(modifier = Modifier.height(3.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AstraIcon(
+                kind = AstraIconKind.GLOBE,
+                iconSize = 11.dp,
+                tint = if (isConnected) CyberCyan else CyberTextDim
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = when {
+                    isError -> tunnelStats.detail.ifBlank { "Проверьте соединение" }
+                    isConnecting -> "Пожалуйста, подождите"
+                    isConnected -> {
+                        val ping = livePingMs ?: selectedNode?.latencyMs ?: 0
+                        "${selectedNode?.name ?: "Сервер"} · $ping мс"
+                    }
+                    else -> "Нажмите на сферу, чтобы защититься"
+                },
+                color = if (isError) Color(0xFFFCA5A5) else CyberTextMuted,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Big monospace session timer
         Text(
             text = formatDurationHms(tunnelStats.uptimeSec),
-            color = if (isConnected) Color.White else Color(0xFF475569),
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace
+            color = if (isConnected) Color.White else Color(0xFF33415C),
+            fontSize = 46.sp,
+            fontWeight = FontWeight.Light,
+            fontFamily = FontFamily.Monospace,
+            letterSpacing = 1.sp,
+            maxLines = 1,
+            softWrap = false
         )
         Text(
-            text = when {
-                isConnected -> "Защищено · IP ${tunnelStats.detail}"
-                isError -> "Ошибка соединения: ${tunnelStats.detail}"
-                isConnecting -> "Подключаемся: ${tunnelStats.detail}"
-                else -> "Нажмите сферу для защиты"
-            },
-            color = when {
-                isConnected -> CyberEmeraldBright
-                isError -> Color(0xFFFCA5A5)
-                isConnecting -> CyberCyan
-                else -> CyberTextMuted
-            },
-            fontSize = 12.sp,
+            text = "ВРЕМЯ ПОДКЛЮЧЕНИЯ",
+            color = CyberTextDim,
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 2.sp,
             maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false
         )
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(2.dp))
 
-        // Animated Cyber Power Orb
         CyberPowerOrb(
             isConnected = isConnected,
             isConnecting = isConnecting,
@@ -789,43 +929,69 @@ private fun TunnelDashboardTab(
         if (expired || expiringSoon) {
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                highlightBorder = if (expired) Color(0x66F87171) else Color(0x66FBBF24)
+                highlightBorder = if (expired) Color(0x66F87171) else Color(0x66FBBF24),
+                contentPadding = 14.dp
             ) {
-                Text(
-                    text = if (expired) "Подписка истекла" else "Подписка скоро закончится",
-                    color = if (expired) Color(0xFFFCA5A5) else Color(0xFFFCD34D),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = if (expired) {
-                        "Доступ к серверам приостановлен. Продлите подписку, чтобы снова включить VPN."
-                    } else {
-                        "${SubscriptionExpiry.humanLeft(expiresAt)} · до ${SubscriptionExpiry.humanDate(expiresAt)}"
-                    },
-                    color = CyberTextMuted,
-                    fontSize = 12.sp
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background((if (expired) CyberRed else CyberAmber).copy(alpha = 0.16f))
+                    ) {
+                        AstraIcon(
+                            kind = if (expired) AstraIconKind.CLOSE else AstraIconKind.CLOCK,
+                            iconSize = 14.dp,
+                            tint = if (expired) CyberRed else CyberAmber
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(9.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (expired) "Подписка истекла" else "Подписка скоро закончится",
+                            color = if (expired) Color(0xFFFCA5A5) else Color(0xFFFCD34D),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = if (expired) {
+                                "Доступ к серверам приостановлен"
+                            } else {
+                                "${SubscriptionExpiry.humanLeft(expiresAt)} · до ${SubscriptionExpiry.humanDate(expiresAt)}"
+                            },
+                            color = CyberTextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = onOpenRenew,
                         colors = ButtonDefaults.buttonColors(containerColor = CyberEmeraldBright),
+                        shape = RoundedCornerShape(13.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            "Продлить в Telegram",
+                            "Продлить",
                             color = Color(0xFF041019),
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             softWrap = false
                         )
                     }
-                    OutlinedButton(onClick = onOpenSupport, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = onOpenSupport,
+                        shape = RoundedCornerShape(13.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Text(
                             "Поддержка",
                             color = CyberCyan,
@@ -840,12 +1006,13 @@ private fun TunnelDashboardTab(
             Spacer(modifier = Modifier.height(10.dp))
         }
 
-        // Selected Country Card (opens Locations tab on tap)
+        // Selected server card (tap → Locations)
         GlassCard(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onOpenLocations),
-            highlightBorder = if (isConnected) Color(0x5534D399) else CyberGlassBorder
+                .pressable(scaleDown = 0.98f, haptic = false, onClick = onOpenLocations),
+            highlightBorder = if (isConnected) Color(0x5534D399) else CyberGlassBorder,
+            contentPadding = 13.dp
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -853,76 +1020,143 @@ private fun TunnelDashboardTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = countryCodeToFlag(selectedNode?.countryCode ?: "NL"),
-                        fontSize = 28.sp
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x14FFFFFF))
+                            .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(12.dp))
+                    ) {
+                        Text(
+                            text = countryCodeToFlag(selectedNode?.countryCode ?: "NL"),
+                            fontSize = 19.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(11.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = selectedNode?.name ?: "Выбрать страну",
+                            text = selectedNode?.name ?: "Выбрать сервер",
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
+                            fontSize = 14.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = if (selectedNode != null) {
                                 val ping = livePingMs ?: selectedNode.latencyMs
-                                "${ping} мс · Загрузка ${selectedNode.loadPercent}%"
+                                val load = selectedNode.loadPercent
+                                val quality = when {
+                                    ping <= 60 -> "Оптимальный"
+                                    ping <= 140 -> "Хороший"
+                                    else -> "Высокий пинг"
+                                }
+                                "$ping мс · $quality · $load%"
                             } else {
-                                "Нажмите, чтобы выбрать сервер"
+                                "Нажмите, чтобы выбрать"
                             },
                             color = CyberTextMuted,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                Text(
-                    "Сменить ›",
-                    color = CyberCyan,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                if (selectedNode != null) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "${livePingMs ?: selectedNode.latencyMs}",
+                            color = CyberEmeraldBright,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "PING",
+                            color = CyberTextDim,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                AstraIcon(AstraIconKind.CHEVRON_RIGHT, iconSize = 15.dp, tint = CyberTextDim)
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(9.dp))
 
-        // Dual-Transport Segmented Selector
+        // Quick actions — new: copy IP, refresh subscription, one-tap QR/connect link
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            QuickActionChip(
+                icon = AstraIconKind.COPY,
+                label = "IP",
+                accent = CyberCyan,
+                enabled = assignedIp != null,
+                modifier = Modifier.weight(1f),
+                onClick = onCopyIp
+            )
+            QuickActionChip(
+                icon = AstraIconKind.REFRESH,
+                label = "Обновить",
+                accent = CyberEmeraldBright,
+                modifier = Modifier.weight(1.15f),
+                onClick = onRefreshSubscription
+            )
+            QuickActionChip(
+                icon = AstraIconKind.QR,
+                label = "QR-код",
+                accent = CyberBlue,
+                modifier = Modifier.weight(1.1f),
+                onClick = onOpenQr
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Transport selector
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFF0A1122))
-                .border(1.dp, Color(0x2294A3B8), RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(15.dp))
+                .background(Color(0xF00A1122))
+                .border(1.dp, Color(0x1F94A3B8), RoundedCornerShape(15.dp))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             listOf(
-                "auto" to "⚡ Авто",
-                "udp" to "🚀 Быстрый",
-                "tls" to "🛡 Обход"
-            ).forEach { (mode, label) ->
+                Triple("auto", "Авто", AstraIconKind.BOLT),
+                Triple("udp", "Быстрый", AstraIconKind.GAUGE),
+                Triple("tls", "Обход", AstraIconKind.SHIELD)
+            ).forEach { (mode, label, icon) ->
                 val active = transportMode == mode
-                Box(
-                    contentAlignment = Alignment.Center,
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(11.dp))
                         .background(
                             if (active) Brush.horizontalGradient(listOf(Color(0xFF0E7490), Color(0xFF0284C7)))
                             else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
                         )
-                        .clickable { onChangeTransport(mode) }
+                        .pressable(scaleDown = 0.95f, onClick = { onChangeTransport(mode) })
                         .padding(vertical = 9.dp)
                 ) {
+                    AstraIcon(
+                        kind = icon,
+                        iconSize = 12.dp,
+                        tint = if (active) Color.White else CyberTextMuted
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = label,
                         color = if (active) Color.White else CyberTextMuted,
@@ -935,48 +1169,58 @@ private fun TunnelDashboardTab(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        // Live Speedometer + Real-Time Sparkline Graph Card
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text("↓ СКАЧИВАНИЕ", color = CyberTextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    Text(
-                        text = formatSpeedCompact(tunnelStats.rxBps),
-                        color = CyberEmeraldBright,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    Text("Всего: ${formatBytesCompact(tunnelStats.rxBytes)}", color = CyberTextMuted, fontSize = 11.sp, maxLines = 1, softWrap = false)
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("↑ ОТДАЧА", color = CyberTextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    Text(
-                        text = formatSpeedCompact(tunnelStats.txBps),
-                        color = CyberCyan,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    Text("Всего: ${formatBytesCompact(tunnelStats.txBytes)}", color = CyberTextMuted, fontSize = 11.sp, maxLines = 1, softWrap = false)
-                }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            LiveTrafficSparkline(
-                rxHistory = rxHistory,
-                txHistory = txHistory,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
+        // Live speed tiles
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            SpeedTile(
+                label = "Загрузка",
+                speedLabel = formatSpeedCompact(tunnelStats.rxBps),
+                peakLabel = "Пик: ${formatSpeedCompact(rxHistory.maxOrNull() ?: 0L)}",
+                accent = CyberEmeraldBright,
+                icon = AstraIconKind.ARROW_DOWN,
+                samples = rxHistory,
+                modifier = Modifier.weight(1f)
+            )
+            SpeedTile(
+                label = "Отдача",
+                speedLabel = formatSpeedCompact(tunnelStats.txBps),
+                peakLabel = "Пик: ${formatSpeedCompact(txHistory.maxOrNull() ?: 0L)}",
+                accent = CyberCyan,
+                icon = AstraIconKind.ARROW_UP,
+                samples = txHistory,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(9.dp))
+
+        SessionSummaryCard(
+            uptimeSec = tunnelStats.uptimeSec,
+            rxBytes = tunnelStats.rxBytes,
+            txBytes = tunnelStats.txBytes,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Trust footer
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(bottom = 6.dp)
+        ) {
+            AstraIcon(AstraIconKind.LOCK, iconSize = 11.dp, tint = CyberTextDim)
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = "X25519 · AES-256-GCM · ${if (isConnected) tunnelStats.transport.uppercase().ifBlank { "UDP" } else "UDP / TLS 1.3"}",
+                color = CyberTextDim,
+                fontSize = 9.5.sp,
+                letterSpacing = 0.4.sp,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -1626,40 +1870,118 @@ private fun CyberBottomNavBar(
     hasSubscription: Boolean,
     onSelectTab: (BottomTab) -> Unit
 ) {
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xF2070C1A))
-            .border(width = 1.dp, color = Color(0x1F38BDF8))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly
-    ) {
-        BottomTab.entries.forEach { tab ->
-            val selected = currentTab == tab
-            val subtitle = when (tab) {
-                BottomTab.TUNNEL -> tab.title
-                BottomTab.LOCATIONS -> if (locationsCount > 0) "${tab.title} · $locationsCount" else tab.title
-                BottomTab.PROFILE -> if (hasSubscription) "${tab.title} ✓" else tab.title
-            }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (selected) Color(0x2422D3EE) else Color.Transparent)
-                    .clickable { onSelectTab(tab) }
-                    .padding(vertical = 7.dp)
-            ) {
-                Text(tab.badgeGlyph, fontSize = 16.sp)
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    color = if (selected) CyberCyan else CyberTextMuted,
-                    fontSize = 11.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                    softWrap = false
+            .shadow(
+                elevation = 28.dp,
+                shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                clip = false,
+                ambientColor = CyberCyan.copy(alpha = 0.25f),
+                spotColor = CyberCyan.copy(alpha = 0.45f)
+            )
+            .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xF20C1628), Color(0xFA070C18))))
+            .drawWithContent {
+                drawContent()
+                // hairline highlight along the top edge
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.20f),
+                            Color.Transparent
+                        )
+                    ),
+                    start = Offset(0f, 1f),
+                    end = Offset(size.width, 1f),
+                    strokeWidth = 1.dp.toPx()
                 )
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BottomTab.entries.forEach { tab ->
+                val selected = currentTab == tab
+                val accent = if (selected) CyberCyan else CyberTextMuted
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (selected) {
+                                Brush.verticalGradient(listOf(CyberCyan.copy(alpha = 0.16f), Color.Transparent))
+                            } else {
+                                Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                            }
+                        )
+                        .pressable(scaleDown = 0.94f, onClick = { onSelectTab(tab) })
+                        .padding(vertical = 6.dp)
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        AstraIcon(
+                            kind = tab.icon,
+                            iconSize = 20.dp,
+                            tint = accent,
+                            strokeWidth = if (selected) 2.2.dp else 1.8.dp
+                        )
+                        val badge = when (tab) {
+                            BottomTab.LOCATIONS -> locationsCount
+                            else -> 0
+                        }
+                        if (badge > 0) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .offset(x = 8.dp, y = (-5).dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) CyberCyan else CyberSurfaceRaised)
+                                    .border(1.dp, Color(0x33FFFFFF), CircleShape)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = "$badge",
+                                    color = if (selected) Color(0xFF041019) else CyberCyan,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (tab == BottomTab.PROFILE && hasSubscription) {
+                            AstraIcon(
+                                kind = AstraIconKind.CHECK,
+                                iconSize = 8.dp,
+                                tint = CyberEmeraldBright,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.offset(x = 9.dp, y = (-6).dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = tab.title,
+                        color = accent,
+                        fontSize = 10.5.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    // selection indicator
+                    Box(
+                        modifier = Modifier
+                            .width(if (selected) 16.dp else 0.dp)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (selected) CyberCyan else Color.Transparent)
+                    )
+                }
             }
         }
     }

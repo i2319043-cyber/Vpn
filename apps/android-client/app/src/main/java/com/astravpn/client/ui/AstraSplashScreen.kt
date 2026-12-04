@@ -18,9 +18,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.font.FontFamily
@@ -167,53 +165,16 @@ fun AstraSplashOverlay(visible: Boolean) {
                         }
                     }
 
-                    // Pulsing Vector Neon Shield + Astra Lightning Bolt
-                    Canvas(
+                    // Pulsing glass shield + power glyph — identical silhouette to the launcher icon
+                    Box(
                         modifier = Modifier
                             .size(104.dp)
                             .scale(pulse)
                     ) {
-                        val w = size.width
-                        val h = size.height
-
-                        val shield = Path().apply {
-                            moveTo(w * 0.50f, h * 0.08f)
-                            lineTo(w * 0.88f, h * 0.24f)
-                            lineTo(w * 0.88f, h * 0.53f)
-                            cubicTo(w * 0.88f, h * 0.76f, w * 0.71f, h * 0.89f, w * 0.50f, h * 0.95f)
-                            cubicTo(w * 0.29f, h * 0.89f, w * 0.12f, h * 0.76f, w * 0.12f, h * 0.53f)
-                            lineTo(w * 0.12f, h * 0.24f)
-                            close()
-                        }
-
-                        drawPath(
-                            path = shield,
-                            brush = Brush.linearGradient(
-                                listOf(CyberCyan.copy(alpha = 0.22f), CyberEmerald.copy(alpha = 0.22f))
-                            )
-                        )
-                        drawPath(
-                            path = shield,
-                            brush = Brush.linearGradient(
-                                listOf(CyberCyan, CyberBlue, CyberEmeraldBright)
-                            ),
-                            style = Stroke(width = 3.2.dp.toPx(), join = StrokeJoin.Round)
-                        )
-
-                        val bolt = Path().apply {
-                            moveTo(w * 0.55f, h * 0.25f)
-                            lineTo(w * 0.34f, h * 0.55f)
-                            lineTo(w * 0.49f, h * 0.55f)
-                            lineTo(w * 0.45f, h * 0.79f)
-                            lineTo(w * 0.67f, h * 0.49f)
-                            lineTo(w * 0.52f, h * 0.49f)
-                            close()
-                        }
-                        drawPath(
-                            path = bolt,
-                            brush = Brush.verticalGradient(
-                                listOf(Color.White, CyberCyan, CyberEmeraldBright)
-                            )
+                        AstraShieldMark(
+                            modifier = Modifier.fillMaxSize(),
+                            glow = if (com.astravpn.client.BuildConfig.IS_COMMERCIAL) CyberCyan else Color(0xFFA78BFA),
+                            core = CyberEmeraldBright
                         )
                     }
                 }
