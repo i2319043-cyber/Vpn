@@ -49,6 +49,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardOptions
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -160,8 +164,29 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     val tunnelStats by AstraVpnService.runtimeState.collectAsState()
 
     var currentTab by remember { mutableStateOf(BottomTab.TUNNEL) }
+    // SharedPreferences is the single source of truth: every edit is written through
+    // immediately (the previous build only updated in-memory state, so a restart or a
+    // successful sync silently reverted the server address / access key the user typed).
     var controlPlaneUrl by remember { mutableStateOf(prefs.controlPlaneUrl) }
     var subToken by remember { mutableStateOf(prefs.subToken) }
+
+    fun updateControlPlaneUrl(value: String) {
+        controlPlaneUrl = value
+        prefs.controlPlaneUrl = value
+    }
+
+    fun updateSubToken(value: String) {
+        subToken = value
+        prefs.subToken = value
+    }
+
+    // Leaving the Profile tab is an implicit "save" — users expect their edits to stick.
+    LaunchedEffect(currentTab) {
+        if (currentTab != BottomTab.PROFILE) {
+            if (prefs.controlPlaneUrl != controlPlaneUrl) prefs.controlPlaneUrl = controlPlaneUrl
+            if (prefs.subToken != subToken) prefs.subToken = subToken
+        }
+    }
     var transportMode by remember { mutableStateOf(prefs.transportMode) }
     var killSwitchEnabled by remember { mutableStateOf(prefs.killSwitch) }
     var autoStartOnBoot by remember { mutableStateOf(prefs.autoStartOnBoot) }
@@ -292,8 +317,8 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         var host: String? = null
         var tok = raw
         parseDeepLinkOrToken(raw) { h, t -> host = h; tok = t }
-        if (!host.isNullOrBlank()) controlPlaneUrl = host!!
-        subToken = tok
+        if (!host.isNullOrBlank()) updateControlPlaneUrl(host!!)
+        updateSubToken(tok)
         if (tok.startsWith("astra://")) {
             prefs.lastAstraUri = tok
             prefs.subToken = tok
@@ -331,6 +356,10 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             runCatching { context.startService(stop) }
                 .onFailure { err -> statusBanner = "Ошибка остановки сервиса: ${err.message}" }
         } else {
+            // Honour whatever the user typed on the Profile tab, even if they never pressed
+            // "Активировать" (previously the typed key was ignored unless activation ran).
+            if (prefs.controlPlaneUrl != controlPlaneUrl) prefs.controlPlaneUrl = controlPlaneUrl
+            if (prefs.subToken != subToken) prefs.subToken = subToken
             val targetUri = selectedNode?.astraUri
                 ?: prefs.lastAstraUri.takeIf { it.startsWith("astra://") }
                 ?: if (subToken.startsWith("astra://")) subToken else null
@@ -554,14 +583,14 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         autoStartEnabled = autoStartOnBoot,
                         excludedAppsCount = excludedApps.size,
                         isSyncing = isSyncingSub,
-                        onUrlChange = { controlPlaneUrl = it },
-                        onTokenChange = { subToken = it },
+                        onUrlChange = ::updateControlPlaneUrl,
+                        onTokenChange = ::updateSubToken,
                         onScanQr = {
                             scanSubscriptionQrCode(
                                 context = context,
                                 onResult = { scannedHost, tok ->
-                                    if (scannedHost != null) controlPlaneUrl = scannedHost
-                                    subToken = tok
+                                    if (scannedHost != null) updateControlPlaneUrl(scannedHost)
+                                    updateSubToken(tok)
                                     scope.launch {
                                         syncSubscription(
                                             scannedHost ?: controlPlaneUrl,
@@ -1425,6 +1454,8 @@ private fun ProfileAndSettingsTab(
         } else {
             parseDeepLinkOrToken(raw) { h, t -> host = h; tok = t }
         }
+        // Persist immediately: activating can fail (server unreachable, bad key) and the
+        // typed value must survive that failure.
         if (host != null) onUrlChange(host!!)
         onTokenChange(tok)
         if (tok.isNotBlank()) onActivateKey(host, tok)
@@ -1571,6 +1602,15 @@ private fun ProfileAndSettingsTab(
                 onValueChange = onTokenChange,
                 label = { Text("Ключ доступа или ссылка из бота", fontSize = 12.sp) },
                 singleLine = true,
+                // Keys are lowercase ASCII (sub_…): turn off autocorrect/autocapitalisation so
+                // Android never rewrites or "helpfully" fixes what was typed, and never turn
+                // the field into a password box that hides where the error is.
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.Done
+                ),
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -1639,6 +1679,12 @@ private fun ProfileAndSettingsTab(
                     onValueChange = onUrlChange,
                     label = { Text("Адрес сервера (https://vpn.example.com)", fontSize = 12.sp) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(6.dp))
