@@ -114,6 +114,16 @@ if [[ -n "${DOMAIN}" ]]; then
   systemctl restart caddy
   PANEL_URL="https://${DOMAIN}"
 else
+  # Панель слушает только localhost, поэтому без домена и Caddy снаружи она недоступна.
+  # Открываем её напрямую, чтобы установка без домена не осталась «немой».
+  echo "==> [6/7] Домен не указан — HTTPS через Caddy пропущен, панель будет доступна по IP."
+  echo "    [!] Без домена нет HTTPS: трафик панели пойдёт открытым текстом."
+  echo "        Бесплатный домен за 2 минуты: https://www.duckdns.org -> создайте запись"
+  echo "        и укажите её при повторной установке: ./scripts/install-vps.sh имя.duckdns.org '<пароль>'"
+  sed -i 's|--http 127.0.0.1:8080|--http 0.0.0.0:8080|' /etc/systemd/system/astravpn-server.service
+  systemctl daemon-reload
+  systemctl restart astravpn-server.service
+  API="http://127.0.0.1:8080"
   PANEL_URL="http://${PUBLIC_IP}:8080"
 fi
 
