@@ -101,9 +101,19 @@ jobs:
       - name: Assemble Signed Release APKs (Demo Lab + Commercial editions)
         working-directory: apps/android-client
         run: |
+          # Tee the Kotlin/Gradle output so compiler errors stay readable even when the
+          # raw job log is unavailable from the API.
+          set -o pipefail
           gradle :app:assembleDemoRelease :app:assembleCommercialRelease \
                  :admin:assembleDemoRelease :admin:assembleCommercialRelease \
-                 --no-daemon --stacktrace
+                 --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
+          status=$?
+          if [ $status -ne 0 ]; then
+            echo "===== COMPILATION ERRORS ====="
+            grep -E "^(e: |error:|.*error: )|Unresolved reference|Execution failed for task|What went wrong" /tmp/gradle-build.log | head -80 || true
+            echo "===== END ====="
+          fi
+          exit $status
 
           # Commercial edition → clean customer product (AstraVPN / AstraVPN Admin)
           cp app/build/outputs/apk/commercial/release/app-commercial-release.apk ../../AstraVPN-Commercial.apk

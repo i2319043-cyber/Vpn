@@ -687,12 +687,10 @@ fun CyberPowerOrb(
                     // Volumetric base — light source upper-left
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0.00f to sphereSpot,
-                                0.30f to sphereMid,
-                                0.72f to sphereDeep,
-                                1.00f to sphereEdge
-                            ),
+                            0.00f to sphereSpot,
+                            0.30f to sphereMid,
+                            0.72f to sphereDeep,
+                            1.00f to sphereEdge,
                             center = Offset(w * 0.34f, h * 0.24f),
                             radius = w * 1.05f
                         ),
@@ -703,11 +701,9 @@ fun CyberPowerOrb(
                     // Occlusion at the bottom edge (sells the sphere)
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0.00f to Color.Transparent,
-                                0.62f to Color.Transparent,
-                                1.00f to Color.Black.copy(alpha = 0.45f)
-                            ),
+                            0.00f to Color.Transparent,
+                            0.62f to Color.Transparent,
+                            1.00f to Color.Black.copy(alpha = 0.45f),
                             center = Offset(w * 0.42f, h * 0.30f),
                             radius = w * 0.98f
                         ),
