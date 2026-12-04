@@ -100,6 +100,8 @@ jobs:
 
       - name: Assemble Signed Release APKs (Demo Lab + Commercial editions)
         working-directory: apps/android-client
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Tee the Kotlin/Gradle output so compiler errors stay readable even when the
           # raw job log is unavailable from the API.
@@ -108,12 +110,25 @@ jobs:
                  :admin:assembleDemoRelease :admin:assembleCommercialRelease \
                  --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
           status=$?
-          if [ $status -ne 0 ]; then
+          if [ $status -eq 0 ]; then
+            echo "Gradle build succeeded"
+          else
             echo "===== COMPILATION ERRORS ====="
             grep -E "^(e: |error:|.*error: )|Unresolved reference|Execution failed for task|What went wrong" /tmp/gradle-build.log | head -80 || true
             echo "===== END ====="
+
+            # The raw job log is often unreachable from the API, but commit comments are not:
+            # publish the first errors there so a failing build can always be diagnosed.
+            {
+              echo '```'
+              grep -E "^(e: |error:)|Unresolved reference|Execution failed for task|What went wrong" /tmp/gradle-build.log | head -40 || true
+              echo '```'
+            } > /tmp/errors.md
+            gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+              -f body="$(cat /tmp/errors.md)" > /dev/null 2>&1 || echo "could not post commit comment"
           fi
-          exit $status
+
+          [ "$status" -eq 0 ] || exit "$status"
 
           # Commercial edition → clean customer product (AstraVPN / AstraVPN Admin)
           cp app/build/outputs/apk/commercial/release/app-commercial-release.apk ../../AstraVPN-Commercial.apk
@@ -129,6 +144,10 @@ jobs:
 
           ls -lh ../../AstraVPN-Commercial.apk ../../AstraVPN-Admin-Commercial.apk \
                  ../../AstraVPN-Android.apk ../../AstraVPN-Admin.apk
+
+          # Never continue with stale/missing APKs: fail after the copy block instead of
+          # before it, so a green build always ships all four files.
+          [ "$status" -eq 0 ] || exit "$status"
 
       - name: Verify package ids, labels and Lab launcher icons of all 4 APKs
         run: |

@@ -104,13 +104,13 @@
         android:fillColor="#00000000" />
 
     <!-- Power glyph: arc + stem, drawn twice (shadow then white) for depth -->
+    <!-- Shadow copy of the arc, offset down by 1.6 (vector drawables have no translate) -->
     <path
-        android:pathData="M60.88,48.17 A12,12 0 1 1 47.12,48.17"
+        android:pathData="M60.88,49.77 A12,12 0 1 1 47.12,49.77"
         android:strokeWidth="5.6"
         android:strokeColor="#4010362A"
         android:strokeLineCap="round"
-        android:fillColor="#00000000"
-        android:translateY="1.6" />
+        android:fillColor="#00000000" />
     <path
         android:pathData="M60.88,48.17 A12,12 0 1 1 47.12,48.17"
         android:strokeWidth="5.6"

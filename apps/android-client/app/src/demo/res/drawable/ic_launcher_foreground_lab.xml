@@ -102,13 +102,13 @@
         android:fillColor="#00000000" />
 
     <!-- Power glyph (smaller and higher, to leave room for the LAB plate) -->
+    <!-- Shadow copy of the arc, offset down by 1.5 (vector drawables have no translate) -->
     <path
-        android:pathData="M60.2,45.0 A11,11 0 1 1 47.8,45.0"
+        android:pathData="M60.2,46.5 A11,11 0 1 1 47.8,46.5"
         android:strokeWidth="5.0"
         android:strokeColor="#4010362A"
         android:strokeLineCap="round"
-        android:fillColor="#00000000"
-        android:translateY="1.5" />
+        android:fillColor="#00000000" />
     <path
         android:pathData="M60.2,45.0 A11,11 0 1 1 47.8,45.0"
         android:strokeWidth="5.0"
