@@ -124,7 +124,11 @@ echo "[6] Домен и HTTPS"
 if [[ -n "${BASE_URL:-}" && "${BASE_URL}" == https://* ]]; then
   DOMAIN="${BASE_URL#https://}"
   DOMAIN="${DOMAIN%%/*}"
-  echo "      домен из настроек: ${DOMAIN}"
+  echo "      адрес из настроек: ${DOMAIN}"
+  if [[ "${DOMAIN}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    warn "вместо домена записан голый IP — HTTPS невозможен"
+    act "sudo ./scripts/set-domain.sh ИМЯ.duckdns.org"
+  fi
   RESOLVED="$(getent hosts "${DOMAIN}" 2>/dev/null | awk '{print $1}' | head -n1 || true)"
   PUBLIC_IP="$(curl -4 -fsSL --max-time 6 https://api.ipify.org 2>/dev/null || true)"
   if [[ -z "${RESOLVED}" ]]; then
