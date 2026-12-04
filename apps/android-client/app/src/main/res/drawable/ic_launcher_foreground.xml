@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AstraVPN launcher foreground (2026): volumetric glass shield with a white power
+     glyph, specular highlight, inner bevel and a soft neon halo. Everything stays inside
+     the 72dp adaptive-icon safe zone (circle r=36 around 54,54) so no launcher mask
+     ever clips the shield tip. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft neon halo behind the shield -->
+    <path android:pathData="M54,18 A36,36 0 1,1 53.9,18 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="54"
+                android:gradientRadius="38">
+                <item android:offset="0.0" android:color="#4D22D3EE" />
+                <item android:offset="0.62" android:color="#1A22D3EE" />
+                <item android:offset="1.0" android:color="#0022D3EE" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Concentric orbit rings (barely visible depth cue) -->
+    <path
+        android:pathData="M54,15 A39,39 0 1,1 53.9,15 Z"
+        android:strokeWidth="0.9"
+        android:strokeColor="#3322D3EE"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M54,21 A33,33 0 1,1 53.9,21 Z"
+        android:strokeWidth="0.9"
+        android:strokeColor="#2610B981"
+        android:fillColor="#00000000" />
+
+    <!-- Drop shadow under the shield (gives the shield physical thickness) -->
+    <path
+        android:pathData="M54,28 L81,39 L81,56 C81,71.5 68.7,84.2 54,89.6 C39.3,84.2 27,71.5 27,56 L27,39 Z"
+        android:fillColor="#66000000" />
+
+    <!-- Shield body: teal glass, light from the upper left -->
+    <path android:pathData="M54,22 L80,33 L80,52 C80,68 68,80.6 54,86 C40,80.6 28,68 28,52 L28,33 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="30"
+                android:startY="24"
+                android:endX="78"
+                android:endY="86"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF5EEAD4" />
+                <item android:offset="0.35" android:color="#FF2DD4BF" />
+                <item android:offset="0.72" android:color="#FF10B981" />
+                <item android:offset="1.0" android:color="#FF047857" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Bottom occlusion: darker at the base so the glass reads as a 3D volume -->
+    <path android:pathData="M54,58 L80,58 L80,52 C80,68 68,80.6 54,86 C40,80.6 28,68 28,52 L28,58 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="58"
+                android:endX="54"
+                android:endY="86"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#00000000" />
+                <item android:offset="1.0" android:color="#59023A28" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Specular highlight across the upper third -->
+    <path android:pathData="M54,24.5 L76.5,34.2 L76.5,44 C69,47 60,44.5 54,39.5 C48,34.5 38,34 31.5,37.5 L31.5,34.2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="24"
+                android:endX="54"
+                android:endY="47"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#73FFFFFF" />
+                <item android:offset="1.0" android:color="#00FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner bevel: bright rim just inside the outline -->
+    <path
+        android:pathData="M54,26.6 L76.4,36.2 L76.4,52 C76.4,65.4 66.3,76.6 54,81.4 C41.7,76.6 31.6,65.4 31.6,52 L31.6,36.2 Z"
+        android:strokeWidth="1.4"
+        android:strokeColor="#A6FFFFFF"
+        android:fillColor="#00000000" />
+
+    <!-- Outer rim light -->
+    <path
+        android:pathData="M54,22 L80,33 L80,52 C80,68 68,80.6 54,86 C40,80.6 28,68 28,52 L28,33 Z"
+        android:strokeWidth="1.9"
+        android:strokeColor="#F2EAFFF9"
+        android:fillColor="#00000000" />
+
+    <!-- Power glyph: arc + stem, drawn twice (shadow then white) for depth -->
+    <!-- Shadow copy of the arc, offset down by 1.6 (vector drawables have no translate) -->
+    <path
+        android:pathData="M60.88,49.77 A12,12 0 1 1 47.12,49.77"
+        android:strokeWidth="5.6"
+        android:strokeColor="#4010362A"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M60.88,48.17 A12,12 0 1 1 47.12,48.17"
+        android:strokeWidth="5.6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M54,42.5 L54,53.5"
+        android:strokeWidth="5.6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+</vector>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AstraVPN Lab adaptive icon: same volumetric glass shield as production, but on the
+     violet Lab backdrop with an amber «LAB» plate so the two builds are never mixed up. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background_lab" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground_lab" />
+</adaptive-icon>

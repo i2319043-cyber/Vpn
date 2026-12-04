@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AstraVPN Lab launcher background: deep violet OLED base with an indigo glow and a
+     faint diagonal sweep, so the Lab build is instantly distinguishable from the teal
+     production icon on the home screen. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="96"
+                android:endY="108"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF0A0618" />
+                <item android:offset="0.55" android:color="#FF170F33" />
+                <item android:offset="1.0" android:color="#FF2A1660" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="52"
+                android:gradientRadius="54">
+                <item android:offset="0.0" android:color="#4D7C3AED" />
+                <item android:offset="0.55" android:color="#1A7C3AED" />
+                <item android:offset="1.0" android:color="#007C3AED" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <path android:pathData="M-10,108 L108,-10 L108,16 L14,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="108"
+                android:endX="108"
+                android:endY="0"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#14FFFFFF" />
+                <item android:offset="1.0" android:color="#00FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AstraVPN v2.0 — Cyber-Premium Android Client</title>
+  <link rel="stylesheet" href="/client.css" />
+</head>
+<body>
+  <div class="stage">
+    <!-- Left Column: Interactive Cyber-Premium Android Device Shell -->
+    <div class="phone-frame">
+      <!-- Animated Boot Splash Overlay -->
+      <div id="boot-splash" class="boot-splash">
+        <div class="splash-emblem-wrap">
+          <div class="splash-ring-outer"></div>
+          <div class="splash-ring-inner"></div>
+          <svg class="splash-shield-svg" viewBox="0 0 108 108" fill="none">
+            <defs>
+              <linearGradient id="shStroke" x1="20" y1="15" x2="88" y2="92" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#22d3ee"/>
+                <stop offset="50%" stop-color="#3b82f6"/>
+                <stop offset="100%" stop-color="#34d399"/>
+              </linearGradient>
+              <linearGradient id="boltFill" x1="40" y1="30" x2="68" y2="80" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#ffffff"/>
+                <stop offset="55%" stop-color="#22d3ee"/>
+                <stop offset="100%" stop-color="#34d399"/>
+              </linearGradient>
+            </defs>
+            <path d="M54 14 L88 28 L88 54 C88 76 72 90 54 96 C36 90 20 76 20 54 L20 28 Z"
+                  fill="rgba(34,211,238,0.14)" stroke="url(#shStroke)" stroke-width="3.6" stroke-linejoin="round"/>
+            <path d="M58 30 L38 57 L52 57 L48 80 L69 52 L55 52 Z" fill="url(#boltFill)"/>
+          </svg>
+        </div>
+        <div class="splash-brand-title">ASTRA VPN</div>
+        <div class="splash-brand-sub">NEXT-GEN STEALTH TUNNEL</div>
+        <div class="splash-prog-track">
+          <div id="splash-prog-bar" class="splash-prog-bar"></div>
+        </div>
+        <div id="splash-stage-text" class="splash-stage-text">ИНИЦИАЛИЗАЦИЯ ЯДРА GO...</div>
+      </div>
+
+      <div class="phone-statusbar">
+        <span>AstraVPN 5G</span>
+        <div class="status-icons">
+          <span id="vpn-key-badge" class="vpn-key-badge hidden">VPN</span>
+          <span>100%</span>
+        </div>
+      </div>
+
+      <div class="phone-body">
+        <!-- Cyber Top Bar -->
+        <div class="app-header">
+          <div class="app-brand">
+            <div id="brand-icon" class="shield-icon">⚡</div>
+            <div>
+              <div class="app-title-row">
+                <span class="app-title">AstraVPN</span>
+                <span id="proto-chip" class="proto-chip">PRO v2</span>
+              </div>
+              <div id="sub-user-badge" class="app-sub">Защита трафика отключена</div>
+            </div>
+          </div>
+          <button id="open-banks-btn" class="glass-pill-btn" type="button">
+            Банки (<span id="banks-count">3</span>)
+          </button>
+        </div>
+
+        <!-- TAB 1: TUNNEL DASHBOARD -->
+        <section id="mob-tab-tunnel" class="mob-tab active">
+          <div class="hero-status">
+            <div id="conn-timer" class="conn-timer">00:00:00</div>
+            <div id="conn-vip" class="conn-vip">Нажмите сферу для мгновенной защиты</div>
+          </div>
+
+          <!-- Cyber Radar Power Orb -->
+          <div class="orb-wrap">
+            <div id="radar-wave-1" class="radar-wave"></div>
+            <div id="radar-wave-2" class="radar-wave delay"></div>
+            <div id="orb-sweep" class="orb-sweep"></div>
+            <button id="power-btn" class="power-btn" aria-label="Connect VPN">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <path d="M12 2v10"/>
+                <path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>
+              </svg>
+              <span id="power-label">ПУСК</span>
+              <small id="power-sublabel">AUTO DUAL-CORE</small>
+            </button>
+          </div>
+
+          <!-- Selected Location Glass Card -->
+          <div id="selected-node-card" class="glass-card clickable-card">
+            <div class="node-left">
+              <span id="cur-node-flag" class="node-flag">🇳🇱</span>
+              <div>
+                <div id="cur-node-name" class="node-title">Загрузка локаций...</div>
+                <div id="cur-node-meta" class="node-sub">Нажмите для выбора страны</div>
+              </div>
+            </div>
+            <span class="change-link">Сменить ›</span>
+          </div>
+
+          <!-- Segmented Dual-Transport Selector -->
+          <div class="seg-bar">
+            <button class="seg-btn active" data-mode="auto" type="button">⚡ Auto</button>
+            <button class="seg-btn" data-mode="udp" type="button">🚀 UDP</button>
+            <button class="seg-btn" data-mode="tls" type="button">🛡 TLS 443</button>
+          </div>
+
+          <!-- Live Speedometer + Sparkline Graph -->
+          <div class="glass-card speed-card">
+            <div class="speed-header">
+              <div>
+                <div class="tel-label">↓ СКАЧИВАНИЕ</div>
+                <div id="tel-rx-speed" class="speed-val emerald">0 B/s</div>
+                <div id="tel-rx-total" class="tel-sub">Всего: 0 B</div>
+              </div>
+              <button id="ping-burst-btn" class="burst-btn hidden" type="button">⚡ Импульс трафика</button>
+              <div style="text-align:right;">
+                <div class="tel-label">↑ ОТДАЧА</div>
+                <div id="tel-tx-speed" class="speed-val cyan">0 B/s</div>
+                <div id="tel-tx-total" class="tel-sub">Всего: 0 B</div>
+              </div>
+            </div>
+            <canvas id="sparkline-canvas" width="300" height="52"></canvas>
+          </div>
+        </section>
+
+        <!-- TAB 2: LOCATIONS -->
+        <section id="mob-tab-locations" class="mob-tab">
+          <div class="tab-head">
+            <div>
+              <h3>Серверы и Страны</h3>
+              <p>Выберите зарубежный узел кластера</p>
+            </div>
+          </div>
+          <div id="nodes-list" class="nodes-list"></div>
+        </section>
+
+        <!-- TAB 3: PROFILE & SETTINGS -->
+        <section id="mob-tab-profile" class="mob-tab">
+          <div class="glass-card">
+            <div class="profile-row">
+              <div>
+                <div id="prof-name" class="node-title">Demo-Device-1</div>
+                <div id="prof-vip" class="node-sub">Туннельный IP: 10.8.0.2</div>
+              </div>
+              <span class="status-badge-ok">АКТИВЕН</span>
+            </div>
+          </div>
+
+          <div class="glass-card" style="margin-top:10px;">
+            <div class="node-title" style="margin-bottom:8px;">Ключ подписки и QR</div>
+            <form id="sub-form">
+              <label class="mini-label">Код подписки sub_... или astra://</label>
+              <input id="sub-token-input" type="text" placeholder="sub_..." required />
+              <div id="sub-error" class="sub-error hidden"></div>
+              <button type="submit" class="primary-action-btn">Сохранить и Обновить</button>
+            </form>
+          </div>
+
+          <div class="glass-card" style="margin-top:10px;">
+            <div class="node-title" style="margin-bottom:8px;">Маршрутизация и Защита</div>
+            <div id="prof-open-split" class="setting-row clickable-card">
+              <div>
+                <div class="setting-title">Раздельное туннелирование</div>
+                <div class="node-sub">Банки, такси и Госуслуги мимо VPN</div>
+              </div>
+              <span id="prof-split-count" class="change-link">3 прил. ›</span>
+            </div>
+            <label class="setting-row" style="margin-top:8px;">
+              <div>
+                <div class="setting-title">Kill Switch + Автореконнект</div>
+                <div class="node-sub">Защита при переключении Wi-Fi ↔ LTE</div>
+              </div>
+              <input type="checkbox" id="kill-switch-cb" checked />
+            </label>
+          </div>
+        </section>
+      </div>
+
+      <!-- Bottom Cyber Navigation Bar (3 Tabs) -->
+      <nav class="mob-bottom-nav">
+        <button class="mob-nav-btn active" data-mobtab="tunnel" type="button">
+          <span>⚡</span>
+          <small>Туннель</small>
+        </button>
+        <button class="mob-nav-btn" data-mobtab="locations" type="button">
+          <span>🌍</span>
+          <small id="nav-loc-label">Локации</small>
+        </button>
+        <button class="mob-nav-btn" data-mobtab="profile" type="button">
+          <span>🛡</span>
+          <small>Профиль ✓</small>
+        </button>
+      </nav>
+
+      <!-- Slide-up Split Tunneling Modal with App Icons -->
+      <div id="split-drawer" class="sub-drawer hidden">
+        <div class="drawer-header">
+          <h4>Раздельное туннелирование</h4>
+          <button id="close-split-btn" class="close-btn">&times;</button>
+        </div>
+        <p class="drawer-hint">Выбранные приложения работают напрямую <strong>мимо VPN</strong>:</p>
+        <div class="app-list-scroll">
+          <label class="app-item-row">
+            <span class="app-ico" style="background:#16a34a;">С</span>
+            <span class="app-meta"><strong>СберБанк Онлайн</strong><small>ru.sberbankmobile</small></span>
+            <input type="checkbox" value="ru.sberbankmobile" class="split-cb" checked />
+          </label>
+          <label class="app-item-row">
+            <span class="app-ico" style="background:#eab308;color:#050811;">Т</span>
+            <span class="app-meta"><strong>Т-Банк</strong><small>com.idamob.tinkoff.android</small></span>
+            <input type="checkbox" value="com.idamob.tinkoff.android" class="split-cb" checked />
+          </label>
+          <label class="app-item-row">
+            <span class="app-ico" style="background:#ef4444;">Я</span>
+            <span class="app-meta"><strong>Яндекс Go (Такси)</strong><small>ru.yandex.taxi</small></span>
+            <input type="checkbox" value="ru.yandex.taxi" class="split-cb" />
+          </label>
+          <label class="app-item-row">
+            <span class="app-ico" style="background:#2563eb;">Г</span>
+            <span class="app-meta"><strong>Госуслуги</strong><small>ru.rostel</small></span>
+            <input type="checkbox" value="ru.rostel" class="split-cb" checked />
+          </label>
+          <label class="app-item-row">
+            <span class="app-ico" style="background:#0284c7;">VK</span>
+            <span class="app-meta"><strong>ВКонтакте</strong><small>com.vkontakte.android</small></span>
+            <input type="checkbox" value="com.vkontakte.android" class="split-cb" />
+          </label>
+        </div>
+        <button id="save-split-btn" type="button" class="primary-action-btn">Сохранить выбор</button>
+      </div>
+    </div>
+
+    <!-- Right Column: Companion Info -->
+    <div class="companion-panel">
+      <div class="comp-badge">AstraVPN v2.1 · Cyber-Premium + Animated Splash</div>
+      <h2>Обновлённый графический интерфейс и Заставка APK</h2>
+      <p class="comp-desc">
+        Слева — интерактивная копия дизайна <strong>Cyber-Premium v2.1</strong> с фирменной кинематографичной заставкой запуска, упакованного в ваш <code>AstraVPN-Android.apk</code>.
+      </p>
+      <button id="replay-splash-btn" type="button" class="burst-btn" style="margin-bottom:14px; padding:8px 14px; font-size:0.8rem;">
+        ✨ Повторить заставку запуска
+      </button>
+      <div class="arch-cards">
+        <div class="arch-card">
+          <h4>Что нового в визуале и UX v2.0</h4>
+          <ul>
+            <li><strong>Кастомная адаптивная иконка на рабочем столе</strong> — неоновый кибер-щит с молнией на OLED-градиенте.</li>
+            <li><strong>Анимированная сфера с волнами радара</strong> и вращающейся орбитальной дугой (циан в ожидании, изумруд в защищённом режиме).</li>
+            <li><strong>Живой спидометр и Canvas-график</strong> скорости скачивания/отдачи прямо под кнопкой запуска.</li>
+            <li><strong>Удобная нижняя навигация на 3 вкладки</strong> (<code>⚡ Туннель</code> / <code>🌍 Локации</code> / <code>🛡 Профиль</code>) + реальные иконки установленных приложений смартфона в Split Tunneling и автосохранение ключа в памяти телефона.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/client.js"></script>
+</body>
+</html>

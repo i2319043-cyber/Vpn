@@ -1,0 +1,108 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"log"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/i2319043-cyber/Vpn/internal/api"
+	"github.com/i2319043-cyber/Vpn/internal/engine"
+	"github.com/i2319043-cyber/Vpn/internal/store"
+	"github.com/i2319043-cyber/Vpn/internal/tun"
+)
+
+func main() {
+	var (
+		httpAddr    = flag.String("http", "0.0.0.0:8080", "HTTP address for Admin Panel & API")
+		udpAddr     = flag.String("udp", "0.0.0.0:51820", "UDP listen address for AstraVPN tunnel protocol")
+		tlsAddr     = flag.String("tls", "0.0.0.0:8443", "TCP/TLS 1.3 fallback listen address")
+		dataFile    = flag.String("data", "./data/astravpn.db", "Path to persistent SQLite WAL (.db) or JSON store")
+		tunName     = flag.String("tun", "astra0", "Kernel TUN device name")
+		virtualOnly = flag.Bool("virtual-tun", false, "Force userspace VirtualTUN instead of kernel /dev/net/tun")
+		adminPass   = flag.String("admin-pass", "admin", "Initial admin password if creating fresh store")
+		noAuth      = flag.Bool("no-auth", false, "Disable password prompt on the web panel (useful for local demo/preview)")
+	)
+	flag.Parse()
+
+	st, err := store.Open(*dataFile, *udpAddr, *adminPass)
+	if err != nil {
+		log.Fatalf("Failed to open state store: %v", err)
+	}
+	defer st.Close()
+
+	// Seed a starter demo peer if store has zero peers so user can inspect/export right away
+	if len(st.ListPeers()) == 0 {
+		_, _ = st.CreatePeer(store.CreatePeerRequest{
+			Name:           "Demo-Device-1",
+			Note:           "Стартовый профиль AstraVPN",
+			TrafficLimitGB: 50,
+			ExpiresInDays:  30,
+		})
+	}
+
+	settings := st.GetSettings()
+	prefix, err := netip.ParsePrefix(settings.SubnetCIDR)
+	if err != nil {
+		log.Fatalf("Invalid subnet CIDR %q: %v", settings.SubnetCIDR, err)
+	}
+
+	var (
+		tunDev  tun.Device
+		tunMode string
+	)
+	if !*virtualOnly {
+		kTun, err := tun.Open(*tunName, settings.SubnetCIDR, settings.MTU)
+		if err == nil {
+			tunDev = kTun
+			tunMode = "kernel-tun"
+			log.Printf("Opened Linux kernel TUN interface %q (%s, MTU %d)", kTun.Name(), settings.SubnetCIDR, settings.MTU)
+		} else {
+			log.Printf("Kernel TUN unavailable (%v) — falling back to userspace VirtualTUN responder", err)
+		}
+	}
+	if tunDev == nil {
+		tunDev = tun.NewVirtualTUN(*tunName, prefix.Addr().As4(), settings.MTU, true)
+		tunMode = "virtual-tun"
+	}
+
+	vpnEngine, err := engine.NewServer(st, *udpAddr, tunDev, tunMode)
+	if err != nil {
+		log.Fatalf("Failed to start AstraVPN UDP engine: %v", err)
+	}
+	if *tlsAddr != "" {
+		if err := vpnEngine.EnableTLSFallback(*tlsAddr); err != nil {
+			log.Printf("TLS fallback listener warning (%s): %v", *tlsAddr, err)
+		}
+	}
+	vpnEngine.Start()
+	defer vpnEngine.Close()
+
+	apiSrv := api.NewServer(st, vpnEngine, *noAuth)
+	httpServer := &http.Server{
+		Addr:              *httpAddr,
+		Handler:           apiSrv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		log.Printf("AstraVPN Management Panel listening on http://%s", *httpAddr)
+		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("HTTP server error: %v", err)
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+	log.Println("Shutting down AstraVPN...")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = httpServer.Shutdown(ctx)
+}

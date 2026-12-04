@@ -1,0 +1,122 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.astravpn.client"
+    compileSdk = 34
+
+    defaultConfig {
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 14
+        versionName = "2.5.1"
+    }
+
+    /**
+     * Two independent editions ship side-by-side on the same phone:
+     *
+     *  • demo       → `com.astravpn.client`  ("AstraVPN Lab")        — owner's Live Cloud Demo testbench
+     *  • commercial → `com.astravpn.pro`     ("AstraVPN")            — clean customer build, no demo UI
+     *
+     * Distinct applicationIds + `${applicationId}.fileprovider` authorities mean all four APKs
+     * (AstraVPN, AstraVPN Admin, AstraVPN Lab, AstraVPN Admin Lab) install simultaneously.
+     */
+    flavorDimensions += "edition"
+
+    // Optional: bake the operator's production domain into the commercial APK.
+    // Build with  -PastraControlPlaneUrl=https://vpn.example.com
+    val bakedControlPlane = (project.findProperty("astraControlPlaneUrl") as String?)?.trim().orEmpty()
+
+    productFlavors {
+        create("demo") {
+            dimension = "edition"
+            applicationId = "com.astravpn.client"
+            versionNameSuffix = "-lab"
+            manifestPlaceholders["appLabel"] = "AstraVPN Lab"
+            manifestPlaceholders["deepLinkScheme"] = "astravpn-lab"
+            // Lab edition ships its own violet + «LAB» adaptive icon (src/demo/res)
+            manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher_lab"
+            manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_lab_round"
+            buildConfigField("boolean", "IS_COMMERCIAL", "false")
+            buildConfigField("String", "DEFAULT_APP_TITLE", "\"AstraVPN Lab\"")
+            buildConfigField("String", "DEFAULT_CONTROL_PLANE_URL", "\"\"")
+        }
+        create("commercial") {
+            dimension = "edition"
+            applicationId = "com.astravpn.pro"
+            manifestPlaceholders["appLabel"] = "AstraVPN"
+            manifestPlaceholders["deepLinkScheme"] = "astravpn"
+            manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher"
+            manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_round"
+            buildConfigField("boolean", "IS_COMMERCIAL", "true")
+            buildConfigField("String", "DEFAULT_APP_TITLE", "\"AstraVPN\"")
+            buildConfigField("String", "DEFAULT_CONTROL_PLANE_URL", "\"$bakedControlPlane\"")
+        }
+    }
+
+    signingConfigs {
+        val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+        if (!ksPath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "astravpn123"
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "astravpn"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "astravpn123"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            signingConfig = if (!ksPath.isNullOrBlank()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    composeOptions {
+        kotlinCompilerExtensionVersion = "1.5.14"
+    }
+}
+
+dependencies {
+    // Compiled Go SDK bridge (`gomobile bind -target=android -o app/libs/astravpn.aar ./pkg/mobilecore`)
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
+
+    implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.3")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.3")
+    implementation("androidx.activity:activity-compose:1.9.0")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // QR Code Scanner (Google Play Services Code Scanner - zero camera boilerplate)
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+}

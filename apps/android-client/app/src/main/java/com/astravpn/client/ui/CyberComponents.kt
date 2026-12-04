@@ -1,0 +1,915 @@
+package com.astravpn.client.ui
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+// ---------------------------------------------------------------------------
+// Cyber-Premium OLED palette (2026 refresh: deeper glass, softer neon, amber/graphite)
+// ---------------------------------------------------------------------------
+val CyberBgTop = Color(0xFF050811)
+val CyberBgBottom = Color(0xFF081226)
+val CyberGlassFill = Color(0xCC0D162B)
+val CyberGlassBorder = Color(0x3838BDF8)
+val CyberCyan = Color(0xFF22D3EE)
+val CyberBlue = Color(0xFF3B82F6)
+val CyberEmerald = Color(0xFF10B981)
+val CyberEmeraldBright = Color(0xFF34D399)
+val CyberTextMuted = Color(0xFF94A3B8)
+val CyberTextDim = Color(0xFF64748B)
+val CyberSurfaceTop = Color(0xF0142038)
+val CyberSurfaceBottom = Color(0xF00A1120)
+val CyberSurfaceRaised = Color(0xFF16233E)
+val CyberSurfaceSunken = Color(0xFF0B1425)
+val CyberAmber = Color(0xFFFBBF24)
+val CyberRed = Color(0xFFF87171)
+
+fun countryCodeToFlag(cc: String): String {
+    val clean = cc.trim().uppercase()
+    if (clean.length != 2 || clean.any { it !in 'A'..'Z' }) return "🌐"
+    val first = Character.toChars(0x1F1E6 + (clean[0] - 'A'))
+    val second = Character.toChars(0x1F1E6 + (clean[1] - 'A'))
+    return String(first) + String(second)
+}
+
+fun formatBytesCompact(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val units = arrayOf("B", "KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var idx = 0
+    while (value >= 1024.0 && idx < units.lastIndex) {
+        value /= 1024.0
+        idx++
+    }
+    return if (idx == 0) "${bytes} B" else String.format("%.1f %s", value, units[idx])
+}
+
+fun formatSpeedCompact(bps: Long): String {
+    return "${formatBytesCompact(bps)}/s"
+}
+
+fun formatDurationHms(sec: Long): String {
+    val h = sec / 3600
+    val m = (sec % 3600) / 60
+    val s = sec % 60
+    return String.format("%02d:%02d:%02d", h, m, s)
+}
+
+/** Human "1 ч 12 мин" label used by the session summary card. */
+fun formatDurationCompact(sec: Long): String {
+    if (sec <= 0L) return "0 мин"
+    val h = sec / 3600
+    val m = (sec % 3600) / 60
+    val s = sec % 60
+    return when {
+        h > 0 -> "$h ч $m мин"
+        m > 0 -> "$m мин $s с"
+        else -> "$s с"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interaction: press-to-scale + haptic tick (gives every control physical weight)
+// ---------------------------------------------------------------------------
+@Composable
+fun Modifier.pressable(
+    haptic: Boolean = true,
+    scaleDown: Float = 0.96f,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+): Modifier {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) scaleDown else 1f,
+        animationSpec = spring(dampingRatio = 0.42f, stiffness = 1100f),
+        label = "pressScale"
+    )
+    val haptics = LocalHapticFeedback.current
+    return this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interaction,
+            indication = null,
+            enabled = enabled,
+            onClick = {
+                if (haptic) {
+                    runCatching { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                }
+                onClick()
+            }
+        )
+}
+
+// ---------------------------------------------------------------------------
+// Glass card with real elevation, bevel highlight and top specular sheen
+// ---------------------------------------------------------------------------
+@Composable
+fun GlassCard(
+    modifier: Modifier = Modifier,
+    highlightBorder: Color = CyberGlassBorder,
+    cornerRadius: Dp = 22.dp,
+    glow: Boolean = true,
+    contentPadding: Dp = 16.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    Column(
+        modifier = modifier
+            .shadow(
+                elevation = if (glow) 14.dp else 0.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = highlightBorder.copy(alpha = 0.45f),
+                spotColor = highlightBorder.copy(alpha = 0.70f)
+            )
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(CyberSurfaceTop, CyberSurfaceBottom)))
+            .drawWithContent {
+                drawContent()
+                // Top specular sheen — reads as a sheet of glass catching the light
+                val sheen = size.height * 0.42f
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.06f), Color.Transparent),
+                        startY = 0f,
+                        endY = sheen
+                    ),
+                    size = Size(size.width, sheen)
+                )
+                // Inner bevel hairline at the very top edge
+                drawLine(
+                    color = Color.White.copy(alpha = 0.16f),
+                    start = Offset(size.width * 0.06f, 1.dp.toPx()),
+                    end = Offset(size.width * 0.94f, 1.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.22f),
+                        highlightBorder,
+                        highlightBorder.copy(alpha = 0.30f)
+                    )
+                ),
+                shape = shape
+            )
+            .padding(contentPadding),
+        content = content
+    )
+}
+
+/** Small uppercase caption used above grouped content. */
+@Composable
+fun SectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text.uppercase(),
+        color = CyberTextDim,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.4.sp,
+        maxLines = 1,
+        softWrap = false,
+        modifier = modifier
+    )
+}
+
+/** Pill that shows tunnel state: emerald when protected, amber when connecting, grey when off. */
+@Composable
+fun StatusPill(
+    isConnected: Boolean,
+    isConnecting: Boolean,
+    isError: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val accent = when {
+        isError -> CyberRed
+        isConnected -> CyberEmeraldBright
+        isConnecting -> CyberAmber
+        else -> CyberTextDim
+    }
+    val label = when {
+        isError -> "ОШИБКА"
+        isConnected -> "ЗАЩИЩЕНО"
+        isConnecting -> "ПОДКЛЮЧЕНИЕ"
+        else -> "ЗАЩИТА ВЫКЛЮЧЕНА"
+    }
+    val pulsing = rememberInfiniteTransition(label = "statusPill")
+    val dotAlpha by pulsing.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Reverse),
+        label = "statusDot"
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(99.dp))
+            .background(accent.copy(alpha = 0.12f))
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
+            .padding(horizontal = 11.dp, vertical = 5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = if (isConnecting) dotAlpha else 1f))
+        )
+        Spacer(modifier = Modifier.width(7.dp))
+        Text(
+            text = label,
+            color = accent,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 1.1.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/** Compact pill action used by the quick-actions row. */
+@Composable
+fun QuickActionChip(
+    icon: AstraIconKind,
+    label: String,
+    modifier: Modifier = Modifier,
+    accent: Color = CyberCyan,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(15.dp))
+            .background(Brush.verticalGradient(listOf(CyberSurfaceRaised, CyberSurfaceSunken)))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(15.dp))
+            .pressable(enabled = enabled, scaleDown = 0.93f, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp)
+    ) {
+        AstraIcon(kind = icon, iconSize = 14.dp, tint = if (enabled) accent else CyberTextDim)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            color = if (enabled) Color.White else CyberTextDim,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/**
+ * Speed card: icon + big monospace value + smooth sparkline + peak. Two of these sit side by side,
+ * exactly like the reference concept (download left, upload right).
+ */
+@Composable
+fun SpeedTile(
+    label: String,
+    speedLabel: String,
+    peakLabel: String,
+    accent: Color,
+    icon: AstraIconKind,
+    samples: List<Long>,
+    modifier: Modifier = Modifier
+) {
+    GlassCard(
+        modifier = modifier,
+        highlightBorder = accent.copy(alpha = 0.30f),
+        contentPadding = 13.dp
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.16f))
+                    .border(1.dp, accent.copy(alpha = 0.35f), CircleShape)
+            ) {
+                AstraIcon(kind = icon, iconSize = 13.dp, tint = accent)
+            }
+            Spacer(modifier = Modifier.width(7.dp))
+            Text(
+                text = label.uppercase(),
+                color = CyberTextMuted,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = speedLabel,
+            color = Color.White,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.ExtraBold,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            softWrap = false
+        )
+        Spacer(modifier = Modifier.height(5.dp))
+        TrafficSparkline(
+            samples = samples,
+            color = accent,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = peakLabel,
+            color = CyberTextDim,
+            fontSize = 9.5.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/** Totals for the current connection — a new "what did this session do for me" block. */
+@Composable
+fun SessionSummaryCard(
+    uptimeSec: Long,
+    rxBytes: Long,
+    txBytes: Long,
+    modifier: Modifier = Modifier
+) {
+    GlassCard(modifier = modifier, contentPadding = 14.dp) {
+        SectionLabel("За эту сессию")
+        Spacer(modifier = Modifier.height(9.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SessionMetric(
+                caption = "Время",
+                value = formatDurationCompact(uptimeSec),
+                accent = CyberCyan,
+                modifier = Modifier.weight(1f)
+            )
+            SessionMetric(
+                caption = "Принято",
+                value = formatBytesCompact(rxBytes),
+                accent = CyberEmeraldBright,
+                modifier = Modifier.weight(1f)
+            )
+            SessionMetric(
+                caption = "Отдано",
+                value = formatBytesCompact(txBytes),
+                accent = CyberBlue,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SessionMetric(caption: String, value: String, accent: Color, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = value,
+            color = accent,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.ExtraBold,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            softWrap = false,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = caption,
+            color = CyberTextDim,
+            fontSize = 9.5.sp,
+            maxLines = 1,
+            softWrap = false,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Brand mark: glass shield + power glyph (same silhouette as the launcher icon)
+// ---------------------------------------------------------------------------
+@Composable
+fun AstraShieldMark(
+    modifier: Modifier = Modifier,
+    glow: Color = CyberCyan,
+    core: Color = CyberEmeraldBright
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(glow.copy(alpha = 0.30f), Color.Transparent),
+                center = Offset(w * 0.5f, h * 0.45f),
+                radius = w * 0.78f
+            ),
+            radius = w * 0.78f,
+            center = Offset(w * 0.5f, h * 0.45f)
+        )
+
+        val shield = Path().apply {
+            moveTo(w * 0.50f, h * 0.05f)
+            lineTo(w * 0.90f, h * 0.22f)
+            lineTo(w * 0.90f, h * 0.50f)
+            cubicTo(w * 0.90f, h * 0.74f, w * 0.72f, h * 0.88f, w * 0.50f, h * 0.96f)
+            cubicTo(w * 0.28f, h * 0.88f, w * 0.10f, h * 0.74f, w * 0.10f, h * 0.50f)
+            lineTo(w * 0.10f, h * 0.22f)
+            close()
+        }
+
+        drawPath(
+            path = shield,
+            brush = Brush.linearGradient(
+                colors = listOf(glow.copy(alpha = 0.95f), core.copy(alpha = 0.95f)),
+                start = Offset(w * 0.15f, 0f),
+                end = Offset(w * 0.85f, h)
+            )
+        )
+        drawPath(
+            path = shield,
+            color = Color.White.copy(alpha = 0.45f),
+            style = Stroke(width = min(w, h) * 0.035f, join = StrokeJoin.Round)
+        )
+
+        // Power glyph
+        val cx = w * 0.50f
+        val cy = h * 0.55f
+        val r = min(w, h) * 0.185f
+        val stroke = min(w, h) * 0.085f
+        drawArc(
+            color = Color.White,
+            startAngle = -56f,
+            sweepAngle = 292f,
+            useCenter = false,
+            topLeft = Offset(cx - r, cy - r),
+            size = Size(r * 2f, r * 2f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round)
+        )
+        drawLine(
+            color = Color.White,
+            start = Offset(cx, cy - r * 1.42f),
+            end = Offset(cx, cy - r * 0.10f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The power orb: layered glass sphere with real depth, press feedback and radar
+// ---------------------------------------------------------------------------
+@Composable
+fun CyberPowerOrb(
+    isConnected: Boolean,
+    isConnecting: Boolean,
+    transportLabel: String,
+    onClick: () -> Unit
+) {
+    val infinite = rememberInfiniteTransition(label = "orb")
+
+    val radarWave1 by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2600, easing = LinearOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wave1"
+    )
+    val radarWave2 by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2600, delayMillis = 1300, easing = LinearOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wave2"
+    )
+    val sweepAngle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(if (isConnecting) 1400 else 6000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "sweep"
+    )
+    val breathe by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(3200, easing = LinearOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "breathe"
+    )
+
+    val primaryGlow = if (isConnected) CyberEmeraldBright else CyberCyan
+    val secondaryGlow = if (isConnected) CyberEmerald else CyberBlue
+    val sphereSpot = if (isConnected) Color(0xFFB9F6DA) else Color(0xFFB6F1FB)
+    val sphereMid = if (isConnected) Color(0xFF10B981) else Color(0xFF06B6D4)
+    val sphereDeep = if (isConnected) Color(0xFF047857) else Color(0xFF0E7490)
+    val sphereEdge = if (isConnected) Color(0xFF022C22) else Color(0xFF062A3E)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(250.dp)
+            .pressable(scaleDown = 0.93f, onClick = onClick)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val baseRadius = size.minDimension * 0.30f
+
+            // Ambient halo grows while connected
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        primaryGlow.copy(alpha = (if (isConnected) 0.30f else 0.16f) + 0.06f * breathe),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = size.minDimension * 0.52f
+                ),
+                radius = size.minDimension * 0.52f,
+                center = center
+            )
+
+            // Expanding radar waves
+            if (isConnected || isConnecting) {
+                listOf(radarWave1, radarWave2).forEach { progress ->
+                    val r = baseRadius + (size.minDimension * 0.19f) * progress
+                    drawCircle(
+                        color = primaryGlow.copy(alpha = (1f - progress) * 0.40f),
+                        radius = r,
+                        center = center,
+                        style = Stroke(width = 1.6.dp.toPx())
+                    )
+                }
+            }
+
+            // Static guide ring with tick marks
+            drawCircle(
+                color = Color.White.copy(alpha = 0.06f),
+                radius = baseRadius + 14.dp.toPx(),
+                center = center,
+                style = Stroke(width = 1.dp.toPx())
+            )
+            for (i in 0 until 60) {
+                val angle = Math.toRadians((i * 6).toDouble())
+                val isMajor = i % 5 == 0
+                val inner = baseRadius + 14.dp.toPx() + 3.dp.toPx()
+                val outer = inner + (if (isMajor) 4.dp.toPx() else 2.dp.toPx())
+                val start = Offset(
+                    center.x + (inner * kotlin.math.cos(angle)).toFloat(),
+                    center.y + (inner * sin(angle)).toFloat()
+                )
+                val end = Offset(
+                    center.x + (outer * kotlin.math.cos(angle)).toFloat(),
+                    center.y + (outer * sin(angle)).toFloat()
+                )
+                drawLine(
+                    color = primaryGlow.copy(alpha = if (isMajor) 0.22f else 0.09f),
+                    start = start,
+                    end = end,
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+
+            // Rotating orbital arc
+            rotate(degrees = sweepAngle, pivot = center) {
+                drawCircle(
+                    brush = Brush.sweepGradient(
+                        0.0f to Color.Transparent,
+                        0.55f to secondaryGlow.copy(alpha = 0.20f),
+                        0.86f to primaryGlow.copy(alpha = 0.95f),
+                        1.0f to Color.Transparent,
+                        center = center
+                    ),
+                    radius = baseRadius + 10.dp.toPx(),
+                    center = center,
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+        }
+
+        // Sphere body: shadow → radial volume → bottom occlusion → specular → rim light
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(150.dp)
+                .shadow(
+                    elevation = 26.dp,
+                    shape = CircleShape,
+                    clip = false,
+                    ambientColor = sphereMid.copy(alpha = 0.85f),
+                    spotColor = sphereMid
+                )
+                .clip(CircleShape)
+                .background(sphereDeep)
+                .drawWithContent {
+                    val w = size.width
+                    val h = size.height
+                    val center = Offset(w / 2f, h / 2f)
+                    val radius = w / 2f
+
+                    // Volumetric base — light source upper-left
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.00f to sphereSpot,
+                            0.30f to sphereMid,
+                            0.72f to sphereDeep,
+                            1.00f to sphereEdge,
+                            center = Offset(w * 0.34f, h * 0.24f),
+                            radius = w * 1.05f
+                        ),
+                        radius = radius,
+                        center = center
+                    )
+
+                    // Occlusion at the bottom edge (sells the sphere)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.00f to Color.Transparent,
+                            0.62f to Color.Transparent,
+                            1.00f to Color.Black.copy(alpha = 0.45f),
+                            center = Offset(w * 0.42f, h * 0.30f),
+                            radius = w * 0.98f
+                        ),
+                        radius = radius,
+                        center = center
+                    )
+
+                    // Specular highlight
+                    drawOval(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.50f + 0.06f * breathe),
+                                Color.White.copy(alpha = 0.10f),
+                                Color.Transparent
+                            ),
+                            center = Offset(w * 0.34f, h * 0.20f),
+                            radius = w * 0.30f
+                        ),
+                        topLeft = Offset(w * 0.10f, h * 0.02f),
+                        size = Size(w * 0.52f, h * 0.34f)
+                    )
+
+                    // Inner rim light
+                    drawCircle(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.55f),
+                                Color.Transparent,
+                                primaryGlow.copy(alpha = 0.55f)
+                            )
+                        ),
+                        radius = radius - 1.dp.toPx(),
+                        center = center,
+                        style = Stroke(width = 1.6.dp.toPx())
+                    )
+
+                    drawContent()
+                }
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Canvas(modifier = Modifier.size(38.dp)) {
+                    val stroke = 3.4.dp.toPx()
+                    val r = size.minDimension * 0.36f
+                    val c = Offset(size.width / 2f, size.height / 2f + 2.dp.toPx())
+                    // Soft shadow under the glyph for extra depth
+                    drawArc(
+                        color = Color.Black.copy(alpha = 0.22f),
+                        startAngle = -55f,
+                        sweepAngle = 290f,
+                        useCenter = false,
+                        topLeft = Offset(c.x - r, c.y - r + 1.5.dp.toPx()),
+                        size = Size(r * 2f, r * 2f),
+                        style = Stroke(width = stroke, cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = Color.White,
+                        startAngle = -55f,
+                        sweepAngle = 290f,
+                        useCenter = false,
+                        topLeft = Offset(c.x - r, c.y - r),
+                        size = Size(r * 2f, r * 2f),
+                        style = Stroke(width = stroke, cap = StrokeCap.Round)
+                    )
+                    drawLine(
+                        color = Color.Black.copy(alpha = 0.22f),
+                        start = Offset(c.x, c.y - r - 3.dp.toPx() + 1.5.dp.toPx()),
+                        end = Offset(c.x, c.y - 1.dp.toPx() + 1.5.dp.toPx()),
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(c.x, c.y - r - 3.dp.toPx()),
+                        end = Offset(c.x, c.y - 1.dp.toPx()),
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round
+                    )
+                }
+                Spacer(modifier = Modifier.height(7.dp))
+                Text(
+                    text = when {
+                        isConnecting -> "СВЯЗЬ…"
+                        isConnected -> "ЗАЩИЩЕНО"
+                        else -> "ПУСК"
+                    },
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.4.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = transportLabel,
+                    color = Color.White.copy(alpha = 0.80f),
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.6.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sparklines — smooth cubic curves with gradient fill and a glowing head dot
+// ---------------------------------------------------------------------------
+private fun buildSmoothLine(points: List<Offset>): Path {
+    val path = Path()
+    if (points.isEmpty()) return path
+    path.moveTo(points.first().x, points.first().y)
+    for (i in 1 until points.size) {
+        val prev = points[i - 1]
+        val cur = points[i]
+        val midX = (prev.x + cur.x) / 2f
+        path.cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+    }
+    return path
+}
+
+@Composable
+fun TrafficSparkline(
+    samples: List<Long>,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+
+        val series = if (samples.size < 2) List(2) { samples.firstOrNull() ?: 0L } else samples
+        val peak = max(2048L, series.maxOrNull() ?: 0L).toFloat() * 1.25f
+        val padY = 3.dp.toPx()
+
+        val points = series.mapIndexed { idx, value ->
+            Offset(
+                x = w * idx / (series.size - 1).toFloat(),
+                y = h - padY - (value / peak) * (h - padY * 2f)
+            )
+        }
+
+        val line = buildSmoothLine(points)
+        val fill = Path().apply {
+            addPath(line)
+            lineTo(points.last().x, h)
+            lineTo(points.first().x, h)
+            close()
+        }
+        drawPath(
+            path = fill,
+            brush = Brush.verticalGradient(
+                colors = listOf(color.copy(alpha = 0.30f), Color.Transparent),
+                startY = 0f,
+                endY = h
+            )
+        )
+        drawPath(
+            path = line,
+            color = color,
+            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        val head = points.last()
+        drawCircle(color = color.copy(alpha = 0.22f), radius = 6.dp.toPx(), center = head)
+        drawCircle(color = Color.White, radius = 1.8.dp.toPx(), center = head)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ambient background glows — cheap, static, gives the flat OLED backdrop depth
+// ---------------------------------------------------------------------------
+@Composable
+fun CyberAmbientBackground(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val topGlow = Offset(size.width * 0.18f, size.height * 0.04f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(CyberCyan.copy(alpha = 0.15f), Color.Transparent),
+                center = topGlow,
+                radius = size.minDimension * 0.85f
+            ),
+            radius = size.minDimension * 0.85f,
+            center = topGlow
+        )
+        val sideGlow = Offset(size.width * 0.95f, size.height * 0.40f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(CyberEmerald.copy(alpha = 0.11f), Color.Transparent),
+                center = sideGlow,
+                radius = size.minDimension * 0.70f
+            ),
+            radius = size.minDimension * 0.70f,
+            center = sideGlow
+        )
+        val bottomGlow = Offset(size.width * 0.50f, size.height * 0.98f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(CyberBlue.copy(alpha = 0.10f), Color.Transparent),
+                center = bottomGlow,
+                radius = size.minDimension * 0.75f
+            ),
+            radius = size.minDimension * 0.75f,
+            center = bottomGlow
+        )
+    }
+}

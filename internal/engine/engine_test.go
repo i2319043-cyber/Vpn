@@ -1,0 +1,285 @@
+package engine
+
+import (
+	"net"
+	"net/netip"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/i2319043-cyber/Vpn/internal/crypto"
+	"github.com/i2319043-cyber/Vpn/internal/store"
+	"github.com/i2319043-cyber/Vpn/internal/tun"
+)
+
+func TestEndToEndTunnelAndPeerIsolation(t *testing.T) {
+	tmpDir := t.TempDir()
+	st, err := store.Open(filepath.Join(tmpDir, "state.json"), "127.0.0.1:0", "secretpass")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	settings := st.GetSettings()
+	prefix, _ := netip.ParsePrefix(settings.SubnetCIDR)
+	vServerTun := tun.NewVirtualTUN("astra-test0", prefix.Addr().As4(), settings.MTU, true)
+
+	srv, err := NewServer(st, "127.0.0.1:0", vServerTun, "virtual-tun")
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	srv.Start()
+	defer srv.Close()
+
+	// Create peer and run full diagnostic E2E tunnel test
+	peer, err := st.CreatePeer(store.CreatePeerRequest{
+		Name:           "Alice-Android",
+		TrafficLimitGB: 10,
+		ExpiresInDays:  30,
+	})
+	if err != nil {
+		t.Fatalf("create peer: %v", err)
+	}
+	if peer.SubscriptionToken == "" {
+		t.Fatal("expected generated subscription_token for Android client")
+	}
+
+	report, err := srv.RunSelfTest(peer.ID)
+	if err != nil {
+		t.Fatalf("RunSelfTest error: %v", err)
+	}
+	if !report.OverallSuccess || report.PacketsReceived != 4 {
+		t.Fatalf("expected successful 4-packet self-test, got %+v", report)
+	}
+
+	// Test Multi-Server Cluster registration + Node Agent Sync + Client Manifest
+	secondaryNode, nodePrivHex, err := st.CreateNode(store.RegisterNodeRequest{
+		Name:        "Netherlands #1",
+		CountryCode: "NL",
+		Region:      "Amsterdam, NL",
+		Endpoint:    "127.0.0.1:51822",
+	})
+	if err != nil || nodePrivHex == "" {
+		t.Fatalf("CreateNode error: %v", err)
+	}
+
+	manifest, err := st.BuildClientManifest(peer.SubscriptionToken)
+	if err != nil {
+		t.Fatalf("BuildClientManifest error: %v", err)
+	}
+	if len(manifest.Nodes) != 2 {
+		t.Fatalf("expected 2 nodes in Android manifest, got %d", len(manifest.Nodes))
+	}
+
+	// Spin up an actual secondary Data-Plane Node synced via AuthenticateNodeAgent
+	_, peersSnap, syncSettings, err := st.AuthenticateNodeAgent(secondaryNode.AgentToken, "", "127.0.0.1:0", 0)
+	if err != nil {
+		t.Fatalf("AuthenticateNodeAgent failed: %v", err)
+	}
+
+	nodeStore, err := store.Open(filepath.Join(tmpDir, "node2.json"), "127.0.0.1:0", "unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeStore.SyncFromPeersSnapshot(peersSnap, syncSettings.SubnetCIDR, syncSettings.MTU)
+
+	vNode2Tun := tun.NewVirtualTUN("astra-node2", prefix.Addr().As4(), syncSettings.MTU, true)
+	nodeKP, err := crypto.KeyPairFromPrivateHex(nodePrivHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node2Srv, err := NewServerWithKeyPair(nodeStore, nodeKP, "127.0.0.1:0", vNode2Tun, "virtual-tun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node2Srv.Start()
+	defer node2Srv.Close()
+
+	// Connect client to the secondary Netherlands node using the manifest config
+	var nlCfg *store.ClientProfileConfig
+	for i := range manifest.Nodes {
+		if manifest.Nodes[i].ID == secondaryNode.ID {
+			nlCfg = &manifest.Nodes[i].TunnelConfig
+			break
+		}
+	}
+	if nlCfg == nil {
+		t.Fatal("secondary node missing from manifest")
+	}
+
+	_, port2, _ := net.SplitHostPort(node2Srv.UDPAddr())
+	addr4, _ := netip.ParseAddr(nlCfg.AssignedIP)
+	cliTun := tun.NewVirtualTUN("cli-nl", addr4.As4(), nlCfg.MTU, false)
+	cli, err := NewClient(nlCfg, net.JoinHostPort("127.0.0.1", port2), cliTun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+
+	if err := cli.Handshake(2 * time.Second); err != nil {
+		t.Fatalf("handshake against secondary cluster node failed: %v", err)
+	}
+}
+
+func TestDualTransportTLSFallbackAndSQLiteBilling(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "astravpn.db")
+
+	st, err := store.Open(dbPath, "127.0.0.1:0", "adminpass")
+	if err != nil {
+		t.Fatalf("open sqlite store: %v", err)
+	}
+	defer st.Close()
+
+	if st.StorageEngine() != "sqlite-wal" {
+		t.Fatalf("expected sqlite-wal storage engine, got %q", st.StorageEngine())
+	}
+
+	// 1. Test Variant 1: Telegram 3-day trial + Paid Order + Webhook Auto-Renewal
+	trialPeer, _, err := st.ActivateTelegramTrial(99887766, "ivan_vpn", "Ivan")
+	if err != nil {
+		t.Fatalf("ActivateTelegramTrial failed: %v", err)
+	}
+	if !trialPeer.TrialUsed || trialPeer.SubscriptionToken == "" {
+		t.Fatalf("unexpected trial peer state: %+v", trialPeer)
+	}
+	// Duplicate trial for same Telegram ID must be rejected
+	if _, _, err := st.ActivateTelegramTrial(99887766, "ivan_vpn", "Ivan"); err == nil {
+		t.Fatal("expected duplicate trial to be rejected")
+	}
+
+	ord, err := st.CreatePaymentOrder(99887766, "ivan_vpn", "Ivan", "pro_30d", "yookassa")
+	if err != nil {
+		t.Fatalf("CreatePaymentOrder failed: %v", err)
+	}
+	renewedPeer, paidOrd, err := st.CompletePaymentOrder(ord.ID)
+	if err != nil || paidOrd.Status != "paid" {
+		t.Fatalf("CompletePaymentOrder failed: %v", err)
+	}
+	// 3 days trial + 30 days paid = ~33 days remaining
+	if renewedPeer.ExpiresAt == nil || time.Until(*renewedPeer.ExpiresAt) < 32*24*time.Hour {
+		t.Fatalf("expected stacked expiration > 32 days, got %v", renewedPeer.ExpiresAt)
+	}
+
+	// 2. Test Variant 3: TCP/TLS 1.3 Fallback transport + Auto-Fallback when UDP is blocked
+	settings := st.GetSettings()
+	prefix, _ := netip.ParsePrefix(settings.SubnetCIDR)
+	vServerTun := tun.NewVirtualTUN("astra-tls0", prefix.Addr().As4(), settings.MTU, true)
+
+	srv, err := NewServer(st, "127.0.0.1:0", vServerTun, "virtual-tun")
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	if err := srv.EnableTLSFallback("127.0.0.1:0"); err != nil {
+		t.Fatalf("EnableTLSFallback: %v", err)
+	}
+	srv.Start()
+	defer srv.Close()
+
+	// Run full E2E ICMP self-test explicitly over TCP/TLS 1.3
+	tlsReport, err := srv.RunSelfTestWithTransport(renewedPeer.ID, "tls")
+	if err != nil {
+		t.Fatalf("RunSelfTestWithTransport(tls) failed: %v", err)
+	}
+	if !tlsReport.OverallSuccess || tlsReport.PacketsReceived != 4 {
+		t.Fatalf("expected 4/4 ICMP packets over TLS 1.3 tunnel, got %+v", tlsReport)
+	}
+
+	// Simulate ISP blocking UDP completely (point UDP to closed port 127.0.0.1:9) while TLS endpoint is reachable
+	cfg, err := st.ExportClientProfile(renewedPeer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tlsPort, _ := net.SplitHostPort(srv.TLSAddr())
+	cfg.ServerEndpoint = "127.0.0.1:9" // Unreachable/blackholed UDP port
+	cfg.TLSEndpoint = net.JoinHostPort("127.0.0.1", tlsPort)
+
+	vip, _ := netip.ParseAddr(cfg.AssignedIP)
+	vCliTun := tun.NewVirtualTUN("cli-autofallback", vip.As4(), cfg.MTU, false)
+	cli, err := NewClient(cfg, "", vCliTun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	cli.SetTransportMode("auto")
+
+	if err := cli.Handshake(4 * time.Second); err != nil {
+		t.Fatalf("Auto-fallback UDP -> TLS 1.3 handshake failed: %v", err)
+	}
+	if cli.ActiveTransport() != "tls" {
+		t.Fatalf("expected client to auto-fallback to 'tls', got %q", cli.ActiveTransport())
+	}
+
+	// 3. Test Device Limit enforcement (max 3 devices per subscription + reset)
+	for i := 1; i <= 3; i++ {
+		if err := st.RegisterOrVerifyDevice(renewedPeer.SubscriptionToken, "dev_"+string(rune('0'+i)), "Phone", "android", "2.2.0"); err != nil {
+			t.Fatalf("device %d registration should succeed: %v", i, err)
+		}
+	}
+	// Re-verifying an already registered device must succeed
+	if err := st.RegisterOrVerifyDevice(renewedPeer.SubscriptionToken, "dev_1", "Phone 1", "android", "2.2.0"); err != nil {
+		t.Fatalf("existing device re-verify failed: %v", err)
+	}
+	// 4th distinct device must be blocked
+	if err := st.RegisterOrVerifyDevice(renewedPeer.SubscriptionToken, "dev_4", "Intruder Phone", "android", "2.2.0"); err == nil {
+		t.Fatal("expected 4th device to be rejected by Device Limit")
+	}
+	// Resetting devices allows binding a fresh smartphone
+	if _, err := st.ResetPeerDevices(renewedPeer.SubscriptionToken, ""); err != nil {
+		t.Fatalf("ResetPeerDevices failed: %v", err)
+	}
+	if err := st.RegisterOrVerifyDevice(renewedPeer.SubscriptionToken, "dev_4", "New Phone", "android", "2.2.0"); err != nil {
+		t.Fatalf("expected device 4 to succeed after reset: %v", err)
+	}
+
+	// 4. Test RFC 6455 Binary WebSocket (`ws://`) Upgrade Tunneling end-to-end
+	wsLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wsLn.Close()
+	go func() {
+		conn, err := wsLn.Accept()
+		if err != nil {
+			return
+		}
+		buf := make([]byte, 1024)
+		_, _ = conn.Read(buf)
+		_, _ = conn.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"))
+		srv.ServeHijackedStream(conn)
+	}()
+
+	cfgWS, _ := st.ExportClientProfile(renewedPeer.ID)
+	cfgWS.ServerEndpoint = "127.0.0.1:9"
+	cfgWS.TLSEndpoint = "ws://" + wsLn.Addr().String() + "/api/tunnel/ws"
+	addrWS, _ := netip.ParseAddr(cfgWS.AssignedIP)
+	wsCliTun := tun.NewVirtualTUN("cli-ws0", addrWS.As4(), cfgWS.MTU, false)
+	gotReply := make(chan []byte, 1)
+	wsCliTun.SetPacketSink(func(pkt []byte) {
+		select {
+		case gotReply <- pkt:
+		default:
+		}
+	})
+	wsCli, err := NewClient(cfgWS, "", wsCliTun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wsCli.Close()
+	if err := wsCli.Handshake(3 * time.Second); err != nil {
+		t.Fatalf("RFC 6455 WebSocket tunnel handshake failed: %v", err)
+	}
+	if err := wsCli.StartForwarding(); err != nil {
+		t.Fatal(err)
+	}
+	echoPayload := tun.BuildICMPEchoRequest(addrWS.As4(), prefix.Addr().As4(), 1, []byte("WS-TUNNEL-OK"))
+	wsCliTun.InjectPacket(echoPayload)
+	select {
+	case replyPkt := <-gotReply:
+		if len(replyPkt) < 28 {
+			t.Fatalf("short ICMP reply over WebSocket: %d", len(replyPkt))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ICMP echo reply over RFC 6455 WebSocket tunnel")
+	}
+}
+
