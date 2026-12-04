@@ -1607,7 +1607,7 @@ private fun ProfileAndSettingsTab(
                 // the field into a password box that hides where the error is.
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false,
+                    autoCorrect = false,
                     keyboardType = KeyboardType.Ascii,
                     imeAction = ImeAction.Done
                 ),
@@ -1681,7 +1681,7 @@ private fun ProfileAndSettingsTab(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
+                        autoCorrect = false,
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Done
                     ),
