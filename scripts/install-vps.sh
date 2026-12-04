@@ -16,11 +16,26 @@ DOMAIN="${1:-}"
 ADMIN_PASS="${2:-$(openssl rand -hex 8)}"
 TG_BOT_TOKEN="${3:-}"
 INSTALL_DIR="/opt/astravpn"
-PUBLIC_IP="$(curl -4 -fsSL https://ifconfig.me || hostname -I | awk '{print $1}')"
+
+# Публичный IPv4. Не роняем установку, если внешние сервисы недоступны с этого VPS:
+# берём локальный адрес по маршруту по умолчанию и только потом спрашиваем интернет.
+detect_public_ip() {
+  local ip="" url
+  for url in https://api.ipify.org https://ifconfig.me https://icanhazip.com; do
+    ip="$(curl -4 -fsSL --max-time 5 "${url}" 2>/dev/null | tr -d '[:space:]' || true)"
+    [[ "${ip}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && { echo "${ip}"; return 0; }
+  done
+  ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
+  [[ "${ip}" =~ ^169\.254\. ]] && ip=""
+  [[ -n "${ip}" ]] && { echo "${ip}"; return 0; }
+  ip="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -vE '^169\.254\.' | head -n1 || true)"
+  echo "${ip:-неизвестен}"
+}
+PUBLIC_IP="$(detect_public_ip)"
 
 echo "==> [1/7] Установка системных пакетов (gcc для SQLite, iproute2, iptables, caddy)..."
 apt-get update -y
-apt-get install -y build-essential pkg-config libsqlite3-dev iproute2 iptables curl git debian-keyring debian-archive-keyring apt-transport-https
+apt-get install -y build-essential pkg-config libsqlite3-dev iproute2 iptables curl git ca-certificates debian-keyring debian-archive-keyring apt-transport-https
 
 if ! command -v caddy >/dev/null 2>&1; then
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
@@ -30,14 +45,17 @@ fi
 
 if ! command -v go >/dev/null 2>&1; then
   echo "==> [2/7] Установка Go 1.23..."
-  curl -fsSL https://go.dev/dl/go1.23.9.linux-amd64.tar.gz -o /tmp/go.tgz
+  curl -fsSL --max-time 300 https://go.dev/dl/go1.23.9.linux-amd64.tar.gz -o /tmp/go.tgz
   rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz
   ln -sf /usr/local/go/bin/go /usr/local/bin/go
 fi
 
 echo "==> [3/7] Копирование и компиляция бинарников AstraVPN в ${INSTALL_DIR}..."
 mkdir -p "${INSTALL_DIR}/bin" "${INSTALL_DIR}/data" "${INSTALL_DIR}/downloads"
-cp -r . "${INSTALL_DIR}/"
+# Установщик можно запускать из любой папки: берём каталог самого скрипта,
+# иначе при вызове по полному пути cp -r . скопировал бы не тот каталог.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cp -r "${SCRIPT_DIR}/." "${INSTALL_DIR}/"
 cd "${INSTALL_DIR}"
 
 CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o "${INSTALL_DIR}/bin/vpn-server" ./cmd/vpn-server
@@ -113,9 +131,9 @@ PUBLIC_TLS="${PUBLIC_HOST}:8443"
 
 API="http://127.0.0.1:8080"
 for attempt in $(seq 1 30); do
-  TOKEN="$(curl -fsS -X POST "${API}/api/auth/login" \
+  TOKEN="$(curl -fsS --max-time 10 -X POST "${API}/api/auth/login" \
     -H "Content-Type: application/json" \
-    -d "{\"password\":\"${ADMIN_PASS}\"}" 2>/dev/null | sed -nE 's/.*"token":"([^"]+)".*/\1/p')"
+    -d "{\"password\":\"${ADMIN_PASS}\"}" 2>/dev/null | sed -nE 's/.*"token":"([^"]+)".*/\1/p' || true)"
   [[ -n "${TOKEN}" ]] && break
   sleep 2
 done
@@ -124,13 +142,51 @@ if [[ -z "${TOKEN:-}" ]]; then
   echo "    [!] Не удалось войти в панель автоматически — задайте адреса вручную:"
   echo "        ${PANEL_URL:-панель} → Настройки: UDP ${PUBLIC_UDP}, TLS ${PUBLIC_TLS}"
 else
-  curl -fsS -X PUT "${API}/api/settings" \
+  curl -fsS --max-time 15 -X PUT "${API}/api/settings" \
     -H "Authorization: Bearer ${TOKEN}" \
     -H "Content-Type: application/json" \
     -d "{\"public_endpoint\":\"${PUBLIC_UDP}\",\"public_tls_endpoint\":\"${PUBLIC_TLS}\"}" >/dev/null \
     && echo "    UDP endpoint: ${PUBLIC_UDP}" \
     && echo "    TLS endpoint: ${PUBLIC_TLS}" \
     || echo "    [!] Автонастройка не удалась — задайте адреса в панели вручную."
+fi
+
+echo ""
+echo "==> Проверка, что сервисы действительно поднялись..."
+
+FAILED=0
+if ! systemctl is-active --quiet astravpn-server.service; then
+  FAILED=1
+  echo "    [!] astravpn-server не запущен. Последние строки журнала:"
+  journalctl -u astravpn-server.service -n 25 --no-pager 2>/dev/null | sed 's/^/        /' || true
+fi
+
+if [[ -n "${TG_BOT_TOKEN}" ]] && ! systemctl is-active --quiet astravpn-bot.service; then
+  echo "    [!] astravpn-bot не запущен (VPN при этом работает). Журнал:"
+  journalctl -u astravpn-bot.service -n 15 --no-pager 2>/dev/null | sed 's/^/        /' || true
+fi
+
+# Панель обязана отвечать по HTTP — иначе проблема не в клиенте, а на сервере.
+if ! curl -fsS --max-time 5 "http://127.0.0.1:8080/api/auth/status" >/dev/null 2>&1; then
+  FAILED=1
+  echo "    [!] Панель не отвечает на 127.0.0.1:8080 (порт занят или сервис падает)."
+fi
+
+# Caddy обязан получить сертификат. Это самая частая причина «сайт не открывается».
+if [[ -n "${DOMAIN}" ]]; then
+  if curl -fsS --max-time 20 "https://${DOMAIN}/api/auth/status" >/dev/null 2>&1; then
+    echo "    [✓] HTTPS работает: https://${DOMAIN}"
+  else
+    echo "    [!] HTTPS для ${DOMAIN} пока не отвечает. Чаще всего это DNS:"
+    echo "        A-запись ${DOMAIN} должна указывать на ${PUBLIC_IP}."
+    echo "        Проверьте: dig +short ${DOMAIN}"
+    echo "        Caddy выпустит сертификат сам, как только DNS начнёт резолвиться."
+    journalctl -u caddy.service -n 15 --no-pager 2>/dev/null | sed 's/^/        /' || true
+  fi
+fi
+
+if [[ "${FAILED}" -eq 0 ]]; then
+  echo "    [✓] Все сервисы в норме."
 fi
 
 echo ""
