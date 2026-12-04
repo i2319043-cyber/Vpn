@@ -31,7 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -875,54 +874,6 @@ fun TrafficSparkline(
     }
 }
 
-/** Dual-series variant kept for the compact overview card. */
-@Composable
-fun LiveTrafficSparkline(
-    rxHistory: List<Long>,
-    txHistory: List<Long>,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        if (w <= 0f || h <= 0f) return@Canvas
-
-        for (i in 1..2) {
-            val y = h * (i / 3f)
-            drawLine(
-                color = Color(0x1F94A3B8),
-                start = Offset(0f, y),
-                end = Offset(w, y),
-                strokeWidth = 1.dp.toPx()
-            )
-        }
-
-        val peak = max(1024L, max(rxHistory.maxOrNull() ?: 0L, txHistory.maxOrNull() ?: 0L)).toFloat() * 1.15f
-
-        fun series(samples: List<Long>, lineColor: Color, fillTop: Color) {
-            if (samples.size < 2) return
-            val points = samples.mapIndexed { idx, value ->
-                Offset(
-                    x = w * idx / (samples.size - 1).toFloat(),
-                    y = h - 4.dp.toPx() - (value / peak) * (h - 10.dp.toPx())
-                )
-            }
-            val line = buildSmoothLine(points)
-            val fill = Path().apply {
-                addPath(line)
-                lineTo(w, h)
-                lineTo(0f, h)
-                close()
-            }
-            drawPath(fill, Brush.verticalGradient(listOf(fillTop, Color.Transparent)))
-            drawPath(line, lineColor, style = Stroke(2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-        }
-
-        series(rxHistory, CyberEmeraldBright, CyberEmeraldBright.copy(alpha = 0.24f))
-        series(txHistory, CyberCyan, CyberCyan.copy(alpha = 0.18f))
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Ambient background glows — cheap, static, gives the flat OLED backdrop depth
 // ---------------------------------------------------------------------------
@@ -960,20 +911,4 @@ fun CyberAmbientBackground(modifier: Modifier = Modifier) {
             center = bottomGlow
         )
     }
-}
-
-/** Tiny helper so callers can render a soft rounded divider without importing shapes. */
-@Composable
-fun SoftDivider(modifier: Modifier = Modifier, color: Color = Color.White.copy(alpha = 0.07f)) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(1.dp)
-            .clip(RoundedCornerShape(1.dp))
-            .background(
-                Brush.horizontalGradient(
-                    listOf(Color.Transparent, color, Color.Transparent)
-                )
-            )
-    )
 }

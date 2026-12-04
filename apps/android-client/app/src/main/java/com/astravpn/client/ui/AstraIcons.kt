@@ -288,7 +288,7 @@ private fun DrawScope.drawAstraGlyph(kind: AstraIconKind, tint: Color, sw: Float
                     useCenter = false,
                     topLeft = Offset(w * start, h * start),
                     size = Size(w * rad, h * rad),
-                    style = stroke(sw * 0.95f)
+                    style = stroke(width = sw * 0.95f)
                 )
             }
             drawCircle(tint, radius = sw * 0.9f, center = Offset(w * 0.50f, h * 0.78f))
