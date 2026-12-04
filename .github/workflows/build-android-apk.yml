@@ -245,12 +245,13 @@ jobs:
             printf '%s' "$body" | grep -q '"authenticated"'
           }
 
-          # Serveo is last resort (interstitial on free plan); prefer tunnels that answer cleanly.
+          # serveo's free plan fronts every request with an HTML warning page, which a phone
+          # cannot get past automatically. It is never published as a demo mirror.
           HEALTHY_MIRRORS=()
           pick_mirrors() {
             HEALTHY_MIRRORS=()
             local u
-            for u in "$LHR_URL" "$PINGGY_URL" "$CFD_URL" "$SERVEO_URL"; do
+            for u in "$LHR_URL" "$PINGGY_URL" "$CFD_URL"; do
               [ -z "$u" ] && continue
               if tunnel_healthy "$u"; then
                 HEALTHY_MIRRORS+=("$u")
@@ -317,15 +318,31 @@ jobs:
             done
           ) &
 
-          # 4. Backup tunnel via Cloudflare (optional: a failed download must not kill the stand)
-          if curl -fsSL --retry 3 --retry-delay 2 --max-time 120 \
-               https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
-               -o /tmp/cloudflared 2>/tmp/cloudflared-download.log; then
+          # 4. PRIMARY tunnel: Cloudflare. This is the only provider that proxies our API
+          #    cleanly (no interstitial), so the stand is useless without it — try hard.
+          #    GitHub's release CDN is flaky from runners, so fall back to the direct mirror.
+          CLOUDFLARED_OK=0
+          for src in \
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"; do
+            if curl -fsSL --retry 4 --retry-all-errors --retry-delay 3 --max-time 180 "$src" -o /tmp/cloudflared 2>/dev/null \
+               && [ -s /tmp/cloudflared ] && [ "$(stat -c%s /tmp/cloudflared)" -gt 10000000 ]; then
+              echo "cloudflared downloaded from $src"
+              CLOUDFLARED_OK=1
+              break
+            fi
+            echo "cloudflared source failed: $src"
+          done
+          if [ "$CLOUDFLARED_OK" = "1" ]; then
             chmod +x /tmp/cloudflared
             /tmp/cloudflared tunnel --url http://127.0.0.1:8080 --no-autoupdate > /tmp/cfd.log 2>&1 &
-            echo "cloudflared backup tunnel started"
+            echo "cloudflare tunnel started (primary mirror)"
+            # wait for the tunnel URL to appear (up to 90s)
+            for w in $(seq 1 30); do
+              grep -qE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cfd.log && break
+              sleep 3
+            done
           else
-            echo "cloudflared unavailable, continuing without the Cloudflare mirror"
+            echo "::warning::cloudflared could not be downloaded; demo will rely on SSH tunnels only"
             touch /tmp/cfd.log
           fi
 
