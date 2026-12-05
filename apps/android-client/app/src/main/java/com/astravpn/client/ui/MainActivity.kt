@@ -1505,7 +1505,8 @@ private fun LocationsTab(
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Ascii,
                         imeAction = ImeAction.Go,
-                        autoCorrectEnabled = false
+                        autoCorrect = false,
+                        capitalization = KeyboardCapitalization.None
                     ),
                     keyboardActions = KeyboardActions(onGo = { onQuickConnect(quickKey) }),
                     modifier = Modifier.fillMaxWidth()

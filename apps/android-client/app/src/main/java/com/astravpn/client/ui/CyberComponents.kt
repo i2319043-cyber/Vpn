@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -463,10 +465,11 @@ fun TrafficQuotaCard(
             maxLines = 1,
             softWrap = false
         )
-        if (nearlyOut && onUpgrade != null) {
+        val upgradeAction = onUpgrade
+        if (nearlyOut && upgradeAction != null) {
             Spacer(modifier = Modifier.height(10.dp))
             Button(
-                onClick = onUpgrade,
+                onClick = upgradeAction,
                 colors = ButtonDefaults.buttonColors(containerColor = accent),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()

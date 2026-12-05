@@ -94,7 +94,7 @@ class ClientPreferences(context: Context) {
      */
     var splitOnlySelected: Boolean
         get() = prefs.getBoolean("split_only_selected", false)
-        set(value) = prefs.edit().putBoolean("split_only_selected", value)
+        set(value) = prefs.edit().putBoolean("split_only_selected", value).apply()
 
     /**
      * Separate selection for allow-list mode. Without it, flipping the switch would silently
