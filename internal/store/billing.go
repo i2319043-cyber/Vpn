@@ -80,6 +80,13 @@ func (s *Store) ActivateTelegramTrial(telegramID int64, username string, display
 	p.TelegramUsername = strings.TrimPrefix(username, "@")
 	p.TrialUsed = true
 	p.Enabled = true
+	p.PlanID = trialPlan.ID
+	p.PlanName = trialPlan.Name
+	p.PlanIsTrial = true
+	if p.TrafficPeriodStart == nil {
+		now := time.Now().UTC()
+		p.TrafficPeriodStart = &now
+	}
 	if p.ExpiresAt == nil || time.Now().After(*p.ExpiresAt) {
 		exp := time.Now().UTC().Add(time.Duration(trialPlan.Days) * 24 * time.Hour)
 		p.ExpiresAt = &exp
@@ -232,6 +239,16 @@ func (s *Store) CompletePaymentOrder(orderID string) (*Peer, *PaymentOrder, erro
 	p.ExpiresAt = &newExp
 	p.TrafficLimitGB = plan.TrafficLimitGB
 	p.Enabled = true
+	p.PlanID = plan.ID
+	p.PlanName = plan.Name
+	p.PlanIsTrial = plan.IsTrial
+	// A paid upgrade starts a clean quota window — the customer should not inherit
+	// the trial's spent gigabytes on the first day of the new plan.
+	if !plan.IsTrial {
+		p.TrafficPeriodStart = &now
+		p.BytesRx = 0
+		p.BytesTx = 0
+	}
 
 	ord.Status = "paid"
 	ord.PaidAt = &now

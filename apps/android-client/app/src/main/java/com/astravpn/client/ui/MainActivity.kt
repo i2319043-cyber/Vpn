@@ -32,6 +32,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -191,6 +192,11 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     var killSwitchEnabled by remember { mutableStateOf(prefs.killSwitch) }
     var autoStartOnBoot by remember { mutableStateOf(prefs.autoStartOnBoot) }
     var excludedApps by remember { mutableStateOf(prefs.excludedApps) }
+    var splitOnlySelected by remember { mutableStateOf(prefs.splitOnlySelected) }
+    var allowedApps by remember { mutableStateOf(prefs.allowedApps) }
+
+    // Whatever list the tunnel should use right now, given the active split policy.
+    fun activeSplitApps(): Set<String> = if (splitOnlySelected) allowedApps else excludedApps
 
     var manifest by remember { mutableStateOf<SubscriptionManifest?>(null) }
     var selectedNode by remember { mutableStateOf<VpnNodeItem?>(null) }
@@ -210,6 +216,14 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         delay(1750)
         showBootSplash = false
     }
+
+    // Plan + monthly quota survive an offline restart through the preference cache,
+    // so the tariff badge never flickers to empty while the control plane is unreachable.
+    val planName = manifest?.planName?.takeIf { it.isNotBlank() } ?: prefs.cachedPlanName
+    val planIsTrial = if (manifest != null) manifest!!.planIsTrial else prefs.cachedPlanIsTrial
+    val quotaUsedBytes = if (manifest != null) manifest!!.trafficUsedBytes else prefs.cachedTrafficUsedBytes
+    val quotaLimitBytes = if (manifest != null) manifest!!.trafficLimitBytes else prefs.cachedTrafficLimitBytes
+    val quotaResetAt = manifest?.trafficResetAt?.takeIf { it.isNotBlank() } ?: prefs.cachedTrafficResetAt
 
     // Rolling 32-second telemetry history for the live Canvas sparkline
     var rxHistory by remember { mutableStateOf(List(32) { 0L }) }
@@ -261,6 +275,11 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 if (loaded.supportUrl.isNotBlank()) prefs.supportTelegram = loaded.supportUrl
                 else if (loaded.botRenewUrl.isNotBlank()) prefs.supportTelegram = loaded.botRenewUrl
                 availableUpdate = InAppApkUpdater.checkUpdateAvailable(loaded.appUpdate, url)
+                prefs.cachedPlanName = loaded.planName
+                prefs.cachedPlanIsTrial = loaded.planIsTrial
+                prefs.cachedTrafficUsedBytes = loaded.trafficUsedBytes
+                prefs.cachedTrafficLimitBytes = loaded.trafficLimitBytes
+                prefs.cachedTrafficResetAt = loaded.trafficResetAt
                 if (switchToTunnelTab) currentTab = BottomTab.TUNNEL
             }
             .onFailure { err ->
@@ -344,7 +363,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     ) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
             val uri = selectedNode?.astraUri ?: subToken
-            startVpnService(context, uri, transportMode, killSwitchEnabled, excludedApps)
+            startVpnService(context, uri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
         }
     }
 
@@ -374,7 +393,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 vpnPermissionLauncher.launch(prep)
             } else {
                 runCatching {
-                    startVpnService(context, targetUri, transportMode, killSwitchEnabled, excludedApps)
+                    startVpnService(context, targetUri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
                 }.onFailure { err ->
                     statusBanner = "Не удалось запустить VPN-сервис: ${err.message}"
                 }
@@ -416,8 +435,11 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     isConnecting = tunnelStats.state == "CONNECTING",
                     activeProto = tunnelStats.transport.uppercase(),
                     countryLabel = selectedNode?.name.orEmpty(),
-                    excludedCount = excludedApps.size,
-                    onOpenSplitTunnel = { showSplitDialog = true }
+                    excludedCount = activeSplitApps().size,
+                    onOpenSplitTunnel = { showSplitDialog = true },
+                    planName = planName,
+                    planIsTrial = planIsTrial,
+                    planExpired = SubscriptionExpiry.isExpired(manifest?.expiresAt.orEmpty())
                 )
 
                 // In-App Self-Updater Banner (when a newer APK release is available)
@@ -514,13 +536,19 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         transportMode = transportMode,
                         rxHistory = rxHistory,
                         txHistory = txHistory,
+                        quotaUsedBytes = quotaUsedBytes,
+                        quotaLimitBytes = quotaLimitBytes,
+                        quotaResetAt = quotaResetAt,
+                        planName = planName,
+                        planIsTrial = planIsTrial,
+                        isSyncing = isSyncingSub,
                         onTogglePower = ::triggerConnectOrDisconnect,
                         onChangeTransport = { mode ->
                             transportMode = mode
                             prefs.transportMode = mode
                             if (tunnelStats.state == "CONNECTED") {
                                 val uri = selectedNode?.astraUri ?: subToken
-                                startVpnService(context, uri, mode, killSwitchEnabled, excludedApps)
+                                startVpnService(context, uri, mode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
                             }
                         },
                         onOpenLocations = { currentTab = BottomTab.LOCATIONS },
@@ -568,10 +596,20 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                             prefs.lastAstraUri = node.astraUri
                             currentTab = BottomTab.TUNNEL
                             if (tunnelStats.state == "CONNECTED") {
-                                startVpnService(context, node.astraUri, transportMode, killSwitchEnabled, excludedApps)
+                                startVpnService(context, node.astraUri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
                             }
                         },
-                        onGoToProfile = { currentTab = BottomTab.PROFILE }
+                        onGoToProfile = { currentTab = BottomTab.PROFILE },
+                        onQuickConnect = { rawKey ->
+                            val key = rawKey.trim()
+                            if (key.isNotBlank()) {
+                                subToken = key
+                                prefs.subToken = key
+                                scope.launch {
+                                    syncSubscription(controlPlaneUrl, key, switchToTunnelTab = true)
+                                }
+                            }
+                        }
                     )
 
                     BottomTab.PROFILE -> ProfileAndSettingsTab(
@@ -581,7 +619,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         manifest = manifest,
                         killSwitchEnabled = killSwitchEnabled,
                         autoStartEnabled = autoStartOnBoot,
-                        excludedAppsCount = excludedApps.size,
+                        excludedAppsCount = activeSplitApps().size,
                         isSyncing = isSyncingSub,
                         onUrlChange = ::updateControlPlaneUrl,
                         onTokenChange = ::updateSubToken,
@@ -659,30 +697,47 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     }
 
     if (showSplitDialog) {
-        SplitTunnelingDialog(
-            installedApps = installedApps,
-            excludedPackages = excludedApps,
-            onApplyRuPreset = {
-                val matched = RuPreset.match(installedApps.map { InstalledAppLite(it.packageName, it.label) })
-                val updated = excludedApps + matched
+        // The dialog edits one of two independent selections: the bypass list (normal mode)
+        // or the allow list (only-selected mode). Keeping them apart means flipping the
+        // switch never rewrites what the user painstakingly ticked.
+        val activeSet = if (splitOnlySelected) allowedApps else excludedApps
+        fun commitSelection(updated: Set<String>) {
+            if (splitOnlySelected) {
+                allowedApps = updated
+                prefs.allowedApps = updated
+            } else {
                 excludedApps = updated
                 prefs.excludedApps = updated
+            }
+        }
+        SplitTunnelingDialog(
+            installedApps = installedApps,
+            excludedPackages = activeSet,
+            onlySelected = splitOnlySelected,
+            onToggleOnlySelected = { value ->
+                splitOnlySelected = value
+                prefs.splitOnlySelected = value
+            },
+            onApplyRuPreset = {
+                val matched = RuPreset.match(installedApps.map { InstalledAppLite(it.packageName, it.label) })
+                commitSelection(activeSet + matched)
                 statusBanner = if (matched.isEmpty()) {
                     "Не найдено приложений РФ — отметьте банки вручную ниже"
+                } else if (splitOnlySelected) {
+                    "Пресет РФ применён: ${matched.size} приложений пойдут через VPN"
                 } else {
                     "Пресет РФ включён: ${matched.size} приложений идут напрямую мимо VPN"
                 }
             },
             onTogglePackage = { pkg ->
-                val updated = if (excludedApps.contains(pkg)) excludedApps - pkg else excludedApps + pkg
-                excludedApps = updated
-                prefs.excludedApps = updated
+                commitSelection(if (activeSet.contains(pkg)) activeSet - pkg else activeSet + pkg)
             },
             onDismiss = {
                 showSplitDialog = false
                 if (tunnelStats.state == "CONNECTED") {
                     val uri = selectedNode?.astraUri ?: subToken
-                    startVpnService(context, uri, transportMode, killSwitchEnabled, excludedApps)
+                    val list = if (splitOnlySelected) allowedApps else excludedApps
+                    startVpnService(context, uri, transportMode, killSwitchEnabled, list, splitOnlySelected)
                 }
             }
         )
@@ -698,6 +753,9 @@ private fun TopCyberHeader(
     isConnecting: Boolean,
     activeProto: String,
     countryLabel: String,
+    planName: String,
+    planIsTrial: Boolean,
+    planExpired: Boolean,
     excludedCount: Int,
     onOpenSplitTunnel: () -> Unit
 ) {
@@ -792,7 +850,17 @@ private fun TopCyberHeader(
             }
         }
 
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(7.dp))
+
+        // Tariff badge — TRIAL / PRO / MAX, red once the subscription lapses
+        if (planBadgeLabel(planName, planIsTrial).isNotBlank()) {
+            PlanBadge(
+                planName = planName,
+                isTrial = planIsTrial,
+                isExpired = planExpired
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
 
         // Split-tunneling shortcut: icon + count, never wraps
         Row(
@@ -818,6 +886,27 @@ private fun TopCyberHeader(
     }
 }
 
+/**
+ * Turns protocol-level failures into something a customer can act on.
+ * The raw detail ("handshake timeout", "connection refused") means nothing to a paying user,
+ * so each known cause gets a suggestion instead.
+ */
+private fun friendlyTunnelError(detail: String): String {
+    val d = detail.lowercase()
+    return when {
+        detail.isBlank() -> "Проверьте соединение и попробуйте ещё раз"
+        d.contains("timeout") || d.contains("таймаут") -> "Сервер не отвечает — попробуйте другую локацию"
+        d.contains("refused") || d.contains("unreachable") || d.contains("нет сети") ->
+            "Сервер недоступен — проверьте интернет или смените локацию"
+        d.contains("quota") || d.contains("traffic") || d.contains("лимит") ->
+            "Закончился трафик по тарифу — продлите подписку"
+        d.contains("expired") || d.contains("истек") -> "Подписка истекла — продлите доступ"
+        d.contains("auth") || d.contains("unauthorized") || d.contains("ключ") ->
+            "Ключ не подошёл — вставьте актуальный sub_… из бота"
+        else -> "Не удалось подключиться — попробуйте другую локацию"
+    }
+}
+
 @Composable
 private fun TunnelDashboardTab(
     tunnelStats: TunnelRuntimeStats,
@@ -830,6 +919,12 @@ private fun TunnelDashboardTab(
     transportMode: String,
     rxHistory: List<Long>,
     txHistory: List<Long>,
+    quotaUsedBytes: Long,
+    quotaLimitBytes: Long,
+    quotaResetAt: String,
+    planName: String,
+    planIsTrial: Boolean,
+    isSyncing: Boolean,
     onTogglePower: () -> Unit,
     onChangeTransport: (String) -> Unit,
     onOpenLocations: () -> Unit,
@@ -850,6 +945,10 @@ private fun TunnelDashboardTab(
 
     val assignedIp = tunnelStats.detail.substringBefore(" ").takeIf { it.count { ch -> ch == '.' } == 3 && isConnected }
 
+    // First launch with no key: the dashboard would be a dead end (grey timer, orb that
+    // silently bounces to Profile). Show one clear call to action instead.
+    val needsOnboarding = manifest == null && !isConnected && !isConnecting
+
     // Hero content cross-fades instead of snapping when the tunnel changes state
     Column(
         modifier = Modifier
@@ -858,6 +957,63 @@ private fun TunnelDashboardTab(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         StatusPill(isConnected = isConnected, isConnecting = isConnecting, isError = isError)
+
+        if (needsOnboarding) {
+            Spacer(modifier = Modifier.height(14.dp))
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                highlightBorder = CyberCyan.copy(alpha = 0.45f),
+                contentPadding = 16.dp
+            ) {
+                Text(
+                    "Подключите ключ доступа",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "Вставьте код из Telegram-бота (начинается с sub_) — сервер и локации подтянутся сами.",
+                    color = CyberTextMuted,
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onOpenQr,
+                        colors = ButtonDefaults.buttonColors(containerColor = CyberEmeraldBright),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            "Ввести ключ",
+                            color = Color(0xFF041019),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenQr,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            "QR-код",
+                            color = CyberCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
 
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -898,7 +1054,7 @@ private fun TunnelDashboardTab(
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = when {
-                    isError -> tunnelStats.detail.ifBlank { "Проверьте соединение" }
+                    isError -> friendlyTunnelError(tunnelStats.detail)
                     isConnecting -> "Пожалуйста, подождите"
                     isConnected -> {
                         val ping = livePingMs ?: selectedNode?.latencyMs ?: 0
@@ -1131,8 +1287,9 @@ private fun TunnelDashboardTab(
             )
             QuickActionChip(
                 icon = AstraIconKind.REFRESH,
-                label = "Обновить",
+                label = if (isSyncing) "Обновление" else "Обновить",
                 accent = CyberEmeraldBright,
+                loading = isSyncing,
                 modifier = Modifier.weight(1.15f),
                 onClick = onRefreshSubscription
             )
@@ -1230,6 +1387,20 @@ private fun TunnelDashboardTab(
             modifier = Modifier.fillMaxWidth()
         )
 
+        // Monthly quota — only once we know the plan, so a fresh install without a key
+        // is not greeted by a meaningless "0 B из 0 B".
+        if (planName.isNotBlank() || quotaLimitBytes > 0L) {
+            Spacer(modifier = Modifier.height(9.dp))
+            TrafficQuotaCard(
+                usedBytes = quotaUsedBytes,
+                limitBytes = quotaLimitBytes,
+                resetAtIso = quotaResetAt,
+                isTrial = planIsTrial,
+                modifier = Modifier.fillMaxWidth(),
+                onUpgrade = onOpenRenew
+            )
+        }
+
         Spacer(modifier = Modifier.height(12.dp))
 
         // Trust footer
@@ -1261,8 +1432,10 @@ private fun LocationsTab(
     onMeasurePing: () -> Unit,
     onRefresh: () -> Unit,
     onSelectNode: (VpnNodeItem) -> Unit,
-    onGoToProfile: () -> Unit
+    onGoToProfile: () -> Unit,
+    onQuickConnect: (String) -> Unit
 ) {
+    var quickKey by remember { mutableStateOf("") }
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1316,16 +1489,59 @@ private fun LocationsTab(
                 Text("Подписка ещё не подключена", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    "Перейдите в «Профиль», вставьте ключ доступа из Telegram-бота или отсканируйте QR-код.",
+                    "Вставьте ключ доступа из Telegram-бота — список стран появится здесь же.",
                     color = CyberTextMuted,
                     fontSize = 13.sp
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-                Button(
-                    onClick = onGoToProfile,
-                    colors = ButtonDefaults.buttonColors(containerColor = CyberCyan)
-                ) {
-                    Text("Подключить подписку", color = Color(0xFF041019), fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(10.dp))
+                // Inline key entry: without it the user has to bounce to «Профиль» and back,
+                // which on a first install is exactly where people give up.
+                OutlinedTextField(
+                    value = quickKey,
+                    onValueChange = { quickKey = it },
+                    label = { Text("Ключ доступа (sub_…)", fontSize = 11.sp) },
+                    singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Go,
+                        autoCorrectEnabled = false
+                    ),
+                    keyboardActions = KeyboardActions(onGo = { onQuickConnect(quickKey) }),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onQuickConnect(quickKey) },
+                        enabled = quickKey.isNotBlank() && !isSyncing,
+                        colors = ButtonDefaults.buttonColors(containerColor = CyberEmeraldBright),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            if (isSyncing) "Подключение…" else "Подключить",
+                            color = Color(0xFF041019),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onGoToProfile,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            "Все настройки",
+                            color = CyberCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         } else {
@@ -1384,11 +1600,19 @@ private fun LocationsTab(
                                     maxLines = 1,
                                     softWrap = false
                                 )
-                                if (isSelected) {
-                                    Text(
+                                when {
+                                    isSelected -> Text(
                                         "Выбран",
                                         color = CyberCyan,
                                         fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    node.id == manifest?.recommendedNodeId -> Text(
+                                        "Рекомендуем",
+                                        color = CyberEmeraldBright,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         softWrap = false
@@ -2034,7 +2258,8 @@ private fun startVpnService(
     astraUri: String,
     transportMode: String,
     killSwitch: Boolean,
-    excludedApps: Set<String>
+    excludedApps: Set<String>,
+    splitAllowlist: Boolean = false
 ) {
     val intent = Intent(context, AstraVpnService::class.java).apply {
         action = AstraVpnService.ACTION_CONNECT
@@ -2042,6 +2267,7 @@ private fun startVpnService(
         putExtra(AstraVpnService.EXTRA_TRANSPORT_MODE, transportMode)
         putExtra(AstraVpnService.EXTRA_KILL_SWITCH, killSwitch)
         putStringArrayListExtra(AstraVpnService.EXTRA_SPLIT_APPS, ArrayList(excludedApps))
+        putExtra(AstraVpnService.EXTRA_SPLIT_ALLOWLIST, splitAllowlist)
     }
     context.startForegroundService(intent)
 }

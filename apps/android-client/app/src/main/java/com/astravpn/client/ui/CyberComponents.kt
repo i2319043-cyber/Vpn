@@ -1,5 +1,6 @@
 package com.astravpn.client.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -289,6 +292,198 @@ fun StatusPill(
     }
 }
 
+/**
+ * Plan badge next to the app name: TRIAL / PRO / MAX / MANUAL.
+ * Colour carries the meaning — amber needs action, violet is paid, cyan is the owner's own key.
+ */
+@Composable
+fun PlanBadge(
+    planName: String,
+    isTrial: Boolean,
+    isExpired: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val label = planBadgeLabel(planName, isTrial)
+    val accent = when {
+        isExpired -> CyberRed
+        isTrial -> CyberAmber
+        label == "MAX" -> Color(0xFFA78BFA)
+        label == "MANUAL" -> CyberCyan
+        else -> CyberEmeraldBright
+    }
+    if (label.isBlank()) return
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(accent.copy(alpha = 0.15f))
+            .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(7.dp))
+            .padding(horizontal = 7.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = label,
+            color = accent,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.8.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/** Maps a server plan ("Astra Pro — 1 месяц") to the short badge the header shows. */
+fun planBadgeLabel(planName: String, isTrial: Boolean): String {
+    if (isTrial) return "TRIAL"
+    val n = planName.lowercase()
+    return when {
+        n.isBlank() -> ""
+        n.contains("max") -> "MAX"
+        n.contains("pro") -> "PRO"
+        else -> "MANUAL"
+    }
+}
+
+/**
+ * "Осталось 8.4 ГБ до 12 января" — the monthly quota block.
+ * Unlimited plans get a calm "Без лимита" instead of an empty bar.
+ */
+@Composable
+fun TrafficQuotaCard(
+    usedBytes: Long,
+    limitBytes: Long,
+    resetAtIso: String,
+    isTrial: Boolean,
+    modifier: Modifier = Modifier,
+    onUpgrade: (() -> Unit)? = null
+) {
+    val unlimited = limitBytes <= 0L
+    val remaining = if (unlimited) 0L else (limitBytes - usedBytes).coerceAtLeast(0L)
+    val usedFraction = if (unlimited || limitBytes <= 0L) 0f
+    else (usedBytes.toFloat() / limitBytes.toFloat()).coerceIn(0f, 1f)
+    val nearlyOut = !unlimited && usedFraction >= 0.85f
+    val accent = when {
+        unlimited -> CyberCyan
+        nearlyOut -> CyberRed
+        usedFraction >= 0.65f -> CyberAmber
+        else -> CyberEmeraldBright
+    }
+    val animatedFraction by animateFloatAsState(
+        targetValue = usedFraction,
+        animationSpec = tween(700, easing = FastOutSlowInEasing),
+        label = "quotaBar"
+    )
+
+    GlassCard(
+        modifier = modifier,
+        highlightBorder = accent.copy(alpha = 0.30f),
+        contentPadding = 13.dp
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (isTrial) "ПРОБНЫЙ ПЕРИОД" else "ТРАФИК В ЭТОМ МЕСЯЦЕ",
+                color = CyberTextMuted,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.1.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+            if (!unlimited) {
+                Text(
+                    text = "${(usedFraction * 100).toInt()}%",
+                    color = accent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(7.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                text = if (unlimited) "Без лимита" else formatBytesCompact(remaining),
+                color = Color.White,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                softWrap = false
+            )
+            if (!unlimited) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "осталось из ${formatBytesCompact(limitBytes)}",
+                    color = CyberTextDim,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(bottom = 3.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(99.dp))
+                .background(Color(0x1FFFFFFF))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(if (unlimited) 1f else animatedFraction)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(accent.copy(alpha = 0.75f), accent)
+                        )
+                    )
+            )
+        }
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = buildString {
+                if (!unlimited) {
+                    append("Израсходовано ${formatBytesCompact(usedBytes)}")
+                } else {
+                    append("Скорость не ограничена")
+                }
+                val resetLabel = com.astravpn.client.data.SubscriptionExpiry.humanDate(resetAtIso)
+                if (resetLabel.isNotBlank()) append(" · сброс $resetLabel")
+            },
+            color = CyberTextDim,
+            fontSize = 10.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+        if (nearlyOut && onUpgrade != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Button(
+                onClick = onUpgrade,
+                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Заканчивается — продлить",
+                    color = Color(0xFF041019),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
 /** Compact pill action used by the quick-actions row. */
 @Composable
 fun QuickActionChip(
@@ -297,6 +492,7 @@ fun QuickActionChip(
     modifier: Modifier = Modifier,
     accent: Color = CyberCyan,
     enabled: Boolean = true,
+    loading: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
@@ -306,10 +502,19 @@ fun QuickActionChip(
             .clip(RoundedCornerShape(15.dp))
             .background(Brush.verticalGradient(listOf(CyberSurfaceRaised, CyberSurfaceSunken)))
             .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(15.dp))
-            .pressable(enabled = enabled, scaleDown = 0.93f, onClick = onClick)
+            .pressable(enabled = enabled && !loading, scaleDown = 0.93f, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 10.dp)
     ) {
-        AstraIcon(kind = icon, iconSize = 14.dp, tint = if (enabled) accent else CyberTextDim)
+        if (loading) {
+            // A dimmed chip reads as "broken"; a spinner reads as "working".
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                color = accent,
+                strokeWidth = 1.6.dp
+            )
+        } else {
+            AstraIcon(kind = icon, iconSize = 14.dp, tint = if (enabled) accent else CyberTextDim)
+        }
         Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = label,

@@ -41,6 +41,10 @@ data class SubscriptionManifest(
     val assignedIp: String,
     val trafficUsedBytes: Long,
     val trafficLimitBytes: Long,
+    val trafficResetAt: String = "",
+    val planId: String = "",
+    val planName: String = "",
+    val planIsTrial: Boolean = false,
     val maxDevices: Int,
     val devicesUsed: Int,
     val devices: List<BoundDeviceItem>,
@@ -57,8 +61,8 @@ data class SubscriptionManifest(
 class SubscriptionRepository {
 
     companion object {
-        const val APP_VERSION_CODE = 12
-        const val APP_VERSION_NAME = "2.4.0"
+        const val APP_VERSION_CODE = 15
+        const val APP_VERSION_NAME = "2.6.0"
     }
 
     suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
@@ -277,6 +281,10 @@ class SubscriptionRepository {
             assignedIp = root.optString("assigned_ip"),
             trafficUsedBytes = root.optLong("traffic_used_bytes", 0L),
             trafficLimitBytes = root.optLong("traffic_limit_bytes", 0L),
+            trafficResetAt = root.optString("traffic_reset_at", ""),
+            planId = root.optString("plan_id", ""),
+            planName = root.optString("plan_name", ""),
+            planIsTrial = root.optBoolean("plan_is_trial", false),
             maxDevices = root.optInt("max_devices", 3),
             devicesUsed = root.optInt("devices_used", devs.size),
             devices = devs,

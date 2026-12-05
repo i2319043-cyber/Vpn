@@ -37,6 +37,27 @@ class ClientPreferences(context: Context) {
         }
         set(value) = prefs.edit().putString("control_plane_url", value.trim()).apply()
 
+    /** Last successful sync — lets the plan/traffic badge render before the network answers. */
+    var cachedPlanName: String
+        get() = prefs.getString("cached_plan_name", "") ?: ""
+        set(value) = prefs.edit().putString("cached_plan_name", value.trim()).apply()
+
+    var cachedPlanIsTrial: Boolean
+        get() = prefs.getBoolean("cached_plan_is_trial", false)
+        set(value) = prefs.edit().putBoolean("cached_plan_is_trial", value).apply()
+
+    var cachedTrafficUsedBytes: Long
+        get() = prefs.getLong("cached_traffic_used", 0L)
+        set(value) = prefs.edit().putLong("cached_traffic_used", value).apply()
+
+    var cachedTrafficLimitBytes: Long
+        get() = prefs.getLong("cached_traffic_limit", 0L)
+        set(value) = prefs.edit().putLong("cached_traffic_limit", value).apply()
+
+    var cachedTrafficResetAt: String
+        get() = prefs.getString("cached_traffic_reset", "") ?: ""
+        set(value) = prefs.edit().putString("cached_traffic_reset", value.trim()).apply()
+
     var subToken: String
         get() = prefs.getString("sub_token", "") ?: ""
         set(value) = prefs.edit().putString("sub_token", value.trim()).apply()
@@ -65,6 +86,23 @@ class ClientPreferences(context: Context) {
     var supportTelegram: String
         get() = prefs.getString("support_telegram", "") ?: ""
         set(value) = prefs.edit().putString("support_telegram", value.trim()).apply()
+
+    /**
+     * Split-tunnel policy. `false` (default) = everything goes through the tunnel and the
+     * selected apps bypass it. `true` = the tunnel carries *only* the selected apps (banking
+     * apps stay direct, everything else is protected / blocks carrier DPI).
+     */
+    var splitOnlySelected: Boolean
+        get() = prefs.getBoolean("split_only_selected", false)
+        set(value) = prefs.edit().putBoolean("split_only_selected", value)
+
+    /**
+     * Separate selection for allow-list mode. Without it, flipping the switch would silently
+     * reinterpret the user's banking bypass list as "the only apps to protect".
+     */
+    var allowedApps: Set<String>
+        get() = prefs.getStringSet("allowed_apps", emptySet()) ?: emptySet()
+        set(value) = prefs.edit().putStringSet("allowed_apps", value).apply()
 
     var excludedApps: Set<String>
         get() = prefs.getStringSet("excluded_apps", emptySet())?.toSet() ?: emptySet()

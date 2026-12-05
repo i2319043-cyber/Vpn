@@ -54,6 +54,8 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
         const val EXTRA_TRANSPORT_MODE = "extra_transport_mode" // "auto", "udp", "tls"
         const val EXTRA_KILL_SWITCH = "extra_kill_switch"
         const val EXTRA_SPLIT_APPS = "extra_disallowed_packages"
+        // true = tunnel only the listed apps (allow-list), false = tunnel everything except them
+        const val EXTRA_SPLIT_ALLOWLIST = "extra_split_allowlist"
 
         private const val CHANNEL_ID = "astravpn_tunnel_channel"
         private const val NOTIFICATION_ID = 1001
@@ -75,6 +77,8 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
     private var activeTransportMode: String = "auto"
     private var activeKillSwitch: Boolean = true
     private var activeExcludedApps: List<String> = emptyList()
+    // false = "всё через VPN, кроме выбранных"; true = "только выбранные через VPN"
+    private var activeSplitAllowlist: Boolean = false
     private var userRequestedStop: Boolean = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -86,7 +90,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
             ) {
                 connectJob = serviceScope.launch {
                     delay(500)
-                    establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps)
+                    establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps, activeSplitAllowlist)
                 }
             }
         }
@@ -118,6 +122,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 activeTransportMode = intent.getStringExtra(EXTRA_TRANSPORT_MODE) ?: "auto"
                 activeKillSwitch = intent.getBooleanExtra(EXTRA_KILL_SWITCH, true)
                 activeExcludedApps = intent.getStringArrayListExtra(EXTRA_SPLIT_APPS).orEmpty()
+                activeSplitAllowlist = intent.getBooleanExtra(EXTRA_SPLIT_ALLOWLIST, false)
 
                 if (Build.VERSION.SDK_INT >= 34) {
                     startForeground(
@@ -132,7 +137,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
 
                 connectJob?.cancel()
                 connectJob = serviceScope.launch {
-                    establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps)
+                    establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps, activeSplitAllowlist)
                 }
             }
             ACTION_DISCONNECT -> {
@@ -157,7 +162,8 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
         astraUri: String,
         transportMode: String,
         killSwitch: Boolean,
-        disallowedPackages: List<String>
+        disallowedPackages: List<String>,
+        splitAllowlist: Boolean = false
     ) {
         try {
             _runtimeState.value = TunnelRuntimeStats(
@@ -207,8 +213,16 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
             runCatching { builder.addDisallowedApplication("com.astravpn.client") }
             runCatching { builder.addDisallowedApplication("com.astravpn.pro") }
 
-            disallowedPackages.forEach { pkg ->
-                runCatching { builder.addDisallowedApplication(pkg) }
+            if (splitAllowlist && disallowedPackages.isNotEmpty()) {
+                // Allow-list mode ("только выбранные приложения через VPN"): everything else
+                // stays on the carrier network, so banking apps never see the tunnel.
+                disallowedPackages.forEach { pkg ->
+                    runCatching { builder.addAllowedApplication(pkg) }
+                }
+            } else {
+                disallowedPackages.forEach { pkg ->
+                    runCatching { builder.addDisallowedApplication(pkg) }
+                }
             }
 
             val pfd = builder.establish()

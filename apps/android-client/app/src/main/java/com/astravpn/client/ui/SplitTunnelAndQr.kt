@@ -147,8 +147,10 @@ fun parseDeepLinkOrToken(
 fun SplitTunnelingDialog(
     installedApps: List<InstalledAppEntry>,
     excludedPackages: Set<String>,
+    onlySelected: Boolean,
     onTogglePackage: (String) -> Unit,
     onApplyRuPreset: () -> Unit,
+    onToggleOnlySelected: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
@@ -168,7 +170,11 @@ fun SplitTunnelingDialog(
                 Text("Раздельное туннелирование", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Отмеченные приложения (банки, такси, Госуслуги) работают напрямую, мимо VPN",
+                    if (onlySelected) {
+                        "Через VPN идут только отмеченные приложения. Остальные — напрямую, мимо туннеля"
+                    } else {
+                        "Отмеченные приложения (банки, такси, Госуслуги) работают напрямую, мимо VPN"
+                    },
                     color = Color(0xFF94A3B8),
                     fontSize = 12.sp
                 )
@@ -176,6 +182,41 @@ fun SplitTunnelingDialog(
         },
         text = {
             Column(modifier = Modifier.height(430.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF111A2E))
+                        .border(1.dp, Color(0x3322D3EE), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Только выбранные через VPN",
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            if (onlySelected) "Включено: остальные приложения идут напрямую" else "Выключено: VPN для всех, кроме отмеченных",
+                            color = Color(0xFF64748B),
+                            fontSize = 10.sp,
+                            maxLines = 2
+                        )
+                    }
+                    Switch(
+                        checked = onlySelected,
+                        onCheckedChange = onToggleOnlySelected,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF050811),
+                            checkedTrackColor = Color(0xFF22D3EE)
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
                 Button(
                     onClick = onApplyRuPreset,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D4ED8)),
@@ -199,6 +240,14 @@ fun SplitTunnelingDialog(
                     maxLines = 2
                 )
                 Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    if (onlySelected) "ПРИЛОЖЕНИЯ ЧЕРЕЗ VPN" else "ПРИЛОЖЕНИЯ МИМО VPN",
+                    color = Color(0xFF22D3EE),
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.padding(bottom = 5.dp)
+                )
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },

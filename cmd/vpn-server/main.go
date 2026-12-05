@@ -36,6 +36,18 @@ func main() {
 	}
 	defer st.Close()
 
+	// Monthly traffic windows: a metered peer's counters must reset even while it is idle,
+	// otherwise "осталось ГБ" would stay at zero until the next handshake.
+	go func() {
+		ticker := time.NewTicker(30 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			if n := st.RollTrafficPeriods(); n > 0 {
+				log.Printf("Monthly traffic quotas reset for %d subscription(s)", n)
+			}
+		}
+	}()
+
 	// Seed a starter demo peer if store has zero peers so user can inspect/export right away
 	if len(st.ListPeers()) == 0 {
 		_, _ = st.CreatePeer(store.CreatePeerRequest{

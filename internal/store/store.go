@@ -20,22 +20,22 @@ import (
 )
 
 var (
-	ErrPeerNotFound    = errors.New("peer not found")
-	ErrNodeNotFound    = errors.New("vpn node not found")
-	ErrOrderNotFound   = errors.New("payment order not found")
-	ErrTrialAlreadyUsed = errors.New("пробный период уже активирован для этого Telegram-аккаунта")
+	ErrPeerNotFound       = errors.New("peer not found")
+	ErrNodeNotFound       = errors.New("vpn node not found")
+	ErrOrderNotFound      = errors.New("payment order not found")
+	ErrTrialAlreadyUsed   = errors.New("пробный период уже активирован для этого Telegram-аккаунта")
 	ErrDeviceLimitReached = errors.New("превышен лимит устройств на подписку (отвяжите старое устройство в профиле или Telegram-боте)")
-	ErrInvalidSubToken = errors.New("subscription token not found")
-	ErrSubnetExhausted = errors.New("VPN IPv4 subnet address pool exhausted")
+	ErrInvalidSubToken    = errors.New("subscription token not found")
+	ErrSubnetExhausted    = errors.New("VPN IPv4 subnet address pool exhausted")
 )
 
 // VPNNode describes a VPN data-plane server location (local primary node or remote VPS agent).
 type VPNNode struct {
 	ID              string    `json:"id"`
-	Name            string    `json:"name"`         // e.g., "Netherlands #1 (Amsterdam)"
-	Region          string    `json:"region"`       // e.g., "Amsterdam, NL"
-	CountryCode     string    `json:"country_code"` // ISO 2-letter code, e.g., "NL", "DE", "SE", "US"
-	Endpoint        string    `json:"endpoint"`     // Public UDP host:port for clients, e.g. "185.x.x.x:51820"
+	Name            string    `json:"name"`                   // e.g., "Netherlands #1 (Amsterdam)"
+	Region          string    `json:"region"`                 // e.g., "Amsterdam, NL"
+	CountryCode     string    `json:"country_code"`           // ISO 2-letter code, e.g., "NL", "DE", "SE", "US"
+	Endpoint        string    `json:"endpoint"`               // Public UDP host:port for clients, e.g. "185.x.x.x:51820"
 	TLSEndpoint     string    `json:"tls_endpoint,omitempty"` // Fallback TCP/TLS host:port (Variant 3 DPI bypass), e.g. "185.x.x.x:443"
 	PublicKeyHex    string    `json:"public_key_hex"`
 	AgentToken      string    `json:"agent_token,omitempty"` // Secret token used by remote vpn-node agent to sync & report
@@ -68,22 +68,30 @@ type Peer struct {
 	MaxDevices        int          `json:"max_devices"` // Default 3 simultaneous bound devices per subscription
 	Devices           []PeerDevice `json:"devices,omitempty"`
 	ShortIDHex        string       `json:"short_id_hex"` // 8-byte hex (16 chars) used in HandshakeInit
-	Name              string     `json:"name"`
-	Email             string     `json:"email,omitempty"`
-	Note              string     `json:"note,omitempty"`
-	AssignedIP        string     `json:"assigned_ip"`
-	PrivateKeyHex     string     `json:"private_key_hex"`
-	PublicKeyHex      string     `json:"public_key_hex"`
-	PresharedKeyHex   string     `json:"preshared_key_hex"`
-	Enabled           bool       `json:"enabled"`
-	TrafficLimitGB    float64    `json:"traffic_limit_gb"` // 0 = unlimited
-	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
-	BytesRx           uint64     `json:"bytes_rx"`
-	BytesTx           uint64     `json:"bytes_tx"`
-	CreatedAt         time.Time  `json:"created_at"`
-	LastHandshakeAt   *time.Time `json:"last_handshake_at,omitempty"`
-	LastEndpoint      string     `json:"last_endpoint,omitempty"`
-	MorphingEnabled   bool       `json:"morphing_enabled"`
+	Name              string       `json:"name"`
+	Email             string       `json:"email,omitempty"`
+	Note              string       `json:"note,omitempty"`
+	AssignedIP        string       `json:"assigned_ip"`
+	PrivateKeyHex     string       `json:"private_key_hex"`
+	PublicKeyHex      string       `json:"public_key_hex"`
+	PresharedKeyHex   string       `json:"preshared_key_hex"`
+	Enabled           bool         `json:"enabled"`
+	TrafficLimitGB    float64      `json:"traffic_limit_gb"` // 0 = unlimited
+	ExpiresAt         *time.Time   `json:"expires_at,omitempty"`
+	// PlanID / PlanName let the client show a Trial / Pro / Max badge without a second request.
+	// Empty for peers created by hand from the Admin Panel — those are treated as "manual".
+	PlanID      string `json:"plan_id,omitempty"`
+	PlanName    string `json:"plan_name,omitempty"`
+	PlanIsTrial bool   `json:"plan_is_trial,omitempty"`
+	// TrafficPeriodStart is the first day of the monthly billing window the counters belong to.
+	// When a new window starts the server zeroes BytesRx/BytesTx, so "осталось ГБ" is per month.
+	TrafficPeriodStart *time.Time `json:"traffic_period_start,omitempty"`
+	BytesRx            uint64     `json:"bytes_rx"`
+	BytesTx            uint64     `json:"bytes_tx"`
+	CreatedAt          time.Time  `json:"created_at"`
+	LastHandshakeAt    *time.Time `json:"last_handshake_at,omitempty"`
+	LastEndpoint       string     `json:"last_endpoint,omitempty"`
+	MorphingEnabled    bool       `json:"morphing_enabled"`
 }
 
 // ShortIDBytes returns the 8-byte identifier used on the wire.
@@ -116,24 +124,24 @@ func (p *Peer) IsAllowed() (bool, string) {
 
 // ServerSettings holds persistent Control Plane & Primary Node settings.
 type ServerSettings struct {
-	ServerName       string   `json:"server_name"`
-	CountryCode      string   `json:"country_code"`
-	Region           string   `json:"region"`
-	PublicEndpoint   string   `json:"public_endpoint"`           // e.g., "vpn.example.com:51820" (UDP)
-	PublicTLSEndpoint string  `json:"public_tls_endpoint"`       // e.g., "vpn.example.com:8443" (TCP/TLS fallback)
-	ListenUDP        string   `json:"listen_udp"`                // e.g., "0.0.0.0:51820"
-	ListenTLS        string   `json:"listen_tls"`                // e.g., "0.0.0.0:8443"
-	SubnetCIDR       string   `json:"subnet_cidr"`               // e.g., "10.8.0.1/24"
-	DNSServers       []string `json:"dns_servers"`
-	MTU              int      `json:"mtu"`
-	PrivateKeyHex    string   `json:"private_key_hex"`
-	PublicKeyHex     string   `json:"public_key_hex"`
-	AdminPassHashHex string   `json:"admin_pass_hash_hex"`
-	WebhookSecret    string   `json:"webhook_secret,omitempty"`
-	BotRenewURL      string   `json:"bot_renew_url,omitempty"`
-	SupportURL       string   `json:"support_url,omitempty"`
-	PrivacyURL       string   `json:"privacy_url,omitempty"`
-	Obfuscation      bool     `json:"obfuscation"`
+	ServerName        string   `json:"server_name"`
+	CountryCode       string   `json:"country_code"`
+	Region            string   `json:"region"`
+	PublicEndpoint    string   `json:"public_endpoint"`     // e.g., "vpn.example.com:51820" (UDP)
+	PublicTLSEndpoint string   `json:"public_tls_endpoint"` // e.g., "vpn.example.com:8443" (TCP/TLS fallback)
+	ListenUDP         string   `json:"listen_udp"`          // e.g., "0.0.0.0:51820"
+	ListenTLS         string   `json:"listen_tls"`          // e.g., "0.0.0.0:8443"
+	SubnetCIDR        string   `json:"subnet_cidr"`         // e.g., "10.8.0.1/24"
+	DNSServers        []string `json:"dns_servers"`
+	MTU               int      `json:"mtu"`
+	PrivateKeyHex     string   `json:"private_key_hex"`
+	PublicKeyHex      string   `json:"public_key_hex"`
+	AdminPassHashHex  string   `json:"admin_pass_hash_hex"`
+	WebhookSecret     string   `json:"webhook_secret,omitempty"`
+	BotRenewURL       string   `json:"bot_renew_url,omitempty"`
+	SupportURL        string   `json:"support_url,omitempty"`
+	PrivacyURL        string   `json:"privacy_url,omitempty"`
+	Obfuscation       bool     `json:"obfuscation"`
 }
 
 type persistedState struct {
@@ -152,8 +160,8 @@ type ClientProfileConfig struct {
 	NodeID          string   `json:"node_id,omitempty"`
 	NodeName        string   `json:"node_name,omitempty"`
 	CountryCode     string   `json:"country_code,omitempty"`
-	ServerEndpoint  string   `json:"server_endpoint"`               // Primary fast UDP endpoint
-	TLSEndpoint     string   `json:"tls_endpoint,omitempty"`        // Fallback TCP/TLS 443/8443 endpoint for strict networks
+	ServerEndpoint  string   `json:"server_endpoint"`        // Primary fast UDP endpoint
+	TLSEndpoint     string   `json:"tls_endpoint,omitempty"` // Fallback TCP/TLS 443/8443 endpoint for strict networks
 	ServerPublicKey string   `json:"server_public_key"`
 	PeerShortID     string   `json:"peer_short_id"`
 	ClientPrivKey   string   `json:"client_private_key"`
@@ -202,15 +210,15 @@ func ParseAstraURI(uri string) (*ClientProfileConfig, error) {
 
 // ClientNodeOption represents a selectable server location inside the Android / Mobile Client App.
 type ClientNodeOption struct {
-	ID             string              `json:"id"`
-	Name           string              `json:"name"`
-	Region         string              `json:"region"`
-	CountryCode    string              `json:"country_code"`
-	Status         string              `json:"status"`
-	LoadPercent    int                 `json:"load_percent"`
-	LatencyMs      int                 `json:"latency_ms"`
-	AstraURI       string              `json:"astra_uri"`
-	TunnelConfig   ClientProfileConfig `json:"tunnel_config"`
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	Region       string              `json:"region"`
+	CountryCode  string              `json:"country_code"`
+	Status       string              `json:"status"`
+	LoadPercent  int                 `json:"load_percent"`
+	LatencyMs    int                 `json:"latency_ms"`
+	AstraURI     string              `json:"astra_uri"`
+	TunnelConfig ClientProfileConfig `json:"tunnel_config"`
 }
 
 // AppUpdateInfo advertises the latest Android APK version so clients can self-update outside Google Play.
@@ -231,6 +239,10 @@ type ClientSubscriptionManifest struct {
 	AssignedIP        string             `json:"assigned_ip"`
 	TrafficUsedBytes  uint64             `json:"traffic_used_bytes"`
 	TrafficLimitBytes uint64             `json:"traffic_limit_bytes"` // 0 = unlimited
+	TrafficResetAt    *time.Time         `json:"traffic_reset_at,omitempty"`
+	PlanID            string             `json:"plan_id,omitempty"`
+	PlanName          string             `json:"plan_name,omitempty"`
+	PlanIsTrial       bool               `json:"plan_is_trial,omitempty"`
 	ExpiresAt         *time.Time         `json:"expires_at,omitempty"`
 	MaxDevices        int                `json:"max_devices"`
 	DevicesUsed       int                `json:"devices_used"`
@@ -1148,11 +1160,60 @@ func (s *Store) AddTraffic(peerID string, rxDelta, txDelta uint64) bool {
 	if !ok {
 		return false
 	}
+	if s.rollTrafficPeriodLocked(p) {
+		s.dirty = true
+	}
 	p.BytesRx += rxDelta
 	p.BytesTx += txDelta
 	s.dirty = true
 	allowed, _ := p.IsAllowed()
 	return allowed
+}
+
+// trafficPeriodLength is the quota window for metered plans. Pro/Max are unlimited, but the
+// window still applies to Trial peers so "осталось ГБ в этом месяце" is well defined.
+const trafficPeriodLength = 30 * 24 * time.Hour
+
+// rollTrafficPeriodLocked starts a fresh monthly traffic window when the previous one elapsed.
+// Returns true when counters were reset. Caller must hold s.mu for writing.
+func (s *Store) rollTrafficPeriodLocked(p *Peer) bool {
+	now := time.Now().UTC()
+	start := now
+	if p.TrafficPeriodStart != nil && !p.TrafficPeriodStart.IsZero() {
+		start = *p.TrafficPeriodStart
+	}
+	if now.Sub(start) < trafficPeriodLength {
+		if p.TrafficPeriodStart == nil {
+			p.TrafficPeriodStart = &start
+			return true
+		}
+		return false
+	}
+	// Whole periods may have been skipped (server offline) — advance to the current window.
+	for now.Sub(start) >= trafficPeriodLength {
+		start = start.Add(trafficPeriodLength)
+	}
+	p.TrafficPeriodStart = &start
+	p.BytesRx = 0
+	p.BytesTx = 0
+	return true
+}
+
+// RollTrafficPeriods sweeps every peer, resetting quotas whose monthly window has expired.
+// The server calls it from a background ticker so an idle account still resets on schedule.
+func (s *Store) RollTrafficPeriods() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reset := 0
+	for _, p := range s.peers {
+		if s.rollTrafficPeriodLocked(p) {
+			reset++
+		}
+	}
+	if reset > 0 {
+		s.dirty = true
+	}
+	return reset
 }
 
 // ExportClientProfile builds the ready-to-import ClientProfileConfig for a peer on the primary node.
@@ -1216,8 +1277,8 @@ func (s *Store) ExportClientProfileForNode(peerID string, nodeID string) (*Clien
 }
 
 const (
-	CurrentAndroidVersionCode = 12
-	CurrentAndroidVersionName = "2.4.0"
+	CurrentAndroidVersionCode = 15
+	CurrentAndroidVersionName = "2.6.0"
 	// Self-hosted fallback: served by the Control Plane itself from ./downloads
 	DefaultApkDownloadURL = "/download/AstraVPN.apk"
 
@@ -1381,6 +1442,19 @@ func (s *Store) BuildClientManifestForRequestHost(subToken string, requestHost s
 	if peerCopy.TrafficLimitGB > 0 {
 		limitBytes = uint64(peerCopy.TrafficLimitGB * 1024 * 1024 * 1024)
 	}
+	// When the current quota window ends — the client renders "сброс 12 января".
+	var trafficResetAt *time.Time
+	periodStart := peerCopy.TrafficPeriodStart
+	if periodStart == nil || periodStart.IsZero() {
+		now := time.Now().UTC()
+		if periodStart == nil {
+			resetAt := now.Add(trafficPeriodLength)
+			trafficResetAt = &resetAt
+		}
+	} else {
+		resetAt := periodStart.Add(trafficPeriodLength)
+		trafficResetAt = &resetAt
+	}
 
 	nodeOptions := make([]ClientNodeOption, 0, len(nodes))
 	recommendedID := ""
@@ -1451,6 +1525,10 @@ func (s *Store) BuildClientManifestForRequestHost(subToken string, requestHost s
 		AssignedIP:        peerCopy.AssignedIP,
 		TrafficUsedBytes:  peerCopy.BytesRx + peerCopy.BytesTx,
 		TrafficLimitBytes: limitBytes,
+		TrafficResetAt:    trafficResetAt,
+		PlanID:            peerCopy.PlanID,
+		PlanName:          peerCopy.PlanName,
+		PlanIsTrial:       peerCopy.PlanIsTrial,
 		ExpiresAt:         peerCopy.ExpiresAt,
 		MaxDevices:        maxDevs,
 		DevicesUsed:       len(devsCopy),

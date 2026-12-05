@@ -65,7 +65,11 @@ class AstraTileService : TileService() {
             putExtra(AstraVpnService.EXTRA_ASTRA_URI, savedUri)
             putExtra(AstraVpnService.EXTRA_TRANSPORT_MODE, prefs.transportMode)
             putExtra(AstraVpnService.EXTRA_KILL_SWITCH, prefs.killSwitch)
-            putStringArrayListExtra(AstraVpnService.EXTRA_SPLIT_APPS, ArrayList(prefs.excludedApps))
+            putStringArrayListExtra(
+                AstraVpnService.EXTRA_SPLIT_APPS,
+                ArrayList(if (prefs.splitOnlySelected) prefs.allowedApps else prefs.excludedApps)
+            )
+            putExtra(AstraVpnService.EXTRA_SPLIT_ALLOWLIST, prefs.splitOnlySelected)
         }
         startForegroundService(startIntent)
         syncTileVisualState(true)
