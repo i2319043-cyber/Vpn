@@ -40,11 +40,32 @@ if ss -ltn 2>/dev/null | grep -q ':443 ';   then ok "TCP 443 (панель/HTTPS
 echo
 
 echo "[сертификат туннеля]"
-DOMAIN=""
-[[ -f "${INSTALL_DIR}/.env" ]] && DOMAIN="$(sed -nE 's/^ASTRAVPN_DOMAIN=([^[:space:]]+).*/\1/p' "${INSTALL_DIR}/.env" | head -n1)"
-[[ -z "${DOMAIN}" && -f "${INSTALL_DIR}/.env" ]] && \
-  DOMAIN="$(sed -nE 's|^ASTRAVPN_PUBLIC_URL=(https?://)?([^/[:space:]]+).*|\2|p' "${INSTALL_DIR}/.env" | head -n1)"
-DOMAIN="${DOMAIN%%:*}"
+# Домен ищем в нескольких местах: .env может содержать голый IP (установка без домена),
+# и тогда единственные надёжные источники — Caddyfile и лог самой службы, где сертификат
+# уже назван по имени.
+domain_from_env() {
+  local d=""
+  if [[ -f "${INSTALL_DIR}/.env" ]]; then
+    d="$(sed -nE 's/^ASTRAVPN_DOMAIN=([^[:space:]]+).*/\1/p' "${INSTALL_DIR}/.env" | head -n1)"
+    if [[ -z "${d}" ]]; then
+      d="$(sed -nE 's|^ASTRAVPN_PUBLIC_URL=(https?://)?([^/[:space:]]+).*|\2|p' "${INSTALL_DIR}/.env" | head -n1)"
+    fi
+  fi
+  d="${d%%:*}"
+  [[ "${d}" =~ ^[0-9.]+$ || "${d}" == "localhost" ]] && d=""
+  echo "${d}"
+}
+domain_from_caddy() {
+  [[ -f /etc/caddy/Caddyfile ]] || return 0
+  grep -oE '^[a-zA-Z0-9][a-zA-Z0-9.-]+\.[a-zA-Z]{2,}' /etc/caddy/Caddyfile 2>/dev/null | head -n1
+}
+domain_from_log() {
+  journalctl -u "${UNIT}" -n 200 --no-pager -o cat 2>/dev/null |
+    grep -oE 'cert: [a-zA-Z0-9][a-zA-Z0-9.-]+\.[a-zA-Z]{2,}' | tail -n1 | sed 's/^cert: //'
+}
+DOMAIN="$(domain_from_env)"
+[[ -z "${DOMAIN}" ]] && DOMAIN="$(domain_from_caddy)"
+[[ -z "${DOMAIN}" ]] && DOMAIN="$(domain_from_log)"
 if [[ -n "${DOMAIN}" ]] && ss -ltn 2>/dev/null | grep -q ':8443 '; then
   INFO="$(echo | timeout 8 openssl s_client -connect 127.0.0.1:8443 -servername "${DOMAIN}" 2>/dev/null |
           openssl x509 -noout -issuer -subject -dates 2>/dev/null || true)"
@@ -61,6 +82,9 @@ if [[ -n "${DOMAIN}" ]] && ss -ltn 2>/dev/null | grep -q ':8443 '; then
   fi
 else
   warn "домен не определён или 8443 закрыт"
+  echo "      что видно в логе службы:"
+  journalctl -u "${UNIT}" -n 50 --no-pager -o cat 2>/dev/null | grep -i "cert" | tail -2 | sed 's/^/      /'
+  echo "      → sudo ./scripts/tls-cert.sh --check <домен>"
 fi
 echo
 
