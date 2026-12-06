@@ -346,3 +346,49 @@ func TestTLSReadLoopFailureMarksTunnelDead(t *testing.T) {
 		t.Fatal("tlsReadLoop did not report a dead tunnel on a broken stream")
 	}
 }
+
+// A real deployment must NOT probe port 443: it belongs to Caddy (admin panel), so a probe
+// would only add dead waiting time to the UDP fallback.
+func TestTLSCandidatesSkips443OnRealHost(t *testing.T) {
+	cli := &Client{cfg: &store.ClientProfileConfig{TLSEndpoint: "vpn.example.com:8443"}}
+	if got := cli.tlsCandidates(); len(got) != 1 || got[0] != "vpn.example.com:8443" {
+		t.Fatalf("candidates = %v, want only the configured 8443 entry", got)
+	}
+	// Same for a bare IP — that address points at vpn-server, never at the TLS proxy.
+	cliIP := &Client{cfg: &store.ClientProfileConfig{TLSEndpoint: "85.192.26.199:8443"}}
+	if got := cliIP.tlsCandidates(); len(got) != 1 {
+		t.Fatalf("candidates = %v, want no 443 probe for a bare IP", got)
+	}
+}
+
+// The loopback demo stand is fronted by Caddy, so there 443 is a legitimate second candidate.
+func TestTLSCandidatesAdds443ForLoopback(t *testing.T) {
+	cli := &Client{cfg: &store.ClientProfileConfig{TLSEndpoint: "127.0.0.1:8443"}}
+	got := cli.tlsCandidates()
+	want := []string{"127.0.0.1:8443", "127.0.0.1:443"}
+	if len(got) != len(want) {
+		t.Fatalf("candidates = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("candidates[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// A profile already on 443 must not produce a duplicate candidate.
+func TestTLSCandidatesNoDuplicateOn443(t *testing.T) {
+	cli := &Client{cfg: &store.ClientProfileConfig{TLSEndpoint: "vpn.example.com:443"}}
+	if got := cli.tlsCandidates(); len(got) != 1 || got[0] != "vpn.example.com:443" {
+		t.Fatalf("candidates = %v, want single 443 entry", got)
+	}
+}
+
+// WebSocket tunnels (demo stand) have exactly one address and must never be rewritten.
+func TestTLSCandidatesKeepsWSS(t *testing.T) {
+	cli := &Client{cfg: &store.ClientProfileConfig{TLSEndpoint: "wss://demo.example.com/api/tunnel/ws"}}
+	got := cli.tlsCandidates()
+	if len(got) != 1 || got[0] != "wss://demo.example.com/api/tunnel/ws" {
+		t.Fatalf("candidates = %v, want the original wss entry", got)
+	}
+}

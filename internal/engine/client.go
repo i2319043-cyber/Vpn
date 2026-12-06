@@ -162,12 +162,70 @@ func (c *Client) Handshake(timeout time.Duration) error {
 		return udpErr
 	}
 
-	// Automatic DPI / Firewall Fallback: switch to TLS 1.3 over TCP
+	// Automatic DPI / Firewall Fallback: switch to TLS 1.3 over TCP.
+	// NOTE: the 443 candidate is only used when the profile explicitly advertises it. On a
+	// standard deployment port 443 belongs to Caddy (admin panel HTTPS), so blindly probing
+	// it would just add 3 s of dead wait to every fallback.
 	tlsBudget := timeout - udpBudget
-	if tlsBudget < 2*time.Second {
-		tlsBudget = 2500 * time.Millisecond
+	if tlsBudget < 3*time.Second {
+		tlsBudget = 3 * time.Second
 	}
-	return c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, tlsBudget)
+
+	candidates := c.tlsCandidates()
+	var lastTlsErr error
+	perCandidate := tlsBudget
+	if len(candidates) > 1 {
+		perCandidate = tlsBudget / time.Duration(len(candidates))
+		if perCandidate < 2500*time.Millisecond {
+			perCandidate = 2500 * time.Millisecond
+		}
+	}
+	for _, ep := range candidates {
+		saved := c.cfg.TLSEndpoint
+		c.cfg.TLSEndpoint = ep
+		err := c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, perCandidate)
+		c.cfg.TLSEndpoint = saved
+		if err == nil {
+			c.cfg.TLSEndpoint = ep // keep the working endpoint for this session
+			return nil
+		}
+		lastTlsErr = err
+	}
+	if lastTlsErr == nil {
+		lastTlsErr = udpErr
+	}
+	return lastTlsErr
+}
+
+// tlsCandidates returns the TLS fallback endpoints to try, in order.
+//
+// Port 443 is added only for the loopback/demo stand, where the tunnel is fronted by Caddy and
+// genuinely reachable on 443. On a real deployment 443 serves the admin panel, so probing it
+// would add dead waiting time to every UDP fallback instead of helping.
+func (c *Client) tlsCandidates() []string {
+	primary := c.cfg.TLSEndpoint
+	if c.endpointOverride != "" && c.transportPref == "tls" {
+		primary = c.endpointOverride
+	}
+	primary = strings.TrimSpace(primary)
+	if primary == "" {
+		return nil
+	}
+	out := []string{primary}
+	if strings.Contains(primary, "://") {
+		return out // ws:// / wss:// tunnels have exactly one address
+	}
+	host, port, err := net.SplitHostPort(primary)
+	if err != nil || port == "443" {
+		return out
+	}
+	// Loopback first: the demo stand runs Caddy in front of vpn-server, so 443 is real there —
+	// even though 127.0.0.1 is syntactically an IP.
+	loopback := host == "localhost" || net.ParseIP(host).IsLoopback()
+	if !loopback {
+		return out // a public IP/DNS name points straight at vpn-server, never at a TLS proxy
+	}
+	return append(out, net.JoinHostPort(host, "443"))
 }
 
 func (c *Client) buildHandshakeInit() (

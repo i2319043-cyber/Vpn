@@ -241,11 +241,30 @@ func (m *MobileTunnel) PreHandshake(uriOrJSON string, endpointOverride string, t
 	if targetLabel == "" {
 		targetLabel = cfg.ServerEndpoint
 	}
-	m.notify("CONNECTING", fmt.Sprintf("Шифрованное рукопожатие (%s)...", targetLabel))
-	if err := cli.Handshake(9 * time.Second); err != nil {
+
+	// Two attempts before surfacing an error. A single i/o timeout on a mobile network is
+	// usually a bad moment (cell handover, first packet after idle), not a broken server —
+	// users had to press ПУСК twice by hand for exactly this reason.
+	var lastErr error
+	for attempt := 1; attempt <= handshakeAttempts; attempt++ {
+		if attempt == 1 {
+			m.notify("CONNECTING", fmt.Sprintf("Шифрованное рукопожатие (%s)...", targetLabel))
+		} else {
+			m.notify("CONNECTING", "Повторное подключение...")
+		}
+		lastErr = cli.Handshake(handshakeTimeoutPerAttempt)
+		if lastErr == nil {
+			break
+		}
+		if isPermanentHandshakeError(lastErr) {
+			break
+		}
+		time.Sleep(handshakeRetryDelay)
+	}
+	if lastErr != nil {
 		_ = cli.Close()
-		m.notify("ERROR", err.Error())
-		return err
+		m.notify("ERROR", humanizeHandshakeError(lastErr, targetLabel))
+		return lastErr
 	}
 
 	m.mu.Lock()
@@ -412,4 +431,52 @@ func parseFlexibleConfig(input string) (*store.ClientProfileConfig, error) {
 		return nil, fmt.Errorf("invalid AstraVPN URI or JSON config: %w", err)
 	}
 	return &cfg, nil
+}
+
+// Handshake retry policy. Mobile carriers routinely drop the first TCP handshake after an
+// idle period or a cell handover; retrying once turns a scary red error into a 2-second delay.
+const (
+	handshakeAttempts         = 2
+	handshakeTimeoutPerAttempt = 15 * time.Second
+	handshakeRetryDelay        = 1500 * time.Millisecond
+)
+
+// isPermanentHandshakeError reports errors that retrying cannot fix (bad key, disabled peer,
+// mismatched protocol) so the second attempt is not wasted on them.
+func isPermanentHandshakeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"unauthorized", "forbidden", "invalid key", "bad key", "unknown peer",
+		"peer not found", "protocol version", "expired", "quota", "blocked",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// humanizeHandshakeError turns raw transport failures into something a phone user can act on.
+func humanizeHandshakeError(err error, target string) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "i/o timeout") || strings.Contains(msg, "timeout"):
+		return fmt.Sprintf("Сервер не ответил (%s). Проверьте связь и нажмите ПУСК ещё раз", target)
+	case strings.Contains(msg, "connection refused"):
+		return fmt.Sprintf("Сервер отклонил подключение (%s). Попробуйте позже", target)
+	case strings.Contains(msg, "no such host") || strings.Contains(msg, "dns"):
+		return "Не удалось определить адрес сервера — проверьте интернет"
+	case strings.Contains(msg, "network is unreachable") || strings.Contains(msg, "no route"):
+		return "Нет доступа в сеть — включите мобильные данные или Wi-Fi"
+	case strings.Contains(msg, "reset by peer") || strings.Contains(msg, "broken pipe"):
+		return "Соединение прервано. Нажмите ПУСК, чтобы подключиться заново"
+	default:
+		return err.Error()
+	}
 }
