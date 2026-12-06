@@ -43,6 +43,15 @@ type SessionInfo struct {
 	SessionBytesRx uint64    `json:"session_bytes_rx"`
 	SessionBytesTx uint64    `json:"session_bytes_tx"`
 	Morphing       bool      `json:"morphing"`
+
+	// Diagnostic counters. "Tunnel is up but pages break" is answered here, not by guessing:
+	// TxDropped > 0 means the server could not hand packets to the carrier interface.
+	SessionPacketsRx uint64    `json:"session_packets_rx"`
+	SessionPacketsTx uint64    `json:"session_packets_tx"`
+	TxDropped        uint64    `json:"tx_dropped"`
+	WriteErrors      uint64    `json:"write_errors"`
+	LastWriteError   string    `json:"last_write_error,omitempty"`
+	LastWriteErrorAt time.Time `json:"last_write_error_at,omitempty"`
 }
 
 // ThroughputSample holds a 1-second bandwidth sample for real-time charts.
@@ -78,6 +87,47 @@ type peerSession struct {
 
 	rxBytes atomic.Uint64
 	txBytes atomic.Uint64
+
+	// Per-session packet accounting. Bytes alone cannot answer "did we drop data?":
+	// a failing TLS write used to vanish into an ignored error while the session stayed
+	// in the maps, so the panel showed a healthy peer that was factually dead.
+	rxPackets  atomic.Uint64
+	txPackets  atomic.Uint64
+	txDropped  atomic.Uint64
+	writeErrs  atomic.Uint64
+	errMu      sync.Mutex
+	lastErr    string
+	lastErrAt  time.Time
+	lastErrLog time.Time
+}
+
+// noteWriteError records a transport write failure and logs it, at most once per 10 s per
+// session, so journalctl has evidence but a broken link cannot flood the log.
+func (ps *peerSession) noteWriteError(s *Server, err error) {
+	if err == nil {
+		return
+	}
+	ps.writeErrs.Add(1)
+	now := time.Now()
+	ps.errMu.Lock()
+	ps.lastErr = err.Error()
+	ps.lastErrAt = now
+	shouldLog := now.Sub(ps.lastErrLog) > 10*time.Second
+	if shouldLog {
+		ps.lastErrLog = now
+	}
+	ps.errMu.Unlock()
+	if shouldLog {
+		s.addEvent("WARN", fmt.Sprintf("Transport write failed for peer %q (%s): %v",
+			ps.peerName, net.IP(ps.assignedIP[:]).String(), err))
+	}
+}
+
+// writeErrorSnapshot returns the last write error and packet counters for the panel.
+func (ps *peerSession) writeErrorSnapshot() (msg string, at time.Time) {
+	ps.errMu.Lock()
+	defer ps.errMu.Unlock()
+	return ps.lastErr, ps.lastErrAt
 }
 
 func (ps *peerSession) endpointInfo() (transport, endpoint string) {
@@ -274,18 +324,25 @@ func (s *Server) ActiveSessions() []SessionInfo {
 	out := make([]SessionInfo, 0, len(s.bySessionID))
 	for _, sess := range s.bySessionID {
 		tr, ep := sess.endpointInfo()
+		lastErr, lastErrAt := sess.writeErrorSnapshot()
 		out = append(out, SessionInfo{
-			SessionID:      sess.serverSessionID,
-			PeerID:         sess.peerID,
-			PeerName:       sess.peerName,
-			AssignedIP:     net.IP(sess.assignedIP[:]).String(),
-			Transport:      tr,
-			RemoteEndpoint: ep,
-			ConnectedAt:    sess.connectedAt,
-			LastActivityAt: sess.lastSeen(),
-			SessionBytesRx: sess.rxBytes.Load(),
-			SessionBytesTx: sess.txBytes.Load(),
-			Morphing:       sess.morphing,
+			SessionID:        sess.serverSessionID,
+			PeerID:           sess.peerID,
+			PeerName:         sess.peerName,
+			AssignedIP:       net.IP(sess.assignedIP[:]).String(),
+			Transport:        tr,
+			RemoteEndpoint:   ep,
+			ConnectedAt:      sess.connectedAt,
+			LastActivityAt:   sess.lastSeen(),
+			SessionBytesRx:   sess.rxBytes.Load(),
+			SessionBytesTx:   sess.txBytes.Load(),
+			Morphing:         sess.morphing,
+			SessionPacketsRx: sess.rxPackets.Load(),
+			SessionPacketsTx: sess.txPackets.Load(),
+			TxDropped:        sess.txDropped.Load(),
+			WriteErrors:      sess.writeErrs.Load(),
+			LastWriteError:   lastErr,
+			LastWriteErrorAt: lastErrAt,
 		})
 	}
 	return out
@@ -300,18 +357,25 @@ func (s *Server) IsPeerOnline(peerID string) (bool, *SessionInfo) {
 		return false, nil
 	}
 	tr, ep := sess.endpointInfo()
+	lastErr, lastErrAt := sess.writeErrorSnapshot()
 	info := &SessionInfo{
-		SessionID:      sess.serverSessionID,
-		PeerID:         sess.peerID,
-		PeerName:       sess.peerName,
-		AssignedIP:     net.IP(sess.assignedIP[:]).String(),
-		Transport:      tr,
-		RemoteEndpoint: ep,
-		ConnectedAt:    sess.connectedAt,
-		LastActivityAt: sess.lastSeen(),
-		SessionBytesRx: sess.rxBytes.Load(),
-		SessionBytesTx: sess.txBytes.Load(),
-		Morphing:       sess.morphing,
+		SessionID:        sess.serverSessionID,
+		PeerID:           sess.peerID,
+		PeerName:         sess.peerName,
+		AssignedIP:       net.IP(sess.assignedIP[:]).String(),
+		Transport:        tr,
+		RemoteEndpoint:   ep,
+		ConnectedAt:      sess.connectedAt,
+		LastActivityAt:   sess.lastSeen(),
+		SessionBytesRx:   sess.rxBytes.Load(),
+		SessionBytesTx:   sess.txBytes.Load(),
+		Morphing:         sess.morphing,
+		SessionPacketsRx: sess.rxPackets.Load(),
+		SessionPacketsTx: sess.txPackets.Load(),
+		TxDropped:        sess.txDropped.Load(),
+		WriteErrors:      sess.writeErrs.Load(),
+		LastWriteError:   lastErr,
+		LastWriteErrorAt: lastErrAt,
 	}
 	return true, info
 }
@@ -585,6 +649,7 @@ func (s *Server) processEncryptedPacket(raw []byte, transport string, raddr *net
 
 	wireLen := uint64(len(raw))
 	sess.rxBytes.Add(wireLen)
+	sess.rxPackets.Add(1)
 	s.totalRx.Add(wireLen)
 	if !s.store.AddTraffic(sess.peerID, wireLen, 0) {
 		s.KickPeer(sess.peerID, "quota or expiration limit reached")
@@ -692,6 +757,8 @@ func (s *Server) sendWireToSession(sess *peerSession, wire []byte) error {
 func (s *Server) encryptAndSendIP(sess *peerSession, ipPkt []byte) {
 	inner, err := protocol.PackInnerPayload(ipPkt, sess.morphing)
 	if err != nil {
+		sess.txDropped.Add(1)
+		sess.noteWriteError(s, err)
 		return
 	}
 	seq := sess.cipher.NextSeq()
@@ -708,13 +775,20 @@ func (s *Server) encryptAndSendIP(sess *peerSession, ipPkt []byte) {
 	copy(wire[0:protocol.DataHeaderSize], hdrBytes[:])
 	copy(wire[protocol.DataHeaderSize:], ciphertext)
 
-	if err := s.sendWireToSession(sess, wire); err == nil {
-		wireLen := uint64(len(wire))
-		sess.txBytes.Add(wireLen)
-		s.totalTx.Add(wireLen)
-		if !s.store.AddTraffic(sess.peerID, 0, wireLen) {
-			s.KickPeer(sess.peerID, "quota or expiration limit reached")
-		}
+	if err := s.sendWireToSession(sess, wire); err != nil {
+		// Do not swallow this. A failing TLS write (dead peer, 8 s write deadline) used to be
+		// silent: the session stayed in the maps and the panel showed a healthy peer while every
+		// packet was thrown away. Count it, log it, and let the idle sweep reap the session.
+		sess.txDropped.Add(1)
+		sess.noteWriteError(s, err)
+		return
+	}
+	wireLen := uint64(len(wire))
+	sess.txBytes.Add(wireLen)
+	sess.txPackets.Add(1)
+	s.totalTx.Add(wireLen)
+	if !s.store.AddTraffic(sess.peerID, 0, wireLen) {
+		s.KickPeer(sess.peerID, "quota or expiration limit reached")
 	}
 }
 
@@ -737,7 +811,14 @@ func (s *Server) sendControlPacket(sess *peerSession, pktType byte) {
 	copy(wire[0:protocol.DataHeaderSize], hdrBytes[:])
 	copy(wire[protocol.DataHeaderSize:], ciphertext)
 
-	_ = s.sendWireToSession(sess, wire)
+	if err := s.sendWireToSession(sess, wire); err != nil {
+		// A dropped pong is exactly what makes the client's watchdog declare the tunnel dead
+		// and rebuild it — so a silent loss here shows up as "reconnect" on the phone.
+		sess.txDropped.Add(1)
+		sess.noteWriteError(s, err)
+		return
+	}
+	sess.txPackets.Add(1)
 }
 
 func (s *Server) housekeepingLoop() {

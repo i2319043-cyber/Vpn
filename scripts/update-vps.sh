@@ -65,6 +65,12 @@ fi
 git checkout -B "${TARGET}" "origin/${TARGET}"
 echo "    теперь: $(git log --oneline -1)"
 
+# Чиним права: git не хранит их для всех файлов, и после ручных правок скрипты
+# легко теряют бит исполнения — тогда update-vps падает на «Permission denied».
+if [[ -d ./scripts ]]; then
+  chmod +x ./scripts/*.sh 2>/dev/null || true
+fi
+
 echo "==> [3/5] Сборка vpn-server..."
 mkdir -p bin
 if ! CGO_ENABLED=1 go build -o bin/vpn-server ./cmd/vpn-server; then
@@ -96,6 +102,7 @@ done
 
 echo "==> [5/5] Что дальше..."
 echo "    0) Всё ли поднялось:          sudo ./scripts/status.sh"
+echo "    0а) Здоровье туннеля:         sudo ./scripts/tunnel-health.sh"
 echo "    1) Проверить здоровье:        sudo ./scripts/doctor.sh"
 if [[ -x ./scripts/tls-cert.sh ]]; then
   echo "    2) Сертификат для туннеля:   sudo ./scripts/tls-cert.sh <ваш-домен>"
