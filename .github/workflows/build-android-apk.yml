@@ -183,10 +183,19 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.6.1 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.7.0 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=16]
+            [versionCode=17]
             [adminVersionCode=8]
+
+            ## 2.7.0 — вкладка «Профиль» стала досье клиента
+            - **«Данные клиента» в Профиле**: тариф, статус, остаток срока, дата окончания,
+              трафик и остаток трафика, дата сброса счётчика, число устройств, IP в VPN,
+              сервер, протокол и ключ подписки — всё в одном месте, а не по трём вкладкам.
+            - **Остаток срока с точностью до часов**: «3 дн 7 ч» вместо «0 дней» в последний день.
+            - **Предупреждение за 7 дней** вместо 5: два выходных на продление, а не один.
+            - Уведомление о трафике: кнопка продления появляется при 85% расхода.
+            - `humanLeftPrecise()` и `hoursLeft()` в SubscriptionExpiry.
 
             ## 2.6.1 — туннель больше не «врёт» про защиту
             - **Watchdog живости канала**: сервер отвечает на каждый keepalive, и если ответов нет

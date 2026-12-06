@@ -617,6 +617,8 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         subToken = subToken,
                         currentDeviceName = prefs.deviceName,
                         manifest = manifest,
+                        activeServerLabel = selectedNode?.name.orEmpty(),
+                        activeTransportLabel = tunnelStats.transport.uppercase(),
                         killSwitchEnabled = killSwitchEnabled,
                         autoStartEnabled = autoStartOnBoot,
                         excludedAppsCount = activeSplitApps().size,
@@ -941,7 +943,8 @@ private fun TunnelDashboardTab(
     val hasExpiry = SubscriptionExpiry.parse(expiresAt) != null
     val expired = hasExpiry && SubscriptionExpiry.isExpired(expiresAt)
     val daysLeft = if (hasExpiry) SubscriptionExpiry.daysLeft(expiresAt) else null
-    val expiringSoon = daysLeft != null && daysLeft >= 0L && daysLeft <= 5L
+    // Warn a week ahead: a monthly plan now gives the client two weekends to act instead of one.
+    val expiringSoon = daysLeft != null && daysLeft >= 0L && daysLeft <= 7L
 
     val assignedIp = tunnelStats.detail.substringBefore(" ").takeIf { it.count { ch -> ch == '.' } == 3 && isConnected }
 
@@ -1146,7 +1149,9 @@ private fun TunnelDashboardTab(
                             text = if (expired) {
                                 "Доступ к серверам приостановлен"
                             } else {
-                                "${SubscriptionExpiry.humanLeft(expiresAt)} · до ${SubscriptionExpiry.humanDate(expiresAt)}"
+                                // Sub-day precision matters on the last day, where "0 дней"
+                                // hides the fact that several hours are still left.
+                                "${SubscriptionExpiry.humanLeftPrecise(expiresAt)} · до ${SubscriptionExpiry.humanDate(expiresAt)}"
                             },
                             color = CyberTextMuted,
                             fontSize = 11.sp,
@@ -1392,8 +1397,8 @@ private fun TunnelDashboardTab(
             modifier = Modifier.fillMaxWidth()
         )
 
-        // Monthly quota — only once we know the plan, so a fresh install without a key
-        // is not greeted by a meaningless "0 B из 0 B".
+        // Monthly quota on the dashboard stays deliberately short — the full customer dossier
+        // (plan, expiry, devices, key) lives in the Profile tab.
         if (planName.isNotBlank() || quotaLimitBytes > 0L) {
             Spacer(modifier = Modifier.height(9.dp))
             TrafficQuotaCard(
@@ -1639,6 +1644,8 @@ private fun ProfileAndSettingsTab(
     subToken: String,
     currentDeviceName: String,
     manifest: SubscriptionManifest?,
+    activeServerLabel: String = "",
+    activeTransportLabel: String = "",
     killSwitchEnabled: Boolean,
     autoStartEnabled: Boolean,
     excludedAppsCount: Int,
@@ -1697,6 +1704,24 @@ private fun ProfileAndSettingsTab(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Full customer dossier: plan, remaining time, traffic, devices, IP, server, key.
+        // This is the single place that answers "what exactly do I have?".
+        CustomerFactsCard(
+            manifest = manifest,
+            planName = manifest?.planName.orEmpty(),
+            isTrial = manifest?.planIsTrial == true,
+            serverLabel = activeServerLabel,
+            transportLabel = activeTransportLabel,
+            modifier = Modifier.fillMaxWidth(),
+            onCopyIp = {
+                val ip = manifest?.assignedIp.orEmpty()
+                if (ip.isNotBlank()) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("AstraVPN IP", ip))
+                }
+            }
+        )
+
         // Subscription Passport Card
         GlassCard(
             modifier = Modifier.fillMaxWidth(),

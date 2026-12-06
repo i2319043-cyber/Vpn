@@ -133,6 +133,31 @@ object SubscriptionExpiry {
         }
     }
 
+    /** "12 дн 4 ч" — sub-day precision so the last hours are not hidden behind "0 дней". */
+    fun humanLeftPrecise(iso: String): String {
+        val expires = parse(iso) ?: return ""
+        val now = Instant.now()
+        if (expires.isBefore(now)) return "Подписка истекла"
+        val totalMinutes = ChronoUnit.MINUTES.between(now, expires)
+        val days = totalMinutes / (60 * 24)
+        val hours = (totalMinutes % (60 * 24)) / 60
+        val minutes = totalMinutes % 60
+        return when {
+            days >= 1 && hours > 0 -> "$days дн $hours ч"
+            days >= 1 -> "$days дн"
+            hours >= 1 && minutes > 0 -> "$hours ч $minutes мин"
+            hours >= 1 -> "$hours ч"
+            minutes >= 1 -> "$minutes мин"
+            else -> "меньше минуты"
+        }
+    }
+
+    /** Hours left, rounded down; negative when already expired. */
+    fun hoursLeft(iso: String): Long? {
+        val expires = parse(iso) ?: return null
+        return ChronoUnit.HOURS.between(Instant.now(), expires)
+    }
+
     fun humanDate(iso: String): String {
         val expires = parse(iso) ?: return ""
         val date = expires.atZone(ZoneOffset.systemDefault()).toLocalDate()

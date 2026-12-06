@@ -61,8 +61,8 @@ data class SubscriptionManifest(
 class SubscriptionRepository {
 
     companion object {
-        const val APP_VERSION_CODE = 16
-        const val APP_VERSION_NAME = "2.6.1"
+        const val APP_VERSION_CODE = 17
+        const val APP_VERSION_NAME = "2.7.0"
     }
 
     suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {

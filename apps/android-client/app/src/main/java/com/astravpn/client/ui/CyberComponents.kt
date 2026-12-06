@@ -61,6 +61,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.astravpn.client.data.SubscriptionExpiry
+import com.astravpn.client.data.SubscriptionManifest
+import androidx.compose.ui.text.style.TextOverflow
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -1124,6 +1127,398 @@ fun CyberAmbientBackground(modifier: Modifier = Modifier) {
             ),
             radius = size.minDimension * 0.75f,
             center = bottomGlow
+        )
+    }
+}
+
+/**
+ * Always-visible subscription summary: plan, time left (with hours, not just days) and
+ * monthly traffic. The dashboard used to hide the expiry behind an "expiring soon" branch,
+ * so a user could not answer "how long do I still have?" without opening Profile.
+ */
+@Composable
+fun SubscriptionOverviewCard(
+    planName: String,
+    isTrial: Boolean,
+    expiresAtIso: String,
+    usedBytes: Long,
+    limitBytes: Long,
+    resetAtIso: String,
+    modifier: Modifier = Modifier,
+    onRenew: () -> Unit = {}
+) {
+    val unlimited = limitBytes <= 0L
+    val usedFraction = if (unlimited) 0f else (usedBytes.toFloat() / limitBytes.toFloat()).coerceIn(0f, 1f)
+    val expired = SubscriptionExpiry.isExpired(expiresAtIso)
+    val hoursLeft = SubscriptionExpiry.hoursLeft(expiresAtIso)
+    val expiringSoon = hoursLeft != null && hoursLeft in 0..72
+    val trafficCritical = !unlimited && usedFraction >= 0.85f
+
+    val timeAccent = when {
+        expired -> CyberRed
+        expiringSoon -> CyberAmber
+        else -> CyberEmeraldBright
+    }
+    val trafficAccent = when {
+        unlimited -> CyberCyan
+        trafficCritical -> CyberRed
+        usedFraction >= 0.65f -> CyberAmber
+        else -> CyberEmeraldBright
+    }
+    val animatedFraction by animateFloatAsState(
+        targetValue = usedFraction,
+        animationSpec = tween(700, easing = FastOutSlowInEasing),
+        label = "overviewTrafficBar"
+    )
+
+    GlassCard(
+        modifier = modifier,
+        highlightBorder = if (expired || trafficCritical) Color(0x66F87171) else Color(0x334CD9C0),
+        contentPadding = 14.dp
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "МОЯ ПОДПИСКА",
+                color = CyberTextMuted,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.1.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+            if (planName.isNotBlank()) {
+                PlanBadge(planName = planName, isTrial = isTrial, isExpired = expired)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(11.dp))
+
+        // --- Time left ---
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AstraIcon(AstraIconKind.CLOCK, iconSize = 13.dp, tint = timeAccent)
+            Spacer(modifier = Modifier.width(7.dp))
+            Text(
+                text = if (expired) "Подписка истекла"
+                else SubscriptionExpiry.humanLeftPrecise(expiresAtIso).ifBlank { "Бессрочно" },
+                color = if (expired) Color(0xFFFCA5A5) else Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        if (!expired) {
+            val until = SubscriptionExpiry.humanDate(expiresAtIso)
+            if (until.isNotBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "до $until",
+                    color = CyberTextDim,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(11.dp))
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
+        Spacer(modifier = Modifier.height(11.dp))
+
+        // --- Traffic ---
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "ТРАФИК ЗА МЕСЯЦ",
+                color = CyberTextMuted,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.1.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = if (unlimited) "Без лимита" else "${(usedFraction * 100).toInt()}%",
+                color = trafficAccent,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                text = if (unlimited) "Без лимита"
+                else formatBytesCompact((limitBytes - usedBytes).coerceAtLeast(0L)),
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                softWrap = false
+            )
+            if (!unlimited) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "осталось из ${formatBytesCompact(limitBytes)}",
+                    color = CyberTextDim,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(bottom = 2.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(7.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(99.dp))
+                .background(Color(0x1FFFFFFF))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(if (unlimited) 1f else animatedFraction)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Brush.horizontalGradient(listOf(trafficAccent.copy(alpha = 0.75f), trafficAccent)))
+            )
+        }
+        val resetLabel = SubscriptionExpiry.humanDate(resetAtIso)
+        if (resetLabel.isNotBlank() || !unlimited) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = buildString {
+                    if (!unlimited) append("Израсходовано ${formatBytesCompact(usedBytes)}")
+                    if (resetLabel.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append("сброс $resetLabel")
+                    }
+                },
+                color = CyberTextDim,
+                fontSize = 10.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (expired || expiringSoon || trafficCritical) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Button(
+                onClick = onRenew,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (trafficCritical || expired) CyberRed else CyberAmber
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = when {
+                        expired -> "Продлить подписку"
+                        trafficCritical -> "Трафик заканчивается — продлить"
+                        else -> "Продлить заранее"
+                    },
+                    color = if (trafficCritical || expired) Color.White else Color(0xFF1A1206),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+/** One label/value line inside the profile facts block. */
+@Composable
+private fun FactRow(
+    label: String,
+    value: String,
+    valueColor: Color = Color.White,
+    mono: Boolean = false,
+    action: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = CyberTextMuted,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = value,
+                color = valueColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+                maxLines = 1,
+                softWrap = false
+            )
+            if (action != null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                action()
+            }
+        }
+    }
+}
+
+/**
+ * Full customer dossier for the Profile tab: plan, remaining time, traffic, devices and the
+ * connection account itself. Everything a user (or the owner supporting them) needs to answer
+ * "what exactly do I have?" in one place, instead of hunting across three tabs.
+ */
+@Composable
+fun CustomerFactsCard(
+    manifest: SubscriptionManifest?,
+    planName: String,
+    isTrial: Boolean,
+    serverLabel: String,
+    transportLabel: String,
+    modifier: Modifier = Modifier,
+    onCopyIp: () -> Unit = {}
+) {
+    val expiresAt = manifest?.expiresAt.orEmpty()
+    val expired = manifest != null && SubscriptionExpiry.isExpired(expiresAt)
+    val hoursLeft = SubscriptionExpiry.hoursLeft(expiresAt)
+    val timeColor = when {
+        expired -> CyberRed
+        hoursLeft != null && hoursLeft in 0..72 -> CyberAmber
+        else -> CyberEmeraldBright
+    }
+    val unlimited = (manifest?.trafficLimitBytes ?: 0L) <= 0L
+    val usedFraction = if (manifest == null || unlimited) 0f
+    else (manifest.trafficUsedBytes.toFloat() / manifest.trafficLimitBytes.toFloat()).coerceIn(0f, 1f)
+    val trafficColor = when {
+        unlimited -> CyberCyan
+        usedFraction >= 0.85f -> CyberRed
+        usedFraction >= 0.65f -> CyberAmber
+        else -> CyberEmeraldBright
+    }
+
+    GlassCard(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "ДАННЫЕ КЛИЕНТА",
+                color = CyberTextMuted,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.1.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+            if (planName.isNotBlank()) {
+                PlanBadge(planName = planName, isTrial = isTrial, isExpired = expired)
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+
+        if (manifest == null) {
+            Text(
+                text = "Активируйте ключ доступа — здесь появится тариф, срок и трафик",
+                color = CyberTextDim,
+                fontSize = 12.sp
+            )
+            return@GlassCard
+        }
+
+        FactRow(label = "Тариф", value = manifest.planName.ifBlank { planName.ifBlank { "—" } },
+            valueColor = Color.White)
+        FactRow(
+            label = "Статус",
+            value = when {
+                expired -> "Истекла"
+                manifest.allowed -> "Активна"
+                else -> manifest.blockReasonRaw.ifBlank { "Приостановлена" }
+            },
+            valueColor = when {
+                expired -> CyberRed
+                manifest.allowed -> CyberEmeraldBright
+                else -> CyberAmber
+            }
+        )
+        FactRow(
+            label = "Осталось",
+            value = if (expired) "—" else SubscriptionExpiry.humanLeftPrecise(expiresAt).ifBlank { "Бессрочно" },
+            valueColor = timeColor
+        )
+        FactRow(
+            label = "Действует до",
+            value = SubscriptionExpiry.humanDate(expiresAt).ifBlank { "—" },
+            valueColor = CyberTextMuted
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
+        Spacer(modifier = Modifier.height(6.dp))
+
+        FactRow(
+            label = "Трафик",
+            value = if (unlimited) "${formatBytesCompact(manifest.trafficUsedBytes)} · без лимита"
+            else "${formatBytesCompact(manifest.trafficUsedBytes)} из ${formatBytesCompact(manifest.trafficLimitBytes)}",
+            valueColor = trafficColor
+        )
+        if (!unlimited) {
+            FactRow(
+                label = "Остаток трафика",
+                value = formatBytesCompact((manifest.trafficLimitBytes - manifest.trafficUsedBytes).coerceAtLeast(0L)),
+                valueColor = trafficColor,
+                mono = true
+            )
+        }
+        val resetLabel = SubscriptionExpiry.humanDate(manifest.trafficResetAt)
+        if (resetLabel.isNotBlank()) {
+            FactRow(label = "Сброс счётчика", value = resetLabel, valueColor = CyberTextMuted)
+        }
+        FactRow(
+            label = "Устройства",
+            value = "${manifest.devicesUsed} из ${manifest.maxDevices}",
+            valueColor = if (manifest.devicesUsed >= manifest.maxDevices) CyberAmber else Color.White
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
+        Spacer(modifier = Modifier.height(6.dp))
+
+        FactRow(
+            label = "IP в VPN",
+            value = manifest.assignedIp.ifBlank { "—" },
+            mono = true,
+            action = {
+                AstraIcon(
+                    kind = AstraIconKind.COPY,
+                    iconSize = 13.dp,
+                    tint = CyberCyan,
+                    modifier = Modifier.pressable(scaleDown = 0.9f, haptic = false, onClick = onCopyIp)
+                )
+            }
+        )
+        FactRow(label = "Сервер", value = serverLabel.ifBlank { "—" })
+        FactRow(label = "Протокол", value = transportLabel.ifBlank { "UDP / TLS 1.3" })
+        FactRow(
+            label = "Ключ",
+            value = manifest.subscriptionToken.take(12) + "…",
+            mono = true,
+            valueColor = CyberTextDim
         )
     }
 }
