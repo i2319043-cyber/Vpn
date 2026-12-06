@@ -57,10 +57,15 @@ object NodeLatencyProbe {
             .removePrefix("http://").removePrefix("https://")
             .trimEnd('/')
         if (value.isBlank()) return null
-        // Drop any path suffix (e.g. /api/tunnel/ws)
+        // Drop any path suffix (e.g. /ws/<secret> or /api/tunnel/ws).
         val hostPort = value.substringBefore('/')
         val idx = hostPort.lastIndexOf(':')
-        if (idx <= 0) return hostPort to 443
+        if (idx <= 0) {
+            // No explicit port: an https/wss endpoint implies 443, everything else must not be
+            // TCP-pinged on 443 (a raw TLS port would answer and look like a healthy node).
+            val scheme = value.substringBefore("://", "").lowercase()
+            return hostPort to if (scheme == "https" || scheme == "wss") 443 else -1
+        }
         val host = hostPort.substring(0, idx)
         val port = hostPort.substring(idx + 1).toIntOrNull() ?: return null
         if (port <= 0 || port > 65535) return null
