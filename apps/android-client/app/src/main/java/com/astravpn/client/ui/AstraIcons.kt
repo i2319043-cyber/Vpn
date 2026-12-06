@@ -217,20 +217,22 @@ private fun DrawScope.drawAstraGlyph(kind: AstraIconKind, tint: Color, sw: Float
             val cx = w * 0.50f
             val cy = h * 0.50f
             val outer = w * 0.30f
-            drawCircle(tint, radius = w * 0.11f, center = Offset(cx, cy), style = stroke(sw))
+            // NOTE: the 4th positional arg of DrawScope.drawCircle is `style` only when it is
+            // passed by name — positionally it is `color`. Pass it by name.
+            drawCircle(color = tint, radius = w * 0.11f, center = Offset(cx, cy), style = stroke())
             for (i in 0 until 8) {
                 val angle = Math.toRadians((i * 45).toDouble())
                 val dx = Math.cos(angle).toFloat()
                 val dy = Math.sin(angle).toFloat()
                 drawLine(
-                    tint,
-                    Offset(cx + dx * w * 0.17f, cy + dy * h * 0.17f),
-                    Offset(cx + dx * outer, cy + dy * outer),
-                    sw,
+                    color = tint,
+                    start = Offset(cx + dx * w * 0.17f, cy + dy * h * 0.17f),
+                    end = Offset(cx + dx * outer, cy + dy * outer),
+                    strokeWidth = sw,
                     cap = cap
                 )
             }
-            drawCircle(tint, radius = w * 0.15f, center = Offset(cx, cy), style = stroke(sw * 0.8f))
+            drawCircle(color = tint, radius = w * 0.15f, center = Offset(cx, cy), style = stroke(width = sw * 0.8f))
         }
 
         AstraIconKind.LOCK -> {
