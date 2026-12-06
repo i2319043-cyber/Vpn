@@ -2285,7 +2285,7 @@ private fun SettingsScreen(
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Text("Режим транспорта", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "«Авто» идёт по UDP и сам переключается на TLS, если сеть режет UDP",
+                "«Авто»: UDP → TLS → WebSocket, если сеть режет предыдущий канал (до ~17 с)",
                 color = CyberTextMuted,
                 fontSize = 11.sp
             )
