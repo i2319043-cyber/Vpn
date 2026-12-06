@@ -75,6 +75,11 @@ fi
 echo "    [✓] bin/vpn-server пересобран"
 
 echo "==> [4/5] Перезапуск службы..."
+# ВАЖНО: если ты сидишь по SSH ЧЕРЕЗ свой же VPN, этот рестарт оборвёт сессию — туннель
+# поднимется заново через 2-3 секунды, и надо просто переподключиться.
+# Чтобы обрыв не выглядел как «всё сломалось», пишем это до, а не после.
+echo "    (если ты подключён через VPN — сессия оборвётся, это ожидаемо;"
+echo "     служба поднимется сама, переподключись и запусти: sudo ./scripts/status.sh)"
 systemctl restart astravpn-server.service
 for i in $(seq 1 20); do
   if curl -fsS --max-time 3 http://127.0.0.1:8080/api/auth/status >/dev/null 2>&1; then
@@ -90,6 +95,7 @@ for i in $(seq 1 20); do
 done
 
 echo "==> [5/5] Что дальше..."
+echo "    0) Всё ли поднялось:          sudo ./scripts/status.sh"
 echo "    1) Проверить здоровье:        sudo ./scripts/doctor.sh"
 if [[ -x ./scripts/tls-cert.sh ]]; then
   echo "    2) Сертификат для туннеля:   sudo ./scripts/tls-cert.sh <ваш-домен>"
