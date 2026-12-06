@@ -28,7 +28,7 @@ enum class AstraIconKind {
     // Actions
     COPY, REFRESH, LINK, QR, CHECK, CHEVRON_RIGHT, CLOSE,
     // Features
-    SPLIT, LOCK, BOOT, SUN, DOC, POWER, WIFI, CLOCK, KEY, DOWNLOAD, FILTER
+    SPLIT, LOCK, BOOT, SUN, DOC, POWER, WIFI, CLOCK, KEY, DOWNLOAD, FILTER, GEAR
 }
 
 @Composable
@@ -209,6 +209,28 @@ private fun DrawScope.drawAstraGlyph(kind: AstraIconKind, tint: Color, sw: Float
             drawLine(tint, Offset(w * 0.50f, h * 0.50f), Offset(w * 0.82f, h * 0.20f), sw, cap = cap)
             drawLine(tint, Offset(w * 0.50f, h * 0.50f), Offset(w * 0.82f, h * 0.80f), sw, cap = cap)
             drawCircle(tint, radius = sw * 1.1f, center = Offset(w * 0.12f, h * 0.50f))
+        }
+
+        AstraIconKind.GEAR -> {
+            // Eight-tooth cog: a ring plus evenly spaced teeth, drawn with strokes so it stays
+            // crisp at 12–20 dp in the top bar.
+            val cx = w * 0.50f
+            val cy = h * 0.50f
+            val outer = w * 0.30f
+            drawCircle(tint, radius = w * 0.11f, center = Offset(cx, cy), style = stroke(sw))
+            for (i in 0 until 8) {
+                val angle = Math.toRadians((i * 45).toDouble())
+                val dx = Math.cos(angle).toFloat()
+                val dy = Math.sin(angle).toFloat()
+                drawLine(
+                    tint,
+                    Offset(cx + dx * w * 0.17f, cy + dy * h * 0.17f),
+                    Offset(cx + dx * outer, cy + dy * outer),
+                    sw,
+                    cap = cap
+                )
+            }
+            drawCircle(tint, radius = w * 0.15f, center = Offset(cx, cy), style = stroke(sw * 0.8f))
         }
 
         AstraIconKind.LOCK -> {

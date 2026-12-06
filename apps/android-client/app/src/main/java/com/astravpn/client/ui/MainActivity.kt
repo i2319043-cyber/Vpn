@@ -204,6 +204,8 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     var updateProgressPct by remember { mutableStateOf<Int?>(null) }
     var installedApps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
     var showSplitDialog by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showLegalGlobal by remember { mutableStateOf(false) }
     var isSyncingSub by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var showBootSplash by remember { mutableStateOf(true) }
@@ -468,6 +470,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     countryLabel = selectedNode?.name.orEmpty(),
                     excludedCount = activeSplitApps().size,
                     onOpenSplitTunnel = { showSplitDialog = true },
+                    onOpenSettings = { showSettings = true },
                     planName = planName,
                     planIsTrial = planIsTrial,
                     planExpired = SubscriptionExpiry.isExpired(manifest?.expiresAt.orEmpty())
@@ -651,9 +654,6 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         manifest = manifest,
                         activeServerLabel = selectedNode?.name.orEmpty(),
                         activeTransportLabel = tunnelStats.transport.uppercase(),
-                        killSwitchEnabled = killSwitchEnabled,
-                        autoStartEnabled = autoStartOnBoot,
-                        excludedAppsCount = activeSplitApps().size,
                         isSyncing = isSyncingSub,
                         onUrlChange = ::updateControlPlaneUrl,
                         onTokenChange = ::updateSubToken,
@@ -715,19 +715,101 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                                 isSyncingSub = false
                             }
                         },
-                        onToggleKillSwitch = { enabled ->
-                            killSwitchEnabled = enabled
-                            prefs.killSwitch = enabled
-                        },
-                        onToggleAutoStart = { enabled ->
-                            autoStartOnBoot = enabled
-                            prefs.autoStartOnBoot = enabled
-                        },
-                        onOpenSplitApps = { showSplitDialog = true }
+                        onOpenSettings = { showSettings = true }
                     )
                 }
             }
         }
+    }
+
+    if (showLegalGlobal) {
+        LegalDialog(
+            privacyUrl = manifest?.privacyUrl.orEmpty(),
+            onDismiss = { showLegalGlobal = false }
+        )
+    }
+
+    // Full-screen settings, opened from the gear in the top bar
+    if (showSettings) {
+        SettingsScreen(
+            controlPlaneUrl = controlPlaneUrl,
+            subToken = subToken,
+            currentDeviceName = prefs.deviceName,
+            manifest = manifest,
+            killSwitchEnabled = killSwitchEnabled,
+            autoStartEnabled = autoStartOnBoot,
+            excludedAppsCount = activeSplitApps().size,
+            transportMode = transportMode,
+            isSyncing = isSyncingSub,
+            onClose = { showSettings = false },
+            onUrlChange = ::updateControlPlaneUrl,
+            onTokenChange = ::updateSubToken,
+            onScanQr = {
+                scanSubscriptionQrCode(
+                    context = context,
+                    onResult = { scannedHost, tok ->
+                        if (scannedHost != null) updateControlPlaneUrl(scannedHost)
+                        updateSubToken(tok)
+                        scope.launch {
+                            syncSubscription(scannedHost ?: controlPlaneUrl, tok, switchToTunnelTab = false)
+                        }
+                    },
+                    onError = { err -> statusBanner = err }
+                )
+            },
+            onActivateSub = {
+                scope.launch { syncSubscription(controlPlaneUrl, subToken, switchToTunnelTab = false) }
+            },
+            onResetDevices = {
+                scope.launch {
+                    isSyncingSub = true
+                    repo.resetBoundDevices(controlPlaneUrl, subToken, prefs.deviceId, prefs.deviceName)
+                        .onSuccess { updated ->
+                            manifest = updated
+                            statusBanner = "Старые смартфоны отвязаны от подписки"
+                        }
+                        .onFailure { err -> statusBanner = "Ошибка сброса: ${err.message}" }
+                    isSyncingSub = false
+                }
+            },
+            onToggleKillSwitch = { enabled ->
+                killSwitchEnabled = enabled
+                prefs.killSwitch = enabled
+            },
+            onToggleAutoStart = { enabled ->
+                autoStartOnBoot = enabled
+                prefs.autoStartOnBoot = enabled
+            },
+            onOpenSplitApps = { showSplitDialog = true },
+            onChangeTransport = { mode ->
+                transportMode = mode
+                prefs.transportMode = mode
+                if (tunnelStats.state == "CONNECTED") {
+                    val uri = selectedNode?.astraUri ?: subToken
+                    startVpnService(context, uri, mode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
+                }
+            },
+            onOpenSupport = {
+                val link = manifest?.supportUrl.orEmpty().ifBlank { prefs.supportTelegram }
+                if (link.isBlank()) statusBanner = "Поддержка: свяжитесь с продавцом подписки"
+                else openExternalUrl(context, link)
+            },
+            onOpenRenew = {
+                val link = manifest?.botRenewUrl.orEmpty().ifBlank { prefs.supportTelegram }
+                if (link.isBlank()) statusBanner = "Ссылка на продление не настроена"
+                else openExternalUrl(context, link)
+            },
+            onOpenLegal = { showLegalGlobal = true },
+            onLogout = {
+                updateSubToken("")
+                manifest = null
+                selectedNode = null
+                showSettings = false
+                currentTab = BottomTab.TUNNEL
+                statusBanner = "Ключ удалён — вставьте новый в Настройках"
+            }
+        )
+        return
     }
 
     if (showSplitDialog) {
@@ -791,7 +873,8 @@ private fun TopCyberHeader(
     planIsTrial: Boolean,
     planExpired: Boolean,
     excludedCount: Int,
-    onOpenSplitTunnel: () -> Unit
+    onOpenSplitTunnel: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -916,6 +999,21 @@ private fun TopCyberHeader(
                 maxLines = 1,
                 softWrap = false
             )
+        }
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        // Gear: single entry point to every setting in the app
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Brush.verticalGradient(listOf(CyberSurfaceRaised, CyberSurfaceSunken)))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                .pressable(scaleDown = 0.92f, onClick = onOpenSettings)
+        ) {
+            AstraIcon(AstraIconKind.GEAR, iconSize = 16.dp, tint = CyberCyan)
         }
     }
 }
@@ -1692,9 +1790,6 @@ private fun ProfileAndSettingsTab(
     manifest: SubscriptionManifest?,
     activeServerLabel: String = "",
     activeTransportLabel: String = "",
-    killSwitchEnabled: Boolean,
-    autoStartEnabled: Boolean,
-    excludedAppsCount: Int,
     isSyncing: Boolean,
     onUrlChange: (String) -> Unit,
     onTokenChange: (String) -> Unit,
@@ -1703,9 +1798,7 @@ private fun ProfileAndSettingsTab(
     onActivateKey: (String?, String) -> Unit,
     onConnectLiveCloudDemo: () -> Unit,
     onResetDevices: () -> Unit,
-    onToggleKillSwitch: (Boolean) -> Unit,
-    onToggleAutoStart: (Boolean) -> Unit,
-    onOpenSplitApps: () -> Unit
+    onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
     var showAdvanced by remember { mutableStateOf(false) }
@@ -1900,150 +1993,40 @@ private fun ProfileAndSettingsTab(
             }
         }
 
-        // Security & Split Tunneling Settings Card
+        // Settings moved to its own screen (gear in the top bar) so the switches, transport
+        // picker and key fields live in one place instead of being split across tabs.
         GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Text("Защита и маршрутизация", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Spacer(modifier = Modifier.height(10.dp))
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF111A2E))
-                    .clickable(onClick = onOpenSplitApps)
+                    .background(Color(0x14FFFFFF))
+                    .clickable(onClick = onOpenSettings)
                     .padding(12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Обход блокировок для банков",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    Text(
-                        "Банки, Госуслуги, такси и маркетплейсы — напрямую, без отключения VPN",
-                        color = CyberTextMuted,
-                        fontSize = 11.sp
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AstraIcon(AstraIconKind.GEAR, iconSize = 15.dp, tint = CyberCyan)
+                    Spacer(modifier = Modifier.width(9.dp))
+                    Column {
+                        Text(
+                            "Все настройки",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            "Транспорт, Kill Switch, автозапуск, обход, ключ, сервер",
+                            color = CyberTextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
-                Text(
-                    "$excludedAppsCount прил. ›",
-                    color = CyberCyan,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                AstraIcon(AstraIconKind.CHEVRON_RIGHT, iconSize = 13.dp, tint = CyberTextDim)
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Kill Switch и автореконнект",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    Text(
-                        "Защита от утечки IP и бесшовное переключение Wi-Fi ↔ LTE",
-                        color = CyberTextMuted,
-                        fontSize = 11.sp
-                    )
-                }
-                Switch(
-                    checked = killSwitchEnabled,
-                    onCheckedChange = onToggleKillSwitch,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color(0xFF050811),
-                        checkedTrackColor = CyberEmeraldBright
-                    )
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Автозапуск и плитка в шторке",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    Text(
-                        "Поднимать VPN при включении телефона + кнопка в шторке Android",
-                        color = CyberTextMuted,
-                        fontSize = 11.sp
-                    )
-                }
-                Switch(
-                    checked = autoStartEnabled,
-                    onCheckedChange = onToggleAutoStart,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color(0xFF050811),
-                        checkedTrackColor = CyberCyan
-                    )
-                )
-            }
-        }
-
-        // Support / Renewal / Legal footer
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Text("Помощь и документы", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = { openExternalUrl(context, manifest?.supportUrl.orEmpty()) },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
-                ) {
-                    Text("💬 Поддержка", color = CyberCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                }
-                OutlinedButton(
-                    onClick = { openExternalUrl(context, manifest?.botRenewUrl.orEmpty()) },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
-                ) {
-                    Text("🔄 Продлить", color = CyberEmeraldBright, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            TextButton(
-                onClick = { showLegal = true },
-                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    "Политика конфиденциальности и публичная оферта",
-                    color = CyberTextMuted,
-                    fontSize = 11.sp
-                )
-            }
-            Text(
-                "Устройство: $currentDeviceName",
-                color = Color(0xFF475569),
-                fontSize = 10.sp,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 
@@ -2231,4 +2214,404 @@ private fun startVpnService(
         putExtra(AstraVpnService.EXTRA_SPLIT_ALLOWLIST, splitAllowlist)
     }
     context.startForegroundService(intent)
+}
+
+/**
+ * Single settings screen, opened from the gear in the top bar.
+ *
+ * Previously the switches lived in Profile, the transport picker on the Tunnel tab and the key
+ * fields in Profile, so changing "how the app behaves" meant hunting across three tabs.
+ */
+@Composable
+private fun SettingsScreen(
+    controlPlaneUrl: String,
+    subToken: String,
+    currentDeviceName: String,
+    manifest: SubscriptionManifest?,
+    killSwitchEnabled: Boolean,
+    autoStartEnabled: Boolean,
+    excludedAppsCount: Int,
+    transportMode: String,
+    isSyncing: Boolean,
+    onClose: () -> Unit,
+    onUrlChange: (String) -> Unit,
+    onTokenChange: (String) -> Unit,
+    onScanQr: () -> Unit,
+    onActivateSub: () -> Unit,
+    onResetDevices: () -> Unit,
+    onToggleKillSwitch: (Boolean) -> Unit,
+    onToggleAutoStart: (Boolean) -> Unit,
+    onOpenSplitApps: () -> Unit,
+    onChangeTransport: (String) -> Unit,
+    onOpenSupport: () -> Unit,
+    onOpenRenew: () -> Unit,
+    onOpenLegal: () -> Unit,
+    onLogout: () -> Unit
+) {
+    val context = LocalContext.current
+    var showManualServer by remember { mutableStateOf(controlPlaneUrl.isNotBlank()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AstraIcon(AstraIconKind.GEAR, iconSize = 18.dp, tint = CyberCyan)
+                Spacer(modifier = Modifier.width(9.dp))
+                Text("Настройки", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+            TextButton(onClick = onClose) {
+                Text("Готово", color = CyberCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        SettingsSectionTitle("СОЕДИНЕНИЕ")
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Text("Режим транспорта", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "«Авто» идёт по UDP и сам переключается на TLS, если сеть режет UDP",
+                color = CyberTextMuted,
+                fontSize = 11.sp
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    Triple("auto", "Авто", AstraIconKind.BOLT),
+                    Triple("udp", "Быстрый", AstraIconKind.GAUGE),
+                    Triple("tls", "Обход", AstraIconKind.SHIELD)
+                ).forEach { (mode, label, icon) ->
+                    val active = transportMode == mode
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(
+                                if (active) Brush.horizontalGradient(listOf(Color(0xFF0E7490), Color(0xFF0284C7)))
+                                else Brush.horizontalGradient(listOf(Color(0x14FFFFFF), Color(0x14FFFFFF)))
+                            )
+                            .pressable(scaleDown = 0.95f, onClick = { onChangeTransport(mode) })
+                            .padding(vertical = 9.dp)
+                    ) {
+                        AstraIcon(icon, iconSize = 12.dp, tint = if (active) Color.White else CyberTextMuted)
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            label,
+                            color = if (active) Color.White else CyberTextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            SettingsSwitchRow(
+                title = "Kill Switch и автореконнект",
+                subtitle = "Защита от утечки IP и переключение Wi-Fi ↔ LTE",
+                checked = killSwitchEnabled,
+                accent = CyberEmeraldBright,
+                onChange = onToggleKillSwitch
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            SettingsSwitchRow(
+                title = "Автозапуск и плитка в шторке",
+                subtitle = "Поднимать VPN при включении телефона",
+                checked = autoStartEnabled,
+                accent = CyberCyan,
+                onChange = onToggleAutoStart
+            )
+        }
+
+        SettingsSectionTitle("МАРШРУТИЗАЦИЯ")
+        SettingsNavRow(
+            title = "Обход блокировок",
+            subtitle = "Банки, Госуслуги, такси и маркетплейсы — напрямую",
+            value = "$excludedAppsCount прил.",
+            onClick = onOpenSplitApps
+        )
+
+        SettingsSectionTitle("ПОДПИСКА")
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Text("Ключ доступа", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Ключ приходит от Telegram-бота вместе со ссылкой на подключение",
+                color = CyberTextMuted,
+                fontSize = 11.sp
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = subToken,
+                onValueChange = onTokenChange,
+                label = { Text("Ключ доступа или ссылка", fontSize = 12.sp) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrect = false,
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.Done
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        val text = readClipboardText(context)
+                        if (!text.isNullOrBlank()) onTokenChange(text.trim())
+                    },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                ) {
+                    Text("📋 Вставить", color = CyberCyan, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = onScanQr,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                ) {
+                    Text("📷 QR-код", color = CyberCyan, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Button(
+                onClick = onActivateSub,
+                enabled = !isSyncing,
+                colors = ButtonDefaults.buttonColors(containerColor = CyberCyan),
+                shape = RoundedCornerShape(13.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (isSyncing) "Активация…" else "Активировать подписку",
+                    color = Color(0xFF04121B),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            if (manifest != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Устройства: ${manifest.devicesUsed} из ${manifest.maxDevices}",
+                        color = CyberTextMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    TextButton(
+                        onClick = onResetDevices,
+                        enabled = !isSyncing,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            "Отвязать чужие",
+                            color = CyberCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
+        SettingsSectionTitle("СЕРВЕР")
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showManualServer = !showManualServer },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (showManualServer) "Скрыть ручной ввод" else "Указать сервер вручную",
+                    color = CyberCyan,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                AstraIcon(
+                    if (showManualServer) AstraIconKind.CHECK else AstraIconKind.CHEVRON_RIGHT,
+                    iconSize = 13.dp,
+                    tint = CyberCyan
+                )
+            }
+            if (showManualServer) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = controlPlaneUrl,
+                    onValueChange = onUrlChange,
+                    label = { Text("Адрес сервера", fontSize = 12.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrect = false,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                "Устройство: $currentDeviceName",
+                color = Color(0xFF475569),
+                fontSize = 10.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        SettingsSectionTitle("ПОМОЩЬ")
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            SettingsNavRow(
+                title = "Поддержка",
+                subtitle = "Написать нам в Telegram",
+                onClick = onOpenSupport
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsNavRow(
+                title = "Продлить подписку",
+                subtitle = "Оплата и смена тарифа",
+                onClick = onOpenRenew
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsNavRow(
+                title = "Документы",
+                subtitle = "Политика конфиденциальности и оферта",
+                onClick = onOpenLegal
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onLogout,
+                shape = RoundedCornerShape(13.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "Выйти из аккаунта",
+                    color = Color(0xFFFCA5A5),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun SettingsSectionTitle(text: String) {
+    Text(
+        text = text,
+        color = CyberTextMuted,
+        fontSize = 9.5.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.2.sp,
+        modifier = Modifier.padding(top = 4.dp, start = 4.dp)
+    )
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    accent: Color,
+    onChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(subtitle, color = CyberTextMuted, fontSize = 11.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color(0xFF050811),
+                checkedTrackColor = accent
+            )
+        )
+    }
+}
+
+@Composable
+private fun SettingsNavRow(
+    title: String,
+    subtitle: String,
+    value: String = "",
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0x14FFFFFF))
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(subtitle, color = CyberTextMuted, fontSize = 11.sp)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (value.isNotBlank()) {
+                Text(
+                    value,
+                    color = CyberCyan,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            AstraIcon(AstraIconKind.CHEVRON_RIGHT, iconSize = 13.dp, tint = CyberTextDim)
+        }
+    }
 }
