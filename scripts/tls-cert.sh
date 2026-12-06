@@ -219,13 +219,22 @@ for i in $(seq 1 12); do
 done
 if [[ -z "${CADDY_DIR}" ]]; then
   echo "    [!] Caddy-сертификат для ${DOMAIN} не найден."
-  echo "        1) Домен вообще обслуживается Caddy? Проверьте:"
-  echo "             systemctl status caddy --no-pager | head -5"
-  echo "             grep -r '${DOMAIN}' /etc/caddy/Caddyfile"
-  echo "        2) Если панель открывается по https://${DOMAIN}, но файлов нет —"
-  echo "           Caddy мог поставить ZeroSSL. Посмотрите, что в каталогах:"
-  echo "             find /var/lib/caddy -name '*.crt' 2>/dev/null | head"
-  echo "        3) Покажите этот вывод — подскажу точный путь."
+  echo
+  echo "    --- что есть на диске (первые 10) ---"
+  timeout 30 find / -xdev -type f -name "*.crt" \
+      -not -path "/proc/*" -not -path "/sys/*" -not -path "/dev/*" \
+      -not -path "/usr/share/ca-certificates/*" -not -path "/etc/ssl/certs/*" \
+      2>/dev/null | head -10 | sed 's/^/      /' || true
+  echo
+  echo "    --- caddy ---"
+  systemctl is-active caddy 2>/dev/null | sed 's/^/      служба: /'
+  if [[ -f /etc/caddy/Caddyfile ]]; then
+    grep -vE '^[[:space:]]*#|^[[:space:]]*$' /etc/caddy/Caddyfile 2>/dev/null | head -12 | sed 's/^/      /'
+  else
+    echo "      /etc/caddy/Caddyfile отсутствует"
+  fi
+  echo
+  echo "    Пришлите этот вывод — скажу точный путь и добавлю его в поиск."
   exit 4
 fi
 ok "сертификат: ${CADDY_DIR}"
