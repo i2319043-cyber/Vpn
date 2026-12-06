@@ -87,6 +87,12 @@ else
   act "Проверьте: ss -ltnp | grep 8080"
 fi
 
+# Домен (нужен и для проверки сертификата ниже): берём из .env или из BASE_URL.
+if [[ -z "${DOMAIN:-}" ]]; then
+  DOMAIN="$(sed -nE 's/^ASTRAVPN_PUBLIC_URL=https:\/\/([^\/]+).*/\1/p' /opt/astravpn/.env 2>/dev/null | head -n1 || true)"
+  [[ -z "${DOMAIN}" && -n "${BASE_URL:-}" ]] && DOMAIN="${BASE_URL#https://}" && DOMAIN="${DOMAIN%%/*}"
+fi
+
 # ---------------------------------------------------------------- 4. порты
 echo
 echo "[4] Порты туннеля"
@@ -100,6 +106,21 @@ port_line() {
 }
 [[ "$(port_line 51820 udp)" == "yes" ]] && ok "UDP 51820 слушается" || bad "UDP 51820 не слушается"
 [[ "$(port_line 8443 tcp)"  == "yes" ]] && ok "TCP 8443 слушается"  || bad "TCP 8443 не слушается"
+
+# Сертификат туннеля: если на 8443 отдаётся самоподпись, DPI видит «не настоящий сайт».
+if [[ "$(port_line 8443 tcp)" == "yes" ]] && command -v openssl >/dev/null 2>&1; then
+  CN_NAME="${DOMAIN:-astravpn79.duckdns.org}"
+  TLS_ISSUER="$(echo | timeout 6 openssl s_client -connect 127.0.0.1:8443 -servername "${CN_NAME}" 2>/dev/null |
+    openssl x509 -noout -issuer 2>/dev/null || true)"
+  if [[ -z "${TLS_ISSUER}" ]]; then
+    warn "не удалось прочитать сертификат с 8443"
+  elif [[ "${TLS_ISSUER}" == *"Let's Encrypt"* || "${TLS_ISSUER}" == *"R11"* || "${TLS_ISSUER}" == *"R10"* || "${TLS_ISSUER}" == *"E5"* || "${TLS_ISSUER}" == *"E6"* ]]; then
+    ok "сертификат туннеля: Let's Encrypt (обычный HTTPS для DPI)"
+  else
+    warn "сертификат туннеля самоподписанный — заметная сигнатура для ТСПУ"
+    act "sudo ./scripts/tls-cert.sh ${CN_NAME}"
+  fi
+fi
 
 # ---------------------------------------------------------------- 5. NAT
 echo

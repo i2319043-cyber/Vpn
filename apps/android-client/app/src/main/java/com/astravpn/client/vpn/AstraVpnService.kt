@@ -18,6 +18,7 @@ import com.astravpn.client.ui.MainActivity
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import com.astravpn.client.data.ClientPreferences
 import mobilecore.HostResolver
 import mobilecore.MobileTunnel
 import mobilecore.Mobilecore
@@ -60,6 +61,9 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
         // true = tunnel only the listed apps (allow-list), false = tunnel everything except them
         const val EXTRA_SPLIT_ALLOWLIST = "extra_split_allowlist"
 
+        /** wss://host/ws/<random> — last-resort transport when UDP and direct TLS are blocked. */
+        const val EXTRA_WS_ENDPOINT = "extra_ws_endpoint"
+
         private const val CHANNEL_ID = "astravpn_tunnel_channel"
         private const val NOTIFICATION_ID = 1001
 
@@ -82,6 +86,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
     private var activeExcludedApps: List<String> = emptyList()
     // false = "всё через VPN, кроме выбранных"; true = "только выбранные через VPN"
     private var activeSplitAllowlist: Boolean = false
+    private var activeWsEndpoint: String = ""
     private var userRequestedStop: Boolean = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -126,6 +131,12 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 activeKillSwitch = intent.getBooleanExtra(EXTRA_KILL_SWITCH, true)
                 activeExcludedApps = intent.getStringArrayListExtra(EXTRA_SPLIT_APPS).orEmpty()
                 activeSplitAllowlist = intent.getBooleanExtra(EXTRA_SPLIT_ALLOWLIST, false)
+                val prefs = ClientPreferences(this)
+                val incomingWs = intent.getStringExtra(EXTRA_WS_ENDPOINT).orEmpty()
+                if (incomingWs.isNotBlank()) {
+                    prefs.cachedWsEndpoint = incomingWs
+                }
+                activeWsEndpoint = incomingWs.ifBlank { prefs.cachedWsEndpoint }
 
                 if (Build.VERSION.SDK_INT >= 34) {
                     startForeground(
@@ -182,6 +193,12 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
 
             val preview = Mobilecore.parseProfileForBuilder(astraUri)
             val tunEngine = mobileTunnel ?: throw IllegalStateException("MobileTunnel engine not initialized")
+
+            // The stealth WebSocket path is the last rung of the ladder (UDP -> TLS -> WSS).
+            // It must be set before the handshake, otherwise the engine cannot escalate to it.
+            // START_STICKY restarts skip onStartCommand, so fall back to the cached value.
+            val wsForAttempt = activeWsEndpoint.ifBlank { ClientPreferences(this).cachedWsEndpoint }
+            tunEngine.setWSEndpoint(wsForAttempt)
 
             // Step 1: Complete X25519 + WSS/TLS/UDP handshake over real network BEFORE Builder.establish()!
             tunEngine.preHandshake(astraUri, "", transportMode)

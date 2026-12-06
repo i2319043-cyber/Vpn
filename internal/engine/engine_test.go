@@ -284,7 +284,6 @@ func TestDualTransportTLSFallbackAndSQLiteBilling(t *testing.T) {
 	}
 }
 
-
 // TestKeepaliveWatchdogMarksTunnelDead guards the Android "ЗАЩИЩЕНО over a dead tunnel" bug:
 // when the server stops answering keepalives, the client must latch IsDead() instead of
 // forwarding nothing forever behind a green shield.
@@ -390,5 +389,87 @@ func TestTLSCandidatesKeepsWSS(t *testing.T) {
 	got := cli.tlsCandidates()
 	if len(got) != 1 || got[0] != "wss://demo.example.com/api/tunnel/ws" {
 		t.Fatalf("candidates = %v, want the original wss entry", got)
+	}
+}
+
+// TestTLSPeerIdentity: SNI and chain verification must follow the endpoint shape. A real DNS
+// name gets a verified handshake (so it looks exactly like browser HTTPS); a bare IP gets no
+// name and no verification, because there is no chain to check.
+func TestTLSPeerIdentity(t *testing.T) {
+	cases := []struct {
+		ep         string
+		wantSNI    string
+		wantVerify bool
+	}{
+		{"tls://astravpn79.duckdns.org:8443", "astravpn79.duckdns.org", true},
+		{"astravpn79.duckdns.org:8443", "astravpn79.duckdns.org", true},
+		{"wss://astravpn79.duckdns.org/ws/abc", "astravpn79.duckdns.org", true},
+		{"tls://85.192.26.199:8443", "85.192.26.199", false},
+		{"85.192.26.199:8443", "85.192.26.199", false},
+		{"tls://[::1]:8443", "::1", false},
+		{"", "", false},
+	}
+	for _, c := range cases {
+		sni, verify := tlsPeerIdentity(c.ep)
+		if sni != c.wantSNI || verify != c.wantVerify {
+			t.Errorf("tlsPeerIdentity(%q) = (%q,%v), want (%q,%v)", c.ep, sni, verify, c.wantSNI, c.wantVerify)
+		}
+	}
+}
+
+// TestLadderBudgets: the auto transport must escalate fast (1.5s / 6s / 10s) and the mobile
+// layer must give one pass enough room to reach the last rung.
+func TestLadderBudgets(t *testing.T) {
+	if ladderUDPTimeout != 1500*time.Millisecond {
+		t.Fatalf("UDP probe = %v, want 1.5s", ladderUDPTimeout)
+	}
+	if ladderTLSTimeout != 6*time.Second {
+		t.Fatalf("TLS rung = %v, want 6s", ladderTLSTimeout)
+	}
+	if ladderWSTimeout != 10*time.Second {
+		t.Fatalf("WS rung = %v, want 10s", ladderWSTimeout)
+	}
+	if total := ladderUDPTimeout + ladderTLSTimeout + ladderWSTimeout; total > 20*time.Second {
+		t.Fatalf("worst-case ladder %v is too slow for a phone", total)
+	}
+}
+
+// TestWSEndpointFallbackReachesLastRung: with UDP and TLS both dead, the client must try the
+// stealth WebSocket endpoint and report it in the error chain instead of giving up silently.
+func TestWSEndpointFallbackReachesLastRung(t *testing.T) {
+	tmpDir := t.TempDir()
+	st, err := store.Open(filepath.Join(tmpDir, "state.json"), "127.0.0.1:0", "secretpass")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	peer, _, err := st.ActivateTelegramTrial(777001, "ws_user", "WS")
+	if err != nil {
+		t.Fatalf("create peer: %v", err)
+	}
+	cfg, err := st.ExportClientProfile(peer.ID)
+	if err != nil {
+		t.Fatalf("export profile: %v", err)
+	}
+	// Point every rung at a closed port so the ladder burns through and fails fast.
+	cfg.ServerEndpoint = "127.0.0.1:1"
+	cfg.TLSEndpoint = "127.0.0.1:1"
+	vip, _ := netip.ParseAddr(cfg.AssignedIP)
+	vCliTun := tun.NewVirtualTUN("cli-wsfallback", vip.As4(), cfg.MTU, false)
+	cli, err := NewClient(cfg, "", vCliTun)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	defer cli.Close()
+	cli.SetWSEndpoint("wss://127.0.0.1:1/ws/deadbeef")
+	cli.SetTransportMode("auto")
+	start := time.Now()
+	if err := cli.Handshake(8 * time.Second); err == nil {
+		t.Fatal("handshake unexpectedly succeeded against a closed port")
+	} else if !strings.Contains(err.Error(), "websocket") {
+		t.Fatalf("error chain does not mention the websocket rung: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Fatalf("dead ladder took %v, want < 20s", elapsed)
 	}
 }

@@ -24,9 +24,9 @@ import (
 )
 
 const (
-	MaxClockSkew    = 90 * time.Second
-	SessionIdleTTL  = 3 * time.Minute
-	HistoryPoints   = 60 // 60 seconds rolling telemetry window
+	MaxClockSkew   = 90 * time.Second
+	SessionIdleTTL = 3 * time.Minute
+	HistoryPoints  = 60 // 60 seconds rolling telemetry window
 )
 
 // SessionInfo provides live snapshot data for the Admin Panel.
@@ -119,15 +119,17 @@ func (ps *peerSession) lastSeen() time.Time {
 
 // Server is the core AstraVPN Dual-Transport (UDP + TCP/TLS 1.3) + TUN engine.
 type Server struct {
-	store       *store.Store
-	staticKeys  *crypto.KeyPair
-	tunDev      tun.Device
-	tunMode     string // "kernel-tun" or "virtual-tun"
-	udpConn     *net.UDPConn
-	tlsListener net.Listener
-	gatewayIP   [4]byte
-	prefixLen   uint16
-	startedAt   time.Time
+	store          *store.Store
+	staticKeys     *crypto.KeyPair
+	tunDev         tun.Device
+	tunMode        string // "kernel-tun" or "virtual-tun"
+	udpConn        *net.UDPConn
+	tlsListener    net.Listener
+	tlsCertName    string
+	tlsCertAltName []string
+	gatewayIP      [4]byte
+	prefixLen      uint16
+	startedAt      time.Time
 
 	mu          sync.RWMutex
 	bySessionID map[uint32]*peerSession

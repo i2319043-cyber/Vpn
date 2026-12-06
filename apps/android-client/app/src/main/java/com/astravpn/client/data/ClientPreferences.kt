@@ -88,6 +88,14 @@ class ClientPreferences(context: Context) {
         get() = prefs.getString("transport_mode", "auto") ?: "auto"
         set(value) = prefs.edit().putString("transport_mode", value).apply()
 
+    /**
+     * Stealth WebSocket tunnel advertised by the Control Plane (wss://host/ws/<random>).
+     * Cached so the fallback still works when the manifest cannot be refreshed at connect time.
+     */
+    var cachedWsEndpoint: String
+        get() = prefs.getString("cached_ws_endpoint", "") ?: ""
+        set(value) = prefs.edit().putString("cached_ws_endpoint", value.trim()).apply()
+
     var killSwitch: Boolean
         get() = prefs.getBoolean("kill_switch", true)
         set(value) = prefs.edit().putBoolean("kill_switch", value).apply()

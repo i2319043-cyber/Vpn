@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -138,10 +139,14 @@ type ServerSettings struct {
 	PublicKeyHex      string   `json:"public_key_hex"`
 	AdminPassHashHex  string   `json:"admin_pass_hash_hex"`
 	WebhookSecret     string   `json:"webhook_secret,omitempty"`
-	BotRenewURL       string   `json:"bot_renew_url,omitempty"`
-	SupportURL        string   `json:"support_url,omitempty"`
-	PrivacyURL        string   `json:"privacy_url,omitempty"`
-	Obfuscation       bool     `json:"obfuscation"`
+	// WSTunnelPath is the secret, non-guessable URL the WebSocket tunnel hides behind.
+	// A fixed /api/tunnel/ws is a signature: one probe and the path is known. A random path on
+	// a real domain looks like any other application endpoint.
+	WSTunnelPath string `json:"ws_tunnel_path,omitempty"`
+	BotRenewURL  string `json:"bot_renew_url,omitempty"`
+	SupportURL   string `json:"support_url,omitempty"`
+	PrivacyURL   string `json:"privacy_url,omitempty"`
+	Obfuscation  bool   `json:"obfuscation"`
 }
 
 type persistedState struct {
@@ -253,6 +258,10 @@ type ClientSubscriptionManifest struct {
 	AppUpdate         AppUpdateInfo      `json:"app_update"`
 	RecommendedNodeID string             `json:"recommended_node_id"`
 	Nodes             []ClientNodeOption `json:"nodes"`
+	// WSEndpoint is the stealth WebSocket tunnel (wss://host/ws/<random>). Empty when the
+	// operator has not enabled it. Clients use it as the last-resort fallback: it survives
+	// networks that kill both UDP and non-standard TLS ports, because it is ordinary HTTPS.
+	WSEndpoint string `json:"ws_endpoint,omitempty"`
 }
 
 // NodeSyncPeer is the minimal cryptographic record sent to remote VPN node agents (`cmd/vpn-node`).
@@ -436,6 +445,12 @@ func (s *Store) ensurePeerTokensAndLocalNodeLocked() bool {
 	if s.settings.WebhookSecret == "" {
 		if sec, err := crypto.GenerateTokenBase64(18); err == nil {
 			s.settings.WebhookSecret = "whsec_" + sec
+			changed = true
+		}
+	}
+	if s.settings.WSTunnelPath == "" {
+		if sec, err := crypto.GenerateTokenBase64(18); err == nil {
+			s.settings.WSTunnelPath = "/ws/" + sec
 			changed = true
 		}
 	}
@@ -1277,8 +1292,8 @@ func (s *Store) ExportClientProfileForNode(peerID string, nodeID string) (*Clien
 }
 
 const (
-	CurrentAndroidVersionCode = 19
-	CurrentAndroidVersionName = "2.8.0"
+	CurrentAndroidVersionCode = 20
+	CurrentAndroidVersionName = "2.9.0"
 	// Self-hosted fallback: served by the Control Plane itself from ./downloads
 	DefaultApkDownloadURL = "/download/AstraVPN.apk"
 
@@ -1546,5 +1561,35 @@ func (s *Store) BuildClientManifestForRequestHost(subToken string, requestHost s
 		PrivacyURL:        privacyURL,
 		RecommendedNodeID: recommendedID,
 		Nodes:             nodeOptions,
+		WSEndpoint:        s.stealthWSEndpointLocked(requestHost),
 	}, nil
+}
+
+// stealthWSEndpointLocked builds the wss:// address of the hidden tunnel: real domain, TLS on
+// 443, random path. Returns "" when the operator has not configured a WebSocket front door.
+func (s *Store) stealthWSEndpointLocked(requestHost string) string {
+	path := strings.TrimSpace(s.settings.WSTunnelPath)
+	if path == "" {
+		return ""
+	}
+	host := strings.TrimSpace(requestHost)
+	if host == "" {
+		host = strings.TrimSpace(s.settings.PublicTLSEndpoint)
+	}
+	if host == "" {
+		return ""
+	}
+	// Strip any port: the front door is always plain 443 behind Caddy/Cloudflare.
+	if idx := strings.LastIndex(host, ":"); idx > 0 && !strings.Contains(host[idx:], "://") {
+		if _, err := strconv.Atoi(strings.TrimPrefix(host[idx:], ":")); err == nil {
+			host = host[:idx]
+		}
+	}
+	if host == "" {
+		return ""
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return "wss://" + host + path
 }

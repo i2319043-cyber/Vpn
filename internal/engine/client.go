@@ -59,6 +59,10 @@ type Client struct {
 	deadOnce  sync.Once
 	deadAfter time.Duration
 
+	// wsEndpoint is the stealth WebSocket tunnel advertised by the Control Plane: real domain,
+	// real certificate, random path. Used only when UDP and direct TLS both fail.
+	wsEndpoint string
+
 	stopCh chan struct{}
 	wg     sync.WaitGroup
 }
@@ -70,6 +74,15 @@ var ErrTunnelDead = errors.New("tunnel transport is dead")
 // The keepalive loop pings every 20 s and the server answers with an encrypted pong,
 // so 60 s means three consecutive unanswered pings.
 const deadAfterDefault = 60 * time.Second
+
+// Escalation ladder for the auto transport: cheap-and-fast first, then progressively more
+// "normal looking" traffic. A DPI-throttled network therefore costs ~7 s instead of ~30 s,
+// and the last rung (WebSocket on 443) is indistinguishable from ordinary HTTPS.
+const (
+	ladderUDPTimeout = 1500 * time.Millisecond
+	ladderTLSTimeout = 6 * time.Second
+	ladderWSTimeout  = 10 * time.Second
+)
 
 // NewClient prepares a VPN client from an exported ClientProfileConfig (defaults to Dual-Transport "auto").
 func NewClient(cfg *store.ClientProfileConfig, endpointOverride string, tunDev tun.Device) (*Client, error) {
@@ -144,13 +157,29 @@ func (c *Client) Handshake(timeout time.Duration) error {
 		if tlsTimeout < 10*time.Second {
 			tlsTimeout = 10 * time.Second
 		}
-		return c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, tlsTimeout)
+		err := c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, tlsTimeout)
+		if err == nil {
+			return nil
+		}
+		// The primary TLS door is blocked or throttled: fall through to the hidden WS path.
+		if wsEP := strings.TrimSpace(c.wsEndpoint); wsEP != "" && wsEP != c.cfg.TLSEndpoint {
+			saved := c.cfg.TLSEndpoint
+			c.cfg.TLSEndpoint = wsEP
+			wsErr := c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, ladderWSTimeout)
+			c.cfg.TLSEndpoint = saved
+			if wsErr == nil {
+				c.cfg.TLSEndpoint = wsEP
+				return nil
+			}
+			return fmt.Errorf("tls: %v; websocket: %w", err, wsErr)
+		}
+		return err
 	}
 
 	udpBudget := timeout
-	hasTLSFallback := mode == "auto" && (c.cfg.TLSEndpoint != "" || c.endpointOverride != "")
-	if hasTLSFallback && udpBudget > 1600*time.Millisecond {
-		udpBudget = 1600 * time.Millisecond
+	hasFallback := mode == "auto" && (c.cfg.TLSEndpoint != "" || c.endpointOverride != "" || c.wsEndpoint != "")
+	if hasFallback && udpBudget > ladderUDPTimeout {
+		udpBudget = ladderUDPTimeout
 	}
 
 	udpErr := c.handshakeUDP(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, udpBudget)
@@ -158,7 +187,7 @@ func (c *Client) Handshake(timeout time.Duration) error {
 		return nil
 	}
 
-	if mode == "udp" || c.cfg.TLSEndpoint == "" {
+	if mode == "udp" || (c.cfg.TLSEndpoint == "" && c.wsEndpoint == "") {
 		return udpErr
 	}
 
@@ -166,10 +195,16 @@ func (c *Client) Handshake(timeout time.Duration) error {
 	// NOTE: the 443 candidate is only used when the profile explicitly advertises it. On a
 	// standard deployment port 443 belongs to Caddy (admin panel HTTPS), so blindly probing
 	// it would just add 3 s of dead wait to every fallback.
-	tlsBudget := timeout - udpBudget
+	// Fixed ladder: TLS 6 s, hidden WS door 10 s, independent of the outer timeout, so the
+	// escalation always completes in ~17 s worst case.
+	tlsBudget := ladderTLSTimeout
+	if remain := timeout - udpBudget; remain < tlsBudget {
+		tlsBudget = remain
+	}
 	if tlsBudget < 3*time.Second {
 		tlsBudget = 3 * time.Second
 	}
+	wsBudget := ladderWSTimeout
 
 	candidates := c.tlsCandidates()
 	var lastTlsErr error
@@ -191,10 +226,28 @@ func (c *Client) Handshake(timeout time.Duration) error {
 		}
 		lastTlsErr = err
 	}
+	// Last resort: the stealth WebSocket tunnel. It rides ordinary HTTPS on 443 with a real
+	// certificate, which is the one shape of traffic almost nothing on earth blocks outright.
+	if wsEP := strings.TrimSpace(c.wsEndpoint); wsEP != "" {
+		saved := c.cfg.TLSEndpoint
+		c.cfg.TLSEndpoint = wsEP
+		err := c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, wsBudget)
+		c.cfg.TLSEndpoint = saved
+		if err == nil {
+			c.cfg.TLSEndpoint = wsEP
+			return nil
+		}
+		lastTlsErr = fmt.Errorf("udp: %v; tls: %v; websocket: %w", udpErr, lastTlsErr, err)
+	}
 	if lastTlsErr == nil {
 		lastTlsErr = udpErr
 	}
 	return lastTlsErr
+}
+
+// SetWSEndpoint registers the stealth wss:// fallback advertised by the Control Plane.
+func (c *Client) SetWSEndpoint(endpoint string) {
+	c.wsEndpoint = strings.TrimSpace(endpoint)
 }
 
 // tlsCandidates returns the TLS fallback endpoints to try, in order.
@@ -219,8 +272,10 @@ func (c *Client) tlsCandidates() []string {
 	if err != nil || port == "443" {
 		return out
 	}
-	// Loopback first: the demo stand runs Caddy in front of vpn-server, so 443 is real there —
-	// even though 127.0.0.1 is syntactically an IP.
+	// Only loopback: there Caddy fronts vpn-server for the demo stand, so 443 really does carry
+	// our frames. On a public domain 443 belongs to Caddy as an HTTP terminator — it cannot pass
+	// our binary frames at all, so probing it would just burn seconds. That case is covered
+	// properly by the hidden WebSocket rung, which is plain HTTPS and therefore proxies fine.
 	loopback := host == "localhost" || net.ParseIP(host).IsLoopback()
 	if !loopback {
 		return out // a public IP/DNS name points straight at vpn-server, never at a TLS proxy
@@ -410,6 +465,31 @@ func (c *Client) handshakeUDP(
 	return errors.New("UDP handshake timed out")
 }
 
+// tlsPeerIdentity decides the SNI and whether the certificate can be verified.
+//   - Real DNS name (e.g. astravpn79.duckdns.org): send it as SNI and verify the chain, so the
+//     handshake is byte-for-byte a normal HTTPS handshake for any observer.
+//   - Bare IP or empty: no name to present, skip verification (identity is enforced inside).
+func tlsPeerIdentity(tlsEP string) (sni string, verify bool) {
+	host := tlsEP
+	if i := strings.Index(host, "://"); i >= 0 {
+		host = host[i+3:]
+	}
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" {
+		return "", false
+	}
+	if net.ParseIP(host) != nil {
+		return host, false
+	}
+	return host, true
+}
+
 func (c *Client) handshakeTLS(
 	initPkt *protocol.HandshakeInit,
 	clientEph *crypto.KeyPair,
@@ -455,10 +535,17 @@ func (c *Client) handshakeTLS(
 		}
 		streamConn = upgraded
 	} else {
-		// Perform TLS 1.3 handshake with browser-like ALPN; inner AstraVPN handshake verifies server static X25519 + PSK
+		// Perform TLS 1.3 handshake with browser-like ALPN; inner AstraVPN handshake verifies server
+		// static X25519 + PSK. The SNI must be the real hostname whenever we have one: presenting
+		// a foreign name (the old hard-coded "cdn.cloudflare-ech.com") while the certificate is a
+		// self-signed throwaway is the exact pattern DPI classifies as "not a real website".
+		sni, verify := tlsPeerIdentity(tlsEP)
 		tlsConn := tls.Client(rawTCP, &tls.Config{
-			InsecureSkipVerify: true, // Cryptographic identity is verified via pinned ServerPublicKey + PSK inside AstraVPN
-			ServerName:         "cdn.cloudflare-ech.com",
+			// With a real Let's Encrypt certificate on a real owned domain we verify it properly;
+			// for a bare IP there is nothing to verify against, so the pinned X25519 key + PSK
+			// inside the tunnel remain the identity proof.
+			InsecureSkipVerify: !verify,
+			ServerName:         sni,
 			NextProtos:         []string{"h2", "http/1.1"},
 			MinVersion:         tls.VersionTLS13,
 		})
@@ -574,10 +661,20 @@ func performWSUpgrade(rawTCP net.Conn, rawURL string, timeout time.Duration) (ne
 	}
 	conn := rawTCP
 	if u.Scheme == "wss" {
+		// Verify the certificate against the system roots when the host is a real DNS name.
+		// A tunnel hidden inside normal HTTPS must also LOOK normal: verified SNI means the
+		// handshake is byte-for-byte what a browser produces against the same domain, so DPI
+		// has nothing to latch onto. Bare IP addresses (lab/demo) keep skipping verification.
+		var sni string
+		host := u.Hostname()
+		if net.ParseIP(host) == nil {
+			sni = host
+		}
 		tlsConn := tls.Client(rawTCP, &tls.Config{
-			ServerName: u.Hostname(),
-			NextProtos: []string{"http/1.1"}, // HTTP/1.1 required for Upgrade: websocket
-			MinVersion: tls.VersionTLS12,
+			ServerName:         sni,
+			NextProtos:         []string{"http/1.1"}, // HTTP/1.1 required for Upgrade: websocket
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: sni == "",
 		})
 		_ = tlsConn.SetDeadline(time.Now().Add(timeout))
 		if err := tlsConn.Handshake(); err != nil {
@@ -596,9 +693,29 @@ func performWSUpgrade(rawTCP net.Conn, rawURL string, timeout time.Duration) (ne
 		path = "/api/tunnel/ws"
 	}
 
+	// Mirror what a real browser sends for `new WebSocket(...)`: Origin, a full Chrome UA and
+	// the usual Accept-* headers. A tunnelled upgrade with a truncated header set is itself a
+	// fingerprint; the extra ~200 bytes are worth it.
+	origin := "https://" + u.Host
+	if u.Scheme == "ws" {
+		origin = "http://" + u.Host
+	}
 	reqStr := fmt.Sprintf(
-		"GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\nUser-Agent: Mozilla/5.0\r\n\r\n",
-		path, u.Host, wsKey,
+		"GET %s HTTP/1.1\r\n"+
+			"Host: %s\r\n"+
+			"Connection: Upgrade\r\n"+
+			"Pragma: no-cache\r\n"+
+			"Cache-Control: no-cache\r\n"+
+			"User-Agent: Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36\r\n"+
+			"Upgrade: websocket\r\n"+
+			"Origin: %s\r\n"+
+			"Sec-WebSocket-Version: 13\r\n"+
+			"Accept-Encoding: gzip, deflate, br\r\n"+
+			"Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7\r\n"+
+			"Sec-WebSocket-Key: %s\r\n"+
+			"Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n"+
+			"\r\n",
+		path, u.Host, origin, wsKey,
 	)
 	if _, err := conn.Write([]byte(reqStr)); err != nil {
 		return nil, err

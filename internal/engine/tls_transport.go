@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -76,6 +78,54 @@ func (tc *tlsFrameConn) RemoteAddrString() string {
 // generateSelfSignedTLSConfig creates an in-memory TLS 1.3 certificate mimicking a standard web server.
 // Security of the VPN tunnel itself does NOT depend on CA trust because AstraVPN performs its own
 // inner X25519 + PSK + HKDF mutual authentication inside the TLS stream.
+// LoadTLSConfig builds the TLS configuration used by the fallback listener.
+//
+// Production deployments should point this at a real certificate and key (Let's Encrypt via
+// Caddy or certbot). A self-signed decoy is trivially fingerprinted by DPI: the chain leads to
+// nobody, the name does not match any real site, and the serial is random. A genuine
+// certificate for a real domain is indistinguishable from ordinary HTTPS.
+// leafCertificate parses the leaf of a loaded keypair, tolerating certificates whose Leaf
+// field was not populated by tls.LoadX509KeyPair.
+func leafCertificate(c *tls.Certificate) *x509.Certificate {
+	if c == nil || len(c.Certificate) == 0 {
+		return nil
+	}
+	if c.Leaf != nil {
+		return c.Leaf
+	}
+	leaf, err := x509.ParseCertificate(c.Certificate[0])
+	if err != nil {
+		return nil
+	}
+	c.Leaf = leaf
+	return leaf
+}
+
+func LoadTLSConfig(certFile, keyFile string) (*tls.Config, error) {
+	if certFile == "" || keyFile == "" {
+		return generateSelfSignedTLSConfig()
+	}
+	// A missing or half-renewed certificate must not take the whole VPN down: the UDP data
+	// plane is what keeps working subscribers online. Log loudly and serve the decoy instead,
+	// then pick the real certificate up on the next restart.
+	if _, statErr := os.Stat(certFile); statErr != nil {
+		log.Printf("WARN: TLS certificate %s unavailable (%v) — falling back to the self-signed decoy; the WebSocket/TLS rungs will fail verification until it is restored", certFile, statErr)
+		return generateSelfSignedTLSConfig()
+	}
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load TLS keypair (%s, %s): %w", certFile, keyFile, err)
+	}
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+		NextProtos:   []string{"h2", "http/1.1"},
+		// A real website negotiates a session ticket and resumes; a server that never issues
+		// one is a fingerprint of a hand-rolled tunnel.
+		SessionTicketsDisabled: false,
+	}, nil
+}
+
 func generateSelfSignedTLSConfig() (*tls.Config, error) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -113,12 +163,28 @@ func generateSelfSignedTLSConfig() (*tls.Config, error) {
 // EnableTLSFallback starts a TCP/TLS 1.3 listener (e.g. on :443 or :8443) so clients on networks
 // that block or throttle UDP can automatically tunnel AstraVPN inside HTTPS/TLS.
 func (s *Server) EnableTLSFallback(listenAddr string) error {
+	return s.EnableTLSFallbackWithCert(listenAddr, "", "")
+}
+
+// EnableTLSFallbackWithCert starts the fallback listener with a real certificate when provided.
+// An empty pair falls back to the built-in self-signed decoy (lab/demo use only).
+func (s *Server) EnableTLSFallbackWithCert(listenAddr, certFile, keyFile string) error {
 	if listenAddr == "" {
 		return nil
 	}
-	tlsCfg, err := generateSelfSignedTLSConfig()
+	tlsCfg, err := LoadTLSConfig(certFile, keyFile)
 	if err != nil {
-		return fmt.Errorf("generate TLS config: %w", err)
+		return fmt.Errorf("build TLS config: %w", err)
+	}
+	if certFile != "" {
+		// With a real certificate in place, remember which name it was issued for so the
+		// listener can tell "our domain" from "someone probing us by IP".
+		if leaf := leafCertificate(&tlsCfg.Certificates[0]); leaf != nil {
+			s.tlsCertName = leaf.Subject.CommonName
+			for _, dns := range leaf.DNSNames {
+				s.tlsCertAltName = append(s.tlsCertAltName, dns)
+			}
+		}
 	}
 	ln, err := tls.Listen("tcp", listenAddr, tlsCfg)
 	if err != nil {

@@ -282,6 +282,8 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 prefs.cachedTrafficUsedBytes = loaded.trafficUsedBytes
                 prefs.cachedTrafficLimitBytes = loaded.trafficLimitBytes
                 prefs.cachedTrafficResetAt = loaded.trafficResetAt
+                // Stealth WS path: server-side is random per install, so refresh it every sync.
+                if (loaded.wsEndpoint.isNotBlank()) prefs.cachedWsEndpoint = loaded.wsEndpoint
                 // Keep the full manifest so the next cold start can render the server list
                 // before the network answers (and even when it never does).
                 repo.lastRawManifestJson.takeIf { it.isNotBlank() }?.let {
@@ -2205,10 +2207,14 @@ private fun startVpnService(
     excludedApps: Set<String>,
     splitAllowlist: Boolean = false
 ) {
+    // The stealth WebSocket endpoint comes from the signed manifest. Read it here so every
+    // entry point (main button, node picker, auto-reconnect, quick tile) gets it for free.
+    val wsEndpoint = runCatching { ClientPreferences(context).cachedWsEndpoint }.getOrDefault("")
     val intent = Intent(context, AstraVpnService::class.java).apply {
         action = AstraVpnService.ACTION_CONNECT
         putExtra(AstraVpnService.EXTRA_ASTRA_URI, astraUri)
         putExtra(AstraVpnService.EXTRA_TRANSPORT_MODE, transportMode)
+        putExtra(AstraVpnService.EXTRA_WS_ENDPOINT, wsEndpoint)
         putExtra(AstraVpnService.EXTRA_KILL_SWITCH, killSwitch)
         putStringArrayListExtra(AstraVpnService.EXTRA_SPLIT_APPS, ArrayList(excludedApps))
         putExtra(AstraVpnService.EXTRA_SPLIT_ALLOWLIST, splitAllowlist)

@@ -166,6 +166,7 @@ type MobileTunnel struct {
 	resolver    HostResolver
 	client      *engine.Client
 	connectedAt time.Time
+	wsEndpoint  string
 	state       string
 }
 
@@ -188,6 +189,14 @@ func (m *MobileTunnel) SetHostResolver(r HostResolver) {
 // StartWithFD attaches AstraVPN to the TUN file descriptor returned by Android's
 // `ParcelFileDescriptor.detachFd()` (or `.fd`), performs the X25519+PSK handshake
 // (auto UDP -> TLS 1.3 fallback), and starts encrypted packet forwarding.
+// SetWSEndpoint hands the stealth WebSocket tunnel (wss://host/ws/<random>) to the engine.
+// Call it before PreHandshake; an empty value disables the fallback.
+func (m *MobileTunnel) SetWSEndpoint(endpoint string) {
+	m.mu.Lock()
+	m.wsEndpoint = strings.TrimSpace(endpoint)
+	m.mu.Unlock()
+}
+
 func (m *MobileTunnel) StartWithFD(uriOrJSON string, endpointOverride string, tunFD int) error {
 	return m.StartWithFDAndMode(uriOrJSON, endpointOverride, "auto", tunFD)
 }
@@ -227,6 +236,14 @@ func (m *MobileTunnel) PreHandshake(uriOrJSON string, endpointOverride string, t
 		m.notify("ERROR", err.Error())
 		return err
 	}
+	// Stealth WebSocket fallback: only the Control Plane knows the random path, so it arrives
+	// inside the signed manifest rather than in the profile.
+	m.mu.Lock()
+	wsEP := m.wsEndpoint
+	m.mu.Unlock()
+	if wsEP != "" {
+		cli.SetWSEndpoint(wsEP)
+	}
 	m.mu.Lock()
 	res := m.resolver
 	m.mu.Unlock()
@@ -242,17 +259,28 @@ func (m *MobileTunnel) PreHandshake(uriOrJSON string, endpointOverride string, t
 		targetLabel = cfg.ServerEndpoint
 	}
 
-	// Two attempts before surfacing an error. A single i/o timeout on a mobile network is
-	// usually a bad moment (cell handover, first packet after idle), not a broken server —
+	// Inside the auto ladder (UDP -> TLS -> WS) one pass already tries three transports, so a
+	// second full pass would only make the user wait twice for the same dead end. Give that one
+	// pass enough room to reach the WebSocket rung (1.5 + 6 + 10 = 17.5 s) and stop there.
+	ladderAvailable := transportMode == "auto" && wsEP != ""
+	timeoutPerAttempt := handshakeTimeoutPerAttempt
+	attempts := handshakeAttempts
+	if ladderAvailable {
+		timeoutPerAttempt = ladderHandshakeTimeout
+		attempts = 1
+	}
+
+	// Otherwise: two attempts before surfacing an error. A single i/o timeout on a mobile network
+	// is usually a bad moment (cell handover, first packet after idle), not a broken server —
 	// users had to press ПУСК twice by hand for exactly this reason.
 	var lastErr error
-	for attempt := 1; attempt <= handshakeAttempts; attempt++ {
+	for attempt := 1; attempt <= attempts; attempt++ {
 		if attempt == 1 {
 			m.notify("CONNECTING", fmt.Sprintf("Шифрованное рукопожатие (%s)...", targetLabel))
 		} else {
 			m.notify("CONNECTING", "Повторное подключение...")
 		}
-		lastErr = cli.Handshake(handshakeTimeoutPerAttempt)
+		lastErr = cli.Handshake(timeoutPerAttempt)
 		if lastErr == nil {
 			break
 		}
@@ -436,9 +464,21 @@ func parseFlexibleConfig(input string) (*store.ClientProfileConfig, error) {
 // Handshake retry policy. Mobile carriers routinely drop the first TCP handshake after an
 // idle period or a cell handover; retrying once turns a scary red error into a 2-second delay.
 const (
-	handshakeAttempts         = 2
+	handshakeAttempts          = 2
 	handshakeTimeoutPerAttempt = 15 * time.Second
 	handshakeRetryDelay        = 1500 * time.Millisecond
+)
+
+// Escalation ladder for the auto transport. Instead of one long wait, the engine tries the
+// cheapest shape first and moves on fast, so a DPI-throttled network costs ~7 s, not 30 s.
+//
+//	UDP 1.5 s  ->  direct TLS 6 s  ->  stealth WebSocket 10 s
+const (
+	escalationUDPTimeout = 1500 * time.Millisecond
+	escalationTLSTimeout = 6 * time.Second
+	escalationWSTimeout  = 10 * time.Second
+	// ladderHandshakeTimeout covers the whole ladder plus DNS and socket setup.
+	ladderHandshakeTimeout = 25 * time.Second
 )
 
 // isPermanentHandshakeError reports errors that retrying cannot fix (bad key, disabled peer,

@@ -34,6 +34,8 @@ func main() {
 		agentToken     = flag.String("agent-token", "", "Node Agent Token issued in Admin Panel (agt_...)")
 		udpAddr        = flag.String("udp", "0.0.0.0:51821", "UDP listen address for AstraVPN data plane")
 		tlsAddr        = flag.String("tls", "0.0.0.0:8444", "TCP/TLS 1.3 fallback listen address")
+		tlsCert        = flag.String("tls-cert", "", "PEM certificate for the TLS fallback (real Let's Encrypt cert preferred)")
+		tlsKey         = flag.String("tls-key", "", "PEM private key for the TLS fallback")
 		publicEndpoint = flag.String("public-endpoint", "", "Optional public host:port advertised to mobile clients")
 		privKeyHex     = flag.String("private-key", "", "Node static X25519 private key hex (generated if empty)")
 		stateFile      = flag.String("data", "./data/vpn-node-cache.json", "Local cache file for node state")
@@ -134,7 +136,7 @@ func main() {
 		log.Fatalf("start node engine: %v", err)
 	}
 	if *tlsAddr != "" {
-		if err := vpnEngine.EnableTLSFallback(*tlsAddr); err != nil {
+		if err := vpnEngine.EnableTLSFallbackWithCert(*tlsAddr, *tlsCert, *tlsKey); err != nil {
 			log.Printf("Node TLS fallback listener warning (%s): %v", *tlsAddr, err)
 		}
 	}

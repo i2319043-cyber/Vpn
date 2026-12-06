@@ -12,6 +12,8 @@ ExecStart=/opt/astravpn/bin/vpn-server \
   --http 127.0.0.1:8080 \
   --udp 0.0.0.0:51820 \
   --tls 0.0.0.0:8443 \
+  --tls-cert /opt/astravpn/data/tls/fullchain.pem \
+  --tls-key /opt/astravpn/data/tls/privkey.pem \
   --data /opt/astravpn/data/astravpn.db
 Restart=always
 RestartSec=3

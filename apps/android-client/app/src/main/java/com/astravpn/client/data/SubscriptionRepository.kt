@@ -51,6 +51,8 @@ data class SubscriptionManifest(
     val appUpdate: AppUpdateMetadata?,
     val recommendedNodeId: String,
     val nodes: List<VpnNodeItem>,
+    /** Stealth WebSocket tunnel (wss://host/ws/<random>) — last-resort DPI bypass. */
+    val wsEndpoint: String = "",
     val expiresAt: String = "",
     val blockReasonRaw: String = "",
     val botRenewUrl: String = "",
@@ -62,7 +64,7 @@ class SubscriptionRepository {
 
     companion object {
         const val APP_VERSION_CODE = 19
-        const val APP_VERSION_NAME = "2.8.0"
+        const val APP_VERSION_NAME = "2.9.0"
     }
 
     suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
@@ -306,6 +308,7 @@ class SubscriptionRepository {
             devices = devs,
             appUpdate = appUpdate,
             recommendedNodeId = root.optString("recommended_node_id"),
+            wsEndpoint = root.optString("ws_endpoint", ""),
             nodes = nodes,
             expiresAt = root.optString("expires_at", ""),
             blockReasonRaw = root.optString("block_reason", ""),

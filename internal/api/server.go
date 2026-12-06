@@ -64,6 +64,11 @@ func (s *Server) Handler() http.Handler {
 	// 1c. One-tap activation page linked from the Telegram bot («🔑 Моя подписка»)
 	mux.HandleFunc("GET /connect/{token}", s.handleConnectPage)
 	mux.HandleFunc("GET /api/tunnel/ws", s.handleTunnelUpgrade)
+	// Hidden stealth door: the real path is random per installation and lives in the signed
+	// manifest. A single probe of /api/tunnel/ws used to reveal the whole tunnel to DPI; now the
+	// obvious path is a decoy that behaves like a plain 404.
+	mux.HandleFunc("GET /ws/", s.handleStealthTunnelUpgrade)
+	mux.HandleFunc("GET /ws", s.handleStealthTunnelUpgrade)
 
 	// 2. Remote VPN Node Agent Sync & Heartbeat API (used by cmd/vpn-node on secondary VPS locations)
 	mux.HandleFunc("POST /api/node/v1/sync", s.handleNodeAgentSync)
@@ -340,9 +345,9 @@ func (s *Server) handleAdminResetPeerDevices(w http.ResponseWriter, r *http.Requ
 // --- Remote VPN Node Agent Sync & Traffic Accounting API ---
 
 type nodeSyncRequest struct {
-	PublicKeyHex   string            `json:"public_key_hex"`
-	Endpoint       string            `json:"endpoint"`
-	ActiveSessions int               `json:"active_sessions"`
+	PublicKeyHex   string               `json:"public_key_hex"`
+	Endpoint       string               `json:"endpoint"`
+	ActiveSessions int                  `json:"active_sessions"`
 	TrafficDeltas  map[string][2]uint64 `json:"traffic_deltas,omitempty"` // peerID -> [rxDelta, txDelta]
 }
 
@@ -529,10 +534,10 @@ type peerView struct {
 	LastHandshakeAt   *time.Time          `json:"last_handshake_at,omitempty"`
 	LastEndpoint      string              `json:"last_endpoint,omitempty"`
 	MorphingEnabled   bool                `json:"morphing_enabled"`
-	MaxDevices        int                `json:"max_devices"`
-	DevicesUsed       int                `json:"devices_used"`
-	Devices           []store.PeerDevice `json:"devices,omitempty"`
-	Online            bool               `json:"online"`
+	MaxDevices        int                 `json:"max_devices"`
+	DevicesUsed       int                 `json:"devices_used"`
+	Devices           []store.PeerDevice  `json:"devices,omitempty"`
+	Online            bool                `json:"online"`
 	ActiveSession     *engine.SessionInfo `json:"active_session,omitempty"`
 }
 
@@ -939,6 +944,27 @@ func (s *Server) handleExportBackup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+}
+
+// handleStealthTunnelUpgrade serves the tunnel only on the secret path advertised in the
+// manifest. Anything else on the /api/tunnel/ws/ prefix is a flat 404, identical to a mistyped
+// static file — no hint that a tunnel exists here.
+func (s *Server) handleStealthTunnelUpgrade(w http.ResponseWriter, r *http.Request) {
+	secret := strings.TrimSpace(s.store.GetSettings().WSTunnelPath)
+	if secret == "" || !strings.HasPrefix(secret, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	// Compare path only; the random token in it is the access control.
+	reqPath := r.URL.Path
+	if len(reqPath) > 1 && strings.HasSuffix(reqPath, "/") {
+		reqPath = strings.TrimSuffix(reqPath, "/")
+	}
+	if !strings.EqualFold(reqPath, secret) {
+		http.NotFound(w, r)
+		return
+	}
+	s.handleTunnelUpgrade(w, r)
 }
 
 func (s *Server) handleTunnelUpgrade(w http.ResponseWriter, r *http.Request) {

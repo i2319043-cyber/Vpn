@@ -113,6 +113,13 @@ if [[ -n "${DOMAIN}" ]]; then
   sed "s/{\$ASTRA_DOMAIN:vpn.example.com}/${DOMAIN}/g" "${INSTALL_DIR}/deploy/Caddyfile" > /etc/caddy/Caddyfile
   systemctl restart caddy
   PANEL_URL="https://${DOMAIN}"
+  # Настоящий сертификат и для ТУННЕЛЯ (порт 8443): без него TLS-фолбэк отдаёт
+  # самоподписанную заглушку на чужое имя, что для DPI является яркой сигнатурой.
+  if [[ -x "${INSTALL_DIR}/scripts/tls-cert.sh" ]]; then
+    echo "==> Дополнительно: сертификат для TLS-фолбэка туннеля..."
+    "${INSTALL_DIR}/scripts/tls-cert.sh" "${DOMAIN}" || \
+      echo "    [!] Пропущено. Повторить позже: sudo ${INSTALL_DIR}/scripts/tls-cert.sh ${DOMAIN}"
+  fi
 else
   # Панель слушает только localhost, поэтому без домена и Caddy снаружи она недоступна.
   # Открываем её напрямую, чтобы установка без домена не осталась «немой».

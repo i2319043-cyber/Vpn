@@ -22,6 +22,8 @@ func main() {
 		httpAddr    = flag.String("http", "0.0.0.0:8080", "HTTP address for Admin Panel & API")
 		udpAddr     = flag.String("udp", "0.0.0.0:51820", "UDP listen address for AstraVPN tunnel protocol")
 		tlsAddr     = flag.String("tls", "0.0.0.0:8443", "TCP/TLS 1.3 fallback listen address")
+		tlsCert     = flag.String("tls-cert", "", "PEM certificate for the TLS fallback (default: self-signed decoy)")
+		tlsKey      = flag.String("tls-key", "", "PEM private key for the TLS fallback")
 		dataFile    = flag.String("data", "./data/astravpn.db", "Path to persistent SQLite WAL (.db) or JSON store")
 		tunName     = flag.String("tun", "astra0", "Kernel TUN device name")
 		virtualOnly = flag.Bool("virtual-tun", false, "Force userspace VirtualTUN instead of kernel /dev/net/tun")
@@ -88,7 +90,9 @@ func main() {
 		log.Fatalf("Failed to start AstraVPN UDP engine: %v", err)
 	}
 	if *tlsAddr != "" {
-		if err := vpnEngine.EnableTLSFallback(*tlsAddr); err != nil {
+		// A real certificate makes the fallback look like ordinary HTTPS to DPI; without one the
+		// engine falls back to the built-in self-signed decoy (lab/demo only).
+		if err := vpnEngine.EnableTLSFallbackWithCert(*tlsAddr, *tlsCert, *tlsKey); err != nil {
 			log.Printf("TLS fallback listener warning (%s): %v", *tlsAddr, err)
 		}
 	}
