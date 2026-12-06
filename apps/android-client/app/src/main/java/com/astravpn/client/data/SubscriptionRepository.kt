@@ -1,5 +1,6 @@
 package com.astravpn.client.data
 
+import com.astravpn.client.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mobilecore.Mobilecore
