@@ -469,17 +469,12 @@ const (
 	handshakeRetryDelay        = 1500 * time.Millisecond
 )
 
-// Escalation ladder for the auto transport. Instead of one long wait, the engine tries the
-// cheapest shape first and moves on fast, so a DPI-throttled network costs ~7 s, not 30 s.
+// The per-rung budgets (UDP 1.5 s -> TLS 6 s -> stealth WebSocket 10 s) live in
+// internal/engine/client.go, next to the code that walks the ladder. All this layer has to
+// know is how long one whole pass may take:
 //
-//	UDP 1.5 s  ->  direct TLS 6 s  ->  stealth WebSocket 10 s
-const (
-	escalationUDPTimeout = 1500 * time.Millisecond
-	escalationTLSTimeout = 6 * time.Second
-	escalationWSTimeout  = 10 * time.Second
-	// ladderHandshakeTimeout covers the whole ladder plus DNS and socket setup.
-	ladderHandshakeTimeout = 25 * time.Second
-)
+//	1.5 + 6 + 10 = 17.5 s of handshake, plus DNS and socket setup.
+const ladderHandshakeTimeout = 25 * time.Second
 
 // isPermanentHandshakeError reports errors that retrying cannot fix (bad key, disabled peer,
 // mismatched protocol) so the second attempt is not wasted on them.
