@@ -36,9 +36,53 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
+# Домен ищем в нескольких местах: явный аргумент → .env → Caddyfile → настройки панели.
+# Установка без домена пишет в .env голый IP, и подпись «https://» там может отсутствовать,
+# поэтому шаблон не должен на неё рассчитывать.
+detect_domain() {
+  local d=""
+
+  # 1. .env: ASRAVPN_PUBLIC_URL с https:// или без, либо отдельная переменная ASTRAVPN_DOMAIN
+  if [[ -f "${INSTALL_DIR}/.env" ]]; then
+    d="$(sed -nE 's/^ASTRAVPN_DOMAIN=([^[:space:]]+).*/\1/p' "${INSTALL_DIR}/.env" | head -n1)"
+    if [[ -z "${d}" ]]; then
+      d="$(sed -nE 's|^ASTRAVPN_PUBLIC_URL=(https?://)?([^/[:space:]]+).*|\2|p' "${INSTALL_DIR}/.env" | head -n1)"
+    fi
+  fi
+
+  # Порт не нужен, а IP доменом не считается.
+  d="${d%%:*}"
+  d="${d#[}"
+
+  # 2. Caddyfile: первая строка-адрес сайта, не похожая на IP и не директива.
+  if [[ -z "${d}" || "${d}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    if [[ -f "${CADDYFILE:-/etc/caddy/Caddyfile}" ]]; then
+      local c
+      c="$(grep -oE '^[a-zA-Z0-9][a-zA-Z0-9.-]+\.[a-zA-Z]{2,}' "${CADDYFILE:-/etc/caddy/Caddyfile}" 2>/dev/null | head -n1)"
+      [[ -n "${c}" ]] && d="${c}"
+    fi
+  fi
+
+  # 3. Настройки панели: public_endpoint / public_tls_endpoint — там всегда домен.
+  if [[ -z "${d}" || "${d}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    local st
+    st="$(curl -fsS --max-time 4 http://127.0.0.1:8080/api/auth/status 2>/dev/null || true)"
+    if [[ -n "${st}" ]]; then
+      local cand
+      for cand in $(printf '%s' "${st}" | grep -oE '[a-zA-Z0-9][a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(:[0-9]+)?' | head -5); do
+        cand="${cand%%:*}"
+        if [[ ! "${cand}" =~ ^[0-9.]+$ ]]; then d="${cand}"; break; fi
+      done
+    fi
+  fi
+
+  # Голый IP (и localhost) доменом не считается: сертификат на них не выпускается.
+  if [[ "${d}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || "${d}" == "localhost" ]]; then d=""; fi
+  echo "${d}"
+}
+
 if [[ -z "${DOMAIN}" ]]; then
-  # Домен угадываем из настроек: он там уже записан при установке.
-  DOMAIN="$(sed -nE 's|^ASTRAVPN_PUBLIC_URL=https://([^/]+).*|\1|p' "${INSTALL_DIR}/.env" 2>/dev/null | head -n1)"
+  DOMAIN="$(detect_domain)"
 fi
 if [[ -z "${DOMAIN}" && "${CHECK_ONLY}" == "0" ]]; then
   echo "Использование: sudo ./scripts/tls-cert.sh astravpn79.duckdns.org"
@@ -82,13 +126,34 @@ find_caddy_cert_dir() {
 }
 
 # ------------------------------------------------------------------ --check
+# Если домен передан явно, запоминаем его в .env: следующие запуски скриптов
+# (update-vps, doctor, publish-apk) должны видеть домен, а не голый IP.
+if [[ -n "${DOMAIN}" && "${CHECK_ONLY}" == "0" && -d "${INSTALL_DIR}" ]]; then
+  if [[ -f "${INSTALL_DIR}/.env" ]]; then
+    if grep -q '^ASTRAVPN_DOMAIN=' "${INSTALL_DIR}/.env"; then
+      sed -i "s|^ASTRAVPN_DOMAIN=.*|ASTRAVPN_DOMAIN=${DOMAIN}|" "${INSTALL_DIR}/.env"
+    else
+      printf 'ASTRAVPN_DOMAIN=%s\n' "${DOMAIN}" >> "${INSTALL_DIR}/.env"
+    fi
+    chmod 600 "${INSTALL_DIR}/.env" 2>/dev/null || true
+  fi
+fi
+
 if [[ "${CHECK_ONLY}" == "1" ]]; then
   echo "=========================================================="
   echo "  Проверка TLS туннеля"
   echo "=========================================================="
   echo
   echo "[домен]"
-  if [[ -n "${DOMAIN}" ]]; then ok "домен: ${DOMAIN}"; else warn "домен не определён"; fi
+  if [[ -n "${DOMAIN}" ]]; then
+    ok "домен: ${DOMAIN}"
+  else
+    bad "домен не определён — без него нельзя ни найти сертификат, ни проверить 8443"
+    echo "      Укажите его явно: sudo ./scripts/tls-cert.sh --check astravpn79.duckdns.org"
+    echo "      Или проверьте, что домен вообще настроен:"
+    echo "        grep -n . ${INSTALL_DIR}/.env | head"
+    echo "        head -5 /etc/caddy/Caddyfile"
+  fi
   echo
   echo "[сертификат Caddy]"
   if CADDY_DIR="$(find_caddy_cert_dir)" && [[ -n "${CADDY_DIR}" ]]; then
@@ -132,7 +197,11 @@ if [[ "${CHECK_ONLY}" == "1" ]]; then
     fi
   fi
   echo
-  echo "Исправление: sudo ./scripts/tls-cert.sh ${DOMAIN:-ваш-домен}"
+  if [[ -n "${DOMAIN}" ]]; then
+    echo "Исправление: sudo ./scripts/tls-cert.sh ${DOMAIN}"
+  else
+    echo "Исправление: sudo ./scripts/tls-cert.sh ваш-домен"
+  fi
   exit 0
 fi
 

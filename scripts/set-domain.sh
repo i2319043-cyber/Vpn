@@ -98,8 +98,23 @@ else
     || echo "    [!] Не удалось обновить настройки автоматически."
 fi
 
-# Обновляем адрес в .env, чтобы он не остался с IP
-sed -i "s|^ASTRAVPN_PUBLIC_URL=.*|ASTRAVPN_PUBLIC_URL=https://${NEW_DOMAIN}|" "${INSTALL_DIR}/.env"
+# Обновляем адрес в .env, чтобы он не остался с IP.
+# ВАЖНО: если строки в файле нет (установка без домена её не потеряла, но всякое бывает),
+# sed молча ничего не сделает — .env останется с IP, и все скрипты будут думать, что домена
+# нет. Поэтому сначала заменяем, а потом проверяем и при необходимости дописываем.
+if grep -q '^ASTRAVPN_PUBLIC_URL=' "${INSTALL_DIR}/.env" 2>/dev/null; then
+  sed -i "s|^ASTRAVPN_PUBLIC_URL=.*|ASTRAVPN_PUBLIC_URL=https://${NEW_DOMAIN}|" "${INSTALL_DIR}/.env"
+else
+  printf 'ASTRAVPN_PUBLIC_URL=https://%s\n' "${NEW_DOMAIN}" >> "${INSTALL_DIR}/.env"
+fi
+# Домен пишем отдельной переменной: её читают tls-cert.sh и publish-apk.sh,
+# и она не зависит от того, в каком виде записан PUBLIC_URL.
+if grep -q '^ASTRAVPN_DOMAIN=' "${INSTALL_DIR}/.env" 2>/dev/null; then
+  sed -i "s|^ASTRAVPN_DOMAIN=.*|ASTRAVPN_DOMAIN=${NEW_DOMAIN}|" "${INSTALL_DIR}/.env"
+else
+  printf 'ASTRAVPN_DOMAIN=%s\n' "${NEW_DOMAIN}" >> "${INSTALL_DIR}/.env"
+fi
+echo "    [✓] .env обновлён: ASTRAVPN_DOMAIN=${NEW_DOMAIN}"
 sed -i "s|^APK_DOWNLOAD_URL=.*|APK_DOWNLOAD_URL=https://${NEW_DOMAIN}/download/AstraVPN.apk|" "${INSTALL_DIR}/.env"
 sed -i "s|^ADMIN_APK_DOWNLOAD_URL=.*|ADMIN_APK_DOWNLOAD_URL=https://${NEW_DOMAIN}/download/AstraVPN-Admin.apk|" "${INSTALL_DIR}/.env"
 
