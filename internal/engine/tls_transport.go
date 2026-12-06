@@ -116,6 +116,19 @@ func LoadTLSConfig(certFile, keyFile string) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load TLS keypair (%s, %s): %w", certFile, keyFile, err)
 	}
+	// Say out loud WHICH certificate went live. Without this line, "the certificate did not
+	// change" is indistinguishable from "the file was never picked up" in journalctl.
+	if leaf := leafCertificate(&cert); leaf != nil {
+		issuer := leaf.Issuer.CommonName
+		if issuer == "" {
+			issuer = leaf.Issuer.Organization[0]
+		}
+		expires := leaf.NotAfter.Format("2006-01-02")
+		if time.Now().After(leaf.NotAfter) {
+			log.Printf("WARN: TLS certificate %s EXPIRED on %s — clients will reject it", leaf.Subject.CommonName, expires)
+		}
+		log.Printf("TLS fallback certificate: %q issued by %q, valid until %s", leaf.Subject.CommonName, issuer, expires)
+	}
 	return &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   tls.VersionTLS13,
@@ -191,7 +204,14 @@ func (s *Server) EnableTLSFallbackWithCert(listenAddr, certFile, keyFile string)
 		return fmt.Errorf("listen TLS %s: %w", listenAddr, err)
 	}
 	s.tlsListener = ln
-	s.addEvent("INFO", fmt.Sprintf("TLS 1.3 Fallback Listener active on TCP %s (ALPN h2/http1.1)", ln.Addr().String()))
+	certLabel := "self-signed decoy (no certificate configured)"
+	if certFile != "" {
+		certLabel = s.tlsCertName
+		if certLabel == "" {
+			certLabel = certFile
+		}
+	}
+	s.addEvent("INFO", fmt.Sprintf("TLS 1.3 Fallback Listener active on TCP %s (ALPN h2/http1.1, cert: %s)", ln.Addr().String(), certLabel))
 
 	s.wg.Add(1)
 	go s.tlsAcceptLoop(ln)

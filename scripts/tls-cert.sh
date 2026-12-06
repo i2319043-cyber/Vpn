@@ -1,41 +1,35 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -uo pipefail
 
 # ==============================================================================
 # AstraVPN — настоящий TLS-сертификат для туннеля (план А)
 #
-#   sudo ./scripts/tls-cert.sh astravpn79.duckdns.org
+#   sudo ./scripts/tls-cert.sh astravpn79.duckdns.org     — установить
+#   sudo ./scripts/tls-cert.sh --check                    — только показать состояние
 #
-# Проблема, которую решает скрипт:
-#   TLS-фолбэк раньше отдавал САМОПОДПИСАННЫЙ сертификат на имя «cdn.cloudflare-ech.com».
-#   Для DPI это двойная улика: чужой домен + самоподпись. После скрипта на порту 8443
-#   лежит обычный сертификат Let's Encrypt на НАШ домен, и трафик неотличим от HTTPS.
+# Зачем: TLS-фолбэк раньше отдавал САМОПОДПИСАННЫЙ сертификат на имя
+# «cdn.cloudflare-ech.com». Для DPI это двойная улика: чужой домен + самоподпись.
+# После скрипта на 8443 лежит обычный сертификат Let's Encrypt на НАШ домен.
 #
-#   Схема: Caddy (уже держит 443 и умеет автоматически продлевать) забирает сертификат,
-#   скрипт копирует его в /opt/astravpn/data/tls/ и перезапускает туннель.
-#   Хук deploy-hook обновляет копию при каждом продлении — руками больше ничего не нужно.
+# Сертификат берётся у Caddy (он уже держит 443 и сам продлевает), копируется в
+# /opt/astravpn/data/tls/ и прописывается в службу. Таймер раз в сутки сверяет
+# копию с оригиналом и перезапускает туннель только если сертификат сменился.
 # ==============================================================================
 
-DOMAIN="${1:-}"
 INSTALL_DIR="/opt/astravpn"
 CERT_DIR="${INSTALL_DIR}/data/tls"
 UNIT_FILE="/etc/systemd/system/astravpn-server.service"
-# Caddy 2 хранит выпущенные сертификаты под своим data-каталогом; CA (Let's Encrypt или
-# ZeroSSL) и путь зависят от версии, поэтому ищем динамически, а не угадываем.
-find_caddy_cert_dir() {
-  local root
-  for root in /var/lib/caddy/.local/share/caddy /root/.local/share/caddy /var/lib/caddy/caddy; do
-    [[ -d "${root}" ]] || continue
-    local hit
-    hit="$(find "${root}" -maxdepth 4 -type d -name "${DOMAIN}" 2>/dev/null | head -n1 || true)"
-    if [[ -n "${hit}" && -f "${hit}/${DOMAIN}.crt" ]]; then
-      echo "${hit}"
-      return 0
-    fi
-  done
-  return 1
-}
-LIVE_DIR="$(find_caddy_cert_dir || true)"
+CHECK_ONLY=0
+
+DOMAIN=""
+for arg in "$@"; do
+  case "${arg}" in
+    --check|-c) CHECK_ONLY=1 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -*) echo "Неизвестный флаг: ${arg}"; exit 2 ;;
+    *) DOMAIN="${arg}" ;;
+  esac
+done
 
 if [[ "${EUID}" -ne 0 ]]; then
   echo "Запустите от root: sudo ./scripts/tls-cert.sh <домен>"
@@ -43,9 +37,103 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 if [[ -z "${DOMAIN}" ]]; then
+  # Домен угадываем из настроек: он там уже записан при установке.
+  DOMAIN="$(sed -nE 's|^ASTRAVPN_PUBLIC_URL=https://([^/]+).*|\1|p' "${INSTALL_DIR}/.env" 2>/dev/null | head -n1)"
+fi
+if [[ -z "${DOMAIN}" && "${CHECK_ONLY}" == "0" ]]; then
   echo "Использование: sudo ./scripts/tls-cert.sh astravpn79.duckdns.org"
-  echo "Нужен домен, который уже обслуживает Caddy (см. scripts/set-domain.sh)."
   exit 2
+fi
+
+ok()   { echo "  [✓] $*"; }
+bad()  { echo "  [✗] $*"; }
+warn() { echo "  [!] $*"; }
+
+# ------------------------------------------------------------------ поиск сертификата
+# Caddy 2 кладёт файлы в <data-dir>/certificates/<CA-каталог>/<домен>/<домен>.crt.
+# Точный путь зависит от версии, пользователя и CA (Let's Encrypt или ZeroSSL),
+# поэтому ищем по дереву, а не угадываем одну строку.
+find_caddy_cert_dir() {
+  local root hit
+  local -a roots=(
+    /var/lib/caddy
+    /root/.local/share/caddy
+    /home/*/.local/share/caddy
+    /var/snap/caddy/common
+    /etc/caddy
+    /opt/caddy
+  )
+  for root in "${roots[@]}"; do
+    [[ -d "${root}" ]] || continue
+    hit="$(find "${root}" -maxdepth 8 -type d -name "${DOMAIN}" 2>/dev/null | head -n1 || true)"
+    if [[ -n "${hit}" && -f "${hit}/${DOMAIN}.crt" && -f "${hit}/${DOMAIN}.key" ]]; then
+      echo "${hit}"
+      return 0
+    fi
+  done
+  # Последняя попытка: по всему диску, но без чужих файловых систем и без мусора.
+  hit="$(timeout 25 find / -xdev -type f -name "${DOMAIN}.crt" \
+      -not -path "/proc/*" -not -path "/sys/*" -not -path "/dev/*" 2>/dev/null | head -n1 || true)"
+  if [[ -n "${hit}" ]]; then
+    echo "$(dirname "${hit}")"
+    return 0
+  fi
+  return 1
+}
+
+# ------------------------------------------------------------------ --check
+if [[ "${CHECK_ONLY}" == "1" ]]; then
+  echo "=========================================================="
+  echo "  Проверка TLS туннеля"
+  echo "=========================================================="
+  echo
+  echo "[домен]"
+  if [[ -n "${DOMAIN}" ]]; then ok "домен: ${DOMAIN}"; else warn "домен не определён"; fi
+  echo
+  echo "[сертификат Caddy]"
+  if CADDY_DIR="$(find_caddy_cert_dir)" && [[ -n "${CADDY_DIR}" ]]; then
+    ok "найден: ${CADDY_DIR}"
+    [[ -n "${DOMAIN}" ]] && openssl x509 -in "${CADDY_DIR}/${DOMAIN}.crt" -noout -issuer -dates 2>/dev/null | sed 's/^/      /'
+  else
+    bad "сертификат Caddy для домена не найден на диске"
+  fi
+  echo
+  echo "[копия для туннеля]"
+  if [[ -f "${CERT_DIR}/fullchain.pem" ]]; then
+    ok "файлы есть: ${CERT_DIR}"
+    openssl x509 -in "${CERT_DIR}/fullchain.pem" -noout -issuer -dates 2>/dev/null | sed 's/^/      /'
+  else
+    bad "файлов нет: ${CERT_DIR}"
+  fi
+  echo
+  echo "[служба]"
+  if [[ -f "${UNIT_FILE}" ]]; then
+    if grep -q -- '--tls-cert' "${UNIT_FILE}"; then
+      ok "в юните есть --tls-cert"
+      grep -E '^ExecStart=|--tls' "${UNIT_FILE}" | sed 's/^/      /'
+    else
+      bad "в юните НЕТ --tls-cert — служба работает на самоподписи"
+    fi
+  else
+    bad "юнит ${UNIT_FILE} не найден"
+  fi
+  echo
+  echo "[что реально отдаётся на 8443]"
+  if [[ -n "${DOMAIN}" ]] && command -v openssl >/dev/null 2>&1; then
+    S="$(echo | timeout 8 openssl s_client -connect 127.0.0.1:8443 -servername "${DOMAIN}" 2>/dev/null |
+         openssl x509 -noout -issuer -subject 2>/dev/null || true)"
+    if [[ -n "${S}" ]]; then
+      echo "${S}" | sed 's/^/      /'
+      echo "${S}" | grep -qi "let's encrypt\|zerossl" &&
+        ok "настоящий публичный сертификат" ||
+        bad "это самоподпись — ТСПУ видит «не настоящий сайт»"
+    else
+      bad "8443 не ответил"
+    fi
+  fi
+  echo
+  echo "Исправление: sudo ./scripts/tls-cert.sh ${DOMAIN:-ваш-домен}"
+  exit 0
 fi
 
 if [[ ! -f "${UNIT_FILE}" ]]; then
@@ -53,38 +141,39 @@ if [[ ! -f "${UNIT_FILE}" ]]; then
   exit 3
 fi
 
-echo "==> [1/5] Проверка, что Caddy выпустил сертификат для ${DOMAIN}..."
+echo "==> [1/6] Ищем сертификат Caddy для ${DOMAIN}..."
+CADDY_DIR=""
 for i in $(seq 1 12); do
-  LIVE_DIR="$(find_caddy_cert_dir || true)"
-  if [[ -n "${LIVE_DIR}" && -f "${LIVE_DIR}/${DOMAIN}.crt" && -f "${LIVE_DIR}/${DOMAIN}.key" ]]; then
-    echo "    [✓] сертификат на месте: ${LIVE_DIR}"
-    break
-  fi
-  if [[ "${i}" -eq 12 ]]; then
-    echo "    [!] Caddy пока не выпустил сертификат."
-    echo "        Проверьте DNS: getent hosts ${DOMAIN}"
-    echo "        И логи:        journalctl -u caddy -n 40 --no-pager"
-    echo "        Скрипт можно запустить повторно через минуту."
-    exit 4
-  fi
-  sleep 5
+  CADDY_DIR="$(find_caddy_cert_dir || true)"
+  [[ -n "${CADDY_DIR}" ]] && break
+  [[ "${i}" -lt 12 ]] && { echo "      ждём выпуска... (${i}/12)"; sleep 5; }
 done
+if [[ -z "${CADDY_DIR}" ]]; then
+  echo "    [!] Caddy-сертификат для ${DOMAIN} не найден."
+  echo "        1) Домен вообще обслуживается Caddy? Проверьте:"
+  echo "             systemctl status caddy --no-pager | head -5"
+  echo "             grep -r '${DOMAIN}' /etc/caddy/Caddyfile"
+  echo "        2) Если панель открывается по https://${DOMAIN}, но файлов нет —"
+  echo "           Caddy мог поставить ZeroSSL. Посмотрите, что в каталогах:"
+  echo "             find /var/lib/caddy -name '*.crt' 2>/dev/null | head"
+  echo "        3) Покажите этот вывод — подскажу точный путь."
+  exit 4
+fi
+ok "сертификат: ${CADDY_DIR}"
+openssl x509 -in "${CADDY_DIR}/${DOMAIN}.crt" -noout -issuer -dates 2>/dev/null | sed 's/^/      /'
 
-echo "==> [2/5] Копирование сертификата в ${CERT_DIR}..."
+echo "==> [2/6] Копируем в ${CERT_DIR}..."
 install -d -m 0750 "${CERT_DIR}"
-install -m 0644 "${LIVE_DIR}/${DOMAIN}.crt" "${CERT_DIR}/fullchain.pem"
-install -m 0600 "${LIVE_DIR}/${DOMAIN}.key" "${CERT_DIR}/privkey.pem"
-echo "    [✓] fullchain.pem + privkey.pem"
+install -m 0644 "${CADDY_DIR}/${DOMAIN}.crt" "${CERT_DIR}/fullchain.pem"
+install -m 0600 "${CADDY_DIR}/${DOMAIN}.key" "${CERT_DIR}/privkey.pem"
+ok "fullchain.pem + privkey.pem"
 
-echo "==> [3/5] Автообновление копии при продлении..."
-# Внимание: у Caddy (OSS) нет хуков на продление сертификата, поэтому обновление делает
-# systemd-таймер: раз в сутки сверяет файлы и перезапускает туннель ТОЛЬКО если сертификат
-# действительно сменился. Продление Let's Encrypt раз в 60 дней, поэтому запас огромный.
+echo "==> [3/6] Таймер автообновления..."
 cat > /usr/local/sbin/astravpn-tls-sync <<EOF
 #!/usr/bin/env bash
-# Копирует свежий сертификат Caddy в каталог туннеля и перезапускает его при изменении.
+# Сверяет копию сертификата с оригиналом Caddy и перезапускает туннель при изменении.
 set -euo pipefail
-src="${LIVE_DIR}"
+src="${CADDY_DIR}"
 dst="${CERT_DIR}"
 [[ -f "\${src}/${DOMAIN}.crt" ]] || exit 0
 install -d -m 0750 "\${dst}"
@@ -96,7 +185,6 @@ if ! cmp -s "\${src}/${DOMAIN}.crt" "\${dst}/fullchain.pem" 2>/dev/null; then
 fi
 EOF
 chmod 0755 /usr/local/sbin/astravpn-tls-sync
-
 cat > /etc/systemd/system/astravpn-tls-sync.service <<'EOF'
 [Unit]
 Description=AstraVPN — copy Caddy certificate into the tunnel and restart on renewal
@@ -106,7 +194,6 @@ After=caddy.service
 Type=oneshot
 ExecStart=/usr/local/sbin/astravpn-tls-sync
 EOF
-
 cat > /etc/systemd/system/astravpn-tls-sync.timer <<'EOF'
 [Unit]
 Description=AstraVPN — daily certificate sync check
@@ -121,71 +208,104 @@ WantedBy=timers.target
 EOF
 systemctl daemon-reload
 systemctl enable --now astravpn-tls-sync.timer >/dev/null 2>&1 || true
-echo "    [✓] systemd-таймер astravpn-tls-sync.timer"
+ok "astravpn-tls-sync.timer"
 
-echo "==> [4/5] Прописываем сертификат в юните туннеля..."
-# Юнит перестраиваем целиком, а не sed'ом: sed с обратными слэшами и \n в шаблоне —
-# главный источник «команда прошла, а юнит молча остался прежним».
-if ! grep -qE '^ExecStart=' "${UNIT_FILE}"; then
-  echo "    [✗] в ${UNIT_FILE} нет строки ExecStart= — юнит не трогаю."
-  exit 6
-fi
-
-# Бинарник должен знать флаги --tls-cert/--tls-key, иначе служба не поднимется после
-# перестройки юнита. Это защита от «обновил скрипт, но не пересобрал сервер».
+echo "==> [4/6] Правка юнита службы..."
 BIN_PATH="$(sed -nE 's|^ExecStart=([^ ]+).*|\1|p' "${UNIT_FILE}" | head -n1)"
 if [[ -n "${BIN_PATH}" && -x "${BIN_PATH}" ]]; then
-  if ! "${BIN_PATH}" -h 2>&1 | grep -q -- '--tls-cert\|-tls-cert'; then
+  if ! "${BIN_PATH}" -h 2>&1 | grep -q -- '-tls-cert'; then
     echo "    [✗] ${BIN_PATH} не знает флаг -tls-cert: он собран из старого кода."
-    echo "        Юнит НЕ изменён, служба продолжает работать как раньше."
+    echo "        Юнит НЕ изменён, служба работает как раньше."
     echo "        Сначала: sudo ./scripts/update-vps.sh"
     exit 7
   fi
-  echo "    [✓] бинарник поддерживает -tls-cert"
+  ok "бинарник поддерживает -tls-cert"
 fi
 
-EXEC_LINE="$(grep -nE '^ExecStart=' "${UNIT_FILE}" | head -n1 | cut -d: -f1)"
-{
-  # 1. всё до ExecStart
-  sed -n "1,$((EXEC_LINE-1))p" "${UNIT_FILE}"
-  # 2. сама строка ExecStart целиком (она уже содержит бинарник и --data)
-  sed -n "${EXEC_LINE}p" "${UNIT_FILE}"
-  # 3. наши флаги сертификата
-  printf '  --tls-cert %s \\\n' "${CERT_DIR}/fullchain.pem"
-  printf '  --tls-key %s \\\n' "${CERT_DIR}/privkey.pem"
-  # 4. остальной хвост юнита, без прежних --tls-cert/--tls-key
-  tail -n +$((EXEC_LINE+1)) "${UNIT_FILE}" | grep -vE '^[[:space:]]*--tls-(cert|key)'
-} > "${UNIT_FILE}.new"
+# Перестраиваем ExecStart через awk: разбиваем склеенные \n, выкидываем старые
+# --tls-cert/--tls-key (в том числе если прошлый запуск вклеил их в одну строку)
+# и вставляем наши сразу после ExecStart.
+awk '
+  # Нормализация: прошлый запуск мог вклеить литерал «\n» внутрь одной строки.
+  # Разбиваем и дописываем «\», иначе получается флаг без продолжения строки.
+  {
+    line = $0
+    while (match(line, /\\n[[:space:]]*/)) {
+      pre = substr(line, 1, RSTART - 1)
+      line = substr(line, RSTART + RLENGTH)
+      if (pre !~ /\\[[:space:]]*$/) pre = pre " \\"
+      print pre
+    }
+    print line
+  }
+' "${UNIT_FILE}" | awk -v cert="${CERT_DIR}/fullchain.pem" -v key="${CERT_DIR}/privkey.pem" '
+  BEGIN { inexec = 0; done = 0 }
+  /^ExecStart=/ {
+    if (!done) {
+      print
+      printf "  --tls-cert %s \\\n", cert
+      printf "  --tls-key %s \\\n", key
+      done = 1
+    } else {
+      print
+    }
+    inexec = 1
+    next
+  }
+  inexec && /^[[:space:]]*--tls-(cert|key)/ { next }
+  inexec && !/^[[:space:]]*--/ && !/\\[[:space:]]*$/ { inexec = 0 }
+  { print }
+' > "${UNIT_FILE}.new"
 
+if ! grep -q -- '--tls-cert' "${UNIT_FILE}.new"; then
+  rm -f "${UNIT_FILE}.new"
+  bad "не удалось перестроить ExecStart — юнит не изменён"
+  exit 6
+fi
 mv "${UNIT_FILE}.new" "${UNIT_FILE}"
-echo "    [✓] юнит перестроен:"
-grep -E '^ExecStart=|^  --' "${UNIT_FILE}" | sed 's/^/        /'
+ok "юнит обновлён:"
+grep -E '^ExecStart=|^  --' "${UNIT_FILE}" | sed 's/^/      /'
 
+echo "==> [5/6] Перезапуск..."
 systemctl daemon-reload
-systemctl restart astravpn-server.service
-sleep 2
-echo "    [✓] туннель перезапущен"
+if ! systemctl restart astravpn-server.service; then
+  bad "служба не перезапустилась"
+  journalctl -u astravpn-server -n 20 --no-pager | sed 's/^/      /'
+  exit 8
+fi
+sleep 3
+ok "туннель перезапущен"
 
-echo "==> [5/5] Проверка, что на 8443 отдаётся именно наш сертификат..."
-if command -v openssl >/dev/null 2>&1; then
-  SUBJ="$(echo | timeout 8 openssl s_client -connect 127.0.0.1:8443 -servername "${DOMAIN}" 2>/dev/null |
-    openssl x509 -noout -subject -issuer 2>/dev/null | tr '\n' ' ' || true)"
-  if [[ -n "${SUBJ}" ]]; then
-    echo "    ${SUBJ}"
-    echo "${SUBJ}" | grep -qi "let's encrypt" &&
-      echo "    [✓] сертификат Let's Encrypt — DPI видит обычный HTTPS" ||
-      echo "    [!] издатель не Let's Encrypt — проверьте, что взялся нужный файл"
-  else
-    echo "    [!] не удалось прочитать сертификат с 8443"
-    echo "        Логи: journalctl -u astravpn-server -n 30 --no-pager"
-  fi
+echo "==> [6/6] Самопроверка: что отдаёт 8443..."
+SERVED=""
+for i in $(seq 1 10); do
+  SERVED="$(echo | timeout 8 openssl s_client -connect 127.0.0.1:8443 -servername "${DOMAIN}" 2>/dev/null |
+            openssl x509 -noout -issuer -subject -dates 2>/dev/null || true)"
+  [[ -n "${SERVED}" ]] && break
+  sleep 2
+done
+
+if [[ -z "${SERVED}" ]]; then
+  bad "8443 не ответил — проверьте логи:"
+  journalctl -u astravpn-server -n 25 --no-pager | sed 's/^/      /'
+  exit 9
 fi
 
-echo ""
-echo "=================================================================="
-echo "  TLS-фолбэк теперь под настоящим доменом ${DOMAIN}"
-echo "  Сертификат: ${CERT_DIR}/fullchain.pem (продлевается автоматически)"
-echo "  Проверка вручную:"
-echo "    echo | openssl s_client -connect ${DOMAIN}:8443 \\"
-echo "      -servername ${DOMAIN} 2>/dev/null | openssl x509 -noout -issuer -dates"
-echo "=================================================================="
+echo "${SERVED}" | sed 's/^/      /'
+if echo "${SERVED}" | grep -qi "let's encrypt\|zerossl"; then
+  echo
+  echo "=================================================================="
+  echo "  ГОТОВО: на 8443 обычный публичный сертификат."
+  echo "  Для провайдера это обычный HTTPS-сайт, а не самоподпись."
+  echo "  Домен: ${DOMAIN}"
+  echo "=================================================================="
+  exit 0
+fi
+
+echo
+bad "сертификат всё ещё не тот — служба не подхватила файл."
+echo "      Проверьте руками:"
+echo "        grep -A8 ExecStart ${UNIT_FILE}"
+echo "        ls -l ${CERT_DIR}"
+echo "        journalctl -u astravpn-server -n 30 --no-pager"
+exit 10
