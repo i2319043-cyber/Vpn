@@ -125,14 +125,17 @@ func (p *Peer) IsAllowed() (bool, string) {
 
 // ServerSettings holds persistent Control Plane & Primary Node settings.
 type ServerSettings struct {
-	ServerName        string   `json:"server_name"`
-	CountryCode       string   `json:"country_code"`
-	Region            string   `json:"region"`
-	PublicEndpoint    string   `json:"public_endpoint"`     // e.g., "vpn.example.com:51820" (UDP)
-	PublicTLSEndpoint string   `json:"public_tls_endpoint"` // e.g., "vpn.example.com:8443" (TCP/TLS fallback)
-	ListenUDP         string   `json:"listen_udp"`          // e.g., "0.0.0.0:51820"
-	ListenTLS         string   `json:"listen_tls"`          // e.g., "0.0.0.0:8443"
-	SubnetCIDR        string   `json:"subnet_cidr"`         // e.g., "10.8.0.1/24"
+	ServerName        string `json:"server_name"`
+	CountryCode       string `json:"country_code"`
+	Region            string `json:"region"`
+	PublicEndpoint    string `json:"public_endpoint"`     // e.g., "vpn.example.com:51820" (UDP)
+	PublicTLSEndpoint string `json:"public_tls_endpoint"` // e.g., "vpn.example.com:8443" (TCP/TLS fallback)
+	// DirectTLSEndpoint keeps the real host:8443 while the demo stand points PublicTLSEndpoint at
+	// a ws:// bridge, so a later settings update never silently disables the TLS rung.
+	DirectTLSEndpoint string   `json:"direct_tls_endpoint,omitempty"`
+	ListenUDP         string   `json:"listen_udp"`  // e.g., "0.0.0.0:51820"
+	ListenTLS         string   `json:"listen_tls"`  // e.g., "0.0.0.0:8443"
+	SubnetCIDR        string   `json:"subnet_cidr"` // e.g., "10.8.0.1/24"
 	DNSServers        []string `json:"dns_servers"`
 	MTU               int      `json:"mtu"`
 	PrivateKeyHex     string   `json:"private_key_hex"`
@@ -582,8 +585,25 @@ func (s *Store) UpdateSettings(serverName, publicEndpoint string, dns []string, 
 	if strings.TrimSpace(publicEndpoint) != "" {
 		s.settings.PublicEndpoint = strings.TrimSpace(publicEndpoint)
 	}
-	if len(publicTLSEndpoint) > 0 && strings.TrimSpace(publicTLSEndpoint[0]) != "" {
-		s.settings.PublicTLSEndpoint = strings.TrimSpace(publicTLSEndpoint[0])
+	// An explicit empty value means "the demo bridge is gone" — handled below so the direct
+	// endpoint can be restored instead of the ws:// value sticking forever.
+	if len(publicTLSEndpoint) > 0 {
+		newTLS := strings.TrimSpace(publicTLSEndpoint[0])
+		oldTLS := strings.TrimSpace(s.settings.PublicTLSEndpoint)
+		// A ws:// / wss:// value switches the demo stand into WebSocket mode, but it must not
+		// erase a real TCP/TLS fallback: losing "host:8443" silently disables the whole TLS rung
+		// for every client. Remember the direct endpoint and restore it when the demo value goes.
+		if strings.HasPrefix(newTLS, "ws://") || strings.HasPrefix(newTLS, "wss://") {
+			if oldTLS != "" && !strings.HasPrefix(oldTLS, "ws://") && !strings.HasPrefix(oldTLS, "wss://") {
+				s.settings.DirectTLSEndpoint = oldTLS
+			}
+			s.settings.PublicTLSEndpoint = newTLS
+		} else if s.settings.DirectTLSEndpoint != "" {
+			s.settings.PublicTLSEndpoint = s.settings.DirectTLSEndpoint
+			s.settings.DirectTLSEndpoint = ""
+		} else {
+			s.settings.PublicTLSEndpoint = newTLS
+		}
 	}
 	if len(dns) > 0 {
 		s.settings.DNSServers = dns
