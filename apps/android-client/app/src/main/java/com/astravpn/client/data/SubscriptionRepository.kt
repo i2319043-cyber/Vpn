@@ -179,9 +179,25 @@ class SubscriptionRepository {
                         .ifBlank { "HTTP $code: $rawJson" }
                     throw IllegalStateException(errMsg)
                 }
+                lastRawManifestJson = rawJson
                 parseManifestJson(rawJson)
             }
         }
+
+    /**
+     * Raw JSON of the most recent successful [loadSubscription]. Cached by the UI so a cold
+     * start without network still renders the server list instead of claiming the
+     * subscription does not exist.
+     */
+    @Volatile
+    var lastRawManifestJson: String = ""
+        private set
+
+    /** Rebuilds a manifest from a previously cached JSON payload (offline cold start). */
+    fun manifestFromCache(rawJson: String): SubscriptionManifest? {
+        if (rawJson.isBlank()) return null
+        return runCatching { parseManifestJson(rawJson) }.getOrNull()
+    }
 
     /**
      * Unbinds old smartphones from the subscription, keeping this smartphone registered.
@@ -298,4 +314,5 @@ class SubscriptionRepository {
             privacyUrl = root.optString("privacy_url", "")
         )
     }
+}
 }

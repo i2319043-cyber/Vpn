@@ -42,6 +42,20 @@ class ClientPreferences(context: Context) {
         get() = prefs.getString("cached_plan_name", "") ?: ""
         set(value) = prefs.edit().putString("cached_plan_name", value.trim()).apply()
 
+    /**
+     * Last successfully loaded manifest JSON. Without this the Locations tab rendered
+     * "Подписка ещё не подключена" whenever the first sync after a cold start failed,
+     * even though the tunnel itself was up and the key was valid.
+     */
+    var cachedManifestJson: String
+        get() = prefs.getString("cached_manifest_json", "") ?: ""
+        set(value) = prefs.edit().putString("cached_manifest_json", value).apply()
+
+    /** When the manifest was last confirmed by the server (0 = never). */
+    var lastSyncAtMillis: Long
+        get() = prefs.getLong("last_sync_at", 0L)
+        set(value) = prefs.edit().putLong("last_sync_at", value).apply()
+
     var cachedPlanIsTrial: Boolean
         get() = prefs.getBoolean("cached_plan_is_trial", false)
         set(value) = prefs.edit().putBoolean("cached_plan_is_trial", value).apply()

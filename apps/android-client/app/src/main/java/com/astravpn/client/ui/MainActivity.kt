@@ -280,6 +280,12 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 prefs.cachedTrafficUsedBytes = loaded.trafficUsedBytes
                 prefs.cachedTrafficLimitBytes = loaded.trafficLimitBytes
                 prefs.cachedTrafficResetAt = loaded.trafficResetAt
+                // Keep the full manifest so the next cold start can render the server list
+                // before the network answers (and even when it never does).
+                repo.lastRawManifestJson.takeIf { it.isNotBlank() }?.let {
+                    prefs.cachedManifestJson = it
+                    prefs.lastSyncAtMillis = System.currentTimeMillis()
+                }
                 if (switchToTunnelTab) currentTab = BottomTab.TUNNEL
             }
             .onFailure { err ->
@@ -315,6 +321,18 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             withContext(Dispatchers.Main) { installedApps = apps }
         }
         if (subToken.isNotBlank()) {
+            // Render the last known subscription immediately: the Locations tab used to claim
+            // "Подписка ещё не подключена" for the whole first round-trip, and stayed wrong
+            // until the user pressed «Обновить» if that round-trip failed.
+            if (manifest == null) {
+                repo.manifestFromCache(prefs.cachedManifestJson)?.let { cached ->
+                    manifest = cached
+                    val savedId = prefs.selectedNodeId
+                    selectedNode = cached.nodes.firstOrNull { it.id == savedId }
+                        ?: cached.nodes.firstOrNull { it.id == cached.recommendedNodeId }
+                        ?: cached.nodes.firstOrNull()
+                }
+            }
             val reachable = runCatching {
                 URL(controlPlaneUrl).openConnection().let { it as HttpURLConnection }
                     .apply { connectTimeout = 4000; readTimeout = 4000 }
@@ -345,6 +363,19 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             statusBanner = "Ключ доступа активирован — нажмите «ПУСК»"
         } else if (tok.isNotBlank()) {
             syncSubscription(host ?: controlPlaneUrl, tok, switchToTunnelTab = true)
+        }
+    }
+
+    // Coming back to «Локации» with a key but no servers is almost always a stale cold-start
+    // failure, not a real absence of a subscription. Retry once automatically instead of
+    // waiting for the user to discover the «Обновить» link.
+    LaunchedEffect(currentTab, subToken) {
+        if (currentTab == BottomTab.LOCATIONS &&
+            subToken.isNotBlank() &&
+            manifest?.nodes.isNullOrEmpty() &&
+            !isSyncingSub
+        ) {
+            syncSubscription(controlPlaneUrl, subToken, switchToTunnelTab = false)
         }
     }
 
@@ -582,6 +613,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
 
                     BottomTab.LOCATIONS -> LocationsTab(
                         manifest = manifest,
+                        hasKey = subToken.isNotBlank(),
                         selectedNode = selectedNode,
                         isSyncing = isSyncingSub,
                         pingResults = pingResults,
@@ -1435,6 +1467,7 @@ private fun TunnelDashboardTab(
 @Composable
 private fun LocationsTab(
     manifest: SubscriptionManifest?,
+    hasKey: Boolean,
     selectedNode: VpnNodeItem?,
     isSyncing: Boolean,
     pingResults: Map<String, Int>,
@@ -1495,11 +1528,24 @@ private fun LocationsTab(
 
         val nodes = manifest?.nodes.orEmpty()
         if (nodes.isEmpty()) {
+            // Distinguish three genuinely different situations. Showing "подписка не подключена"
+            // while a valid key was already stored made the app look broken: the tunnel was up
+            // and the server list simply had not been fetched yet.
             GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text("Подписка ещё не подключена", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(
+                    text = if (hasKey) "Список серверов не загружен" else "Подписка ещё не подключена",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    "Вставьте ключ доступа из Telegram-бота — список стран появится здесь же.",
+                    text = if (hasKey) {
+                        if (isSyncing) "Запрашиваем список у сервера…"
+                        else "Ключ сохранён, но сервер не ответил. Нажмите «Обновить» или проверьте связь."
+                    } else {
+                        "Вставьте ключ доступа из Telegram-бота — список стран появится здесь же."
+                    },
                     color = CyberTextMuted,
                     fontSize = 13.sp
                 )
