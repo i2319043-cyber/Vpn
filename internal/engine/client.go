@@ -51,9 +51,25 @@ type Client struct {
 	txBytes    atomic.Uint64
 	lastPongNs atomic.Int64
 
+	// deadCh fires exactly once when the tunnel is declared dead: the read loop hit an
+	// unrecoverable transport error, or no keepalive pong arrived within deadAfter.
+	// Android's VpnService watches IsDead() and rebuilds the whole tunnel, because a
+	// VPN that silently stops forwarding must never keep reporting "ЗАЩИЩЕНО".
+	deadCh    chan struct{}
+	deadOnce  sync.Once
+	deadAfter time.Duration
+
 	stopCh chan struct{}
 	wg     sync.WaitGroup
 }
+
+// ErrTunnelDead is reported by forwarding loops that gave up on a broken transport.
+var ErrTunnelDead = errors.New("tunnel transport is dead")
+
+// deadAfterDefault is how long the tunnel may stay silent before it is declared dead.
+// The keepalive loop pings every 20 s and the server answers with an encrypted pong,
+// so 60 s means three consecutive unanswered pings.
+const deadAfterDefault = 60 * time.Second
 
 // NewClient prepares a VPN client from an exported ClientProfileConfig (defaults to Dual-Transport "auto").
 func NewClient(cfg *store.ClientProfileConfig, endpointOverride string, tunDev tun.Device) (*Client, error) {
@@ -86,6 +102,8 @@ func NewClientWithSocketProtector(
 		protectSocket:    protectSocket,
 		tunDev:           tunDev,
 		clientSessionID:  clientSID,
+		deadCh:           make(chan struct{}),
+		deadAfter:        deadAfterDefault,
 		stopCh:           make(chan struct{}),
 	}, nil
 }
@@ -674,8 +692,13 @@ func (c *Client) udpReadLoop() {
 			case <-c.stopCh:
 				return
 			default:
-				continue
 			}
+			if isPermanentTransportError(err) {
+				c.markDead()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+			continue
 		}
 		c.processInboundWire(buf[:n])
 	}
@@ -691,11 +714,58 @@ func (c *Client) tlsReadLoop() {
 			case <-c.stopCh:
 				return
 			default:
-				return
 			}
+			// A TCP/TLS stream cannot be resumed once ReadFrame fails: the old code returned
+			// here and left Android showing "ЗАЩИЩЕНО" over a dead tunnel. Report it instead so
+			// the service can rebuild the session.
+			c.markDead()
+			return
 		}
 		c.processInboundWire(buf[:n])
 	}
+}
+
+// isPermanentTransportError distinguishes "socket is gone" from transient read noise that a
+// UDP socket survives (e.g. ICMP port-unreachable surfacing as ECONNREFUSED).
+func isPermanentTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrClosed) || errors.Is(err, io.EOF) {
+		return true
+	}
+	return false
+}
+
+// markDead latches the dead flag exactly once and wakes every watcher.
+func (c *Client) markDead() {
+	c.deadOnce.Do(func() {
+		close(c.deadCh)
+	})
+}
+
+// IsDead reports whether the tunnel lost its transport and must be rebuilt.
+func (c *Client) IsDead() bool {
+	select {
+	case <-c.deadCh:
+		return true
+	default:
+		return false
+	}
+}
+
+// DeadCh is closed when the tunnel is declared dead.
+func (c *Client) DeadCh() <-chan struct{} {
+	return c.deadCh
+}
+
+// LastPong returns the time of the last frame (data or pong) received from the server.
+func (c *Client) LastPong() time.Time {
+	ns := c.lastPongNs.Load()
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
 }
 
 func (c *Client) tunReadLoop() {
@@ -800,8 +870,25 @@ func (c *Client) keepaliveLoop() {
 		select {
 		case <-c.stopCh:
 			return
+		case <-c.deadCh:
+			return
 		case <-ticker.C:
-			_ = c.sendControlPacket(protocol.PacketKeepalive)
+			// Watchdog: the server answers every keepalive with an encrypted pong, and every
+			// data frame also refreshes lastPongNs. Silence for deadAfter means the path died
+			// (carrier NAT timeout, cell handover, Wi-Fi switch) even though the socket is open.
+			if last := c.LastPong(); !last.IsZero() && time.Since(last) > c.deadAfter {
+				c.markDead()
+				return
+			}
+			if err := c.sendControlPacket(protocol.PacketKeepalive); err != nil {
+				select {
+				case <-c.stopCh:
+					return
+				default:
+				}
+				c.markDead()
+				return
+			}
 		}
 	}
 }

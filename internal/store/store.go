@@ -1277,8 +1277,8 @@ func (s *Store) ExportClientProfileForNode(peerID string, nodeID string) (*Clien
 }
 
 const (
-	CurrentAndroidVersionCode = 15
-	CurrentAndroidVersionName = "2.6.0"
+	CurrentAndroidVersionCode = 16
+	CurrentAndroidVersionName = "2.6.1"
 	// Self-hosted fallback: served by the Control Plane itself from ./downloads
 	DefaultApkDownloadURL = "/download/AstraVPN.apk"
 

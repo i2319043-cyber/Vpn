@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -283,3 +284,65 @@ func TestDualTransportTLSFallbackAndSQLiteBilling(t *testing.T) {
 	}
 }
 
+
+// TestKeepaliveWatchdogMarksTunnelDead guards the Android "ЗАЩИЩЕНО over a dead tunnel" bug:
+// when the server stops answering keepalives, the client must latch IsDead() instead of
+// forwarding nothing forever behind a green shield.
+func TestKeepaliveWatchdogMarksTunnelDead(t *testing.T) {
+	cfg := store.ClientProfileConfig{
+		Version:         1,
+		ServerEndpoint:  "127.0.0.1:9", // nothing listens: reads fail, no pong ever arrives
+		ServerPublicKey: strings.Repeat("00", 32),
+		ClientPrivKey:   strings.Repeat("11", 32),
+		PresharedKey:    strings.Repeat("22", 32),
+		AssignedIP:      "10.8.0.2",
+		SubnetPrefix:    24,
+		MTU:             1380,
+	}
+	cli, err := NewClient(&cfg, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+
+	if cli.IsDead() {
+		t.Fatal("fresh client must not be dead")
+	}
+
+	// Simulate a pong that has gone stale well past the watchdog budget.
+	cli.deadAfter = 10 * time.Millisecond
+	cli.lastPongNs.Store(time.Now().Add(-time.Hour).UnixNano())
+
+	cli.wg.Add(1)
+	go cli.keepaliveLoop()
+
+	select {
+	case <-cli.DeadCh():
+	case <-time.After(25 * time.Second):
+		t.Fatal("watchdog did not mark the tunnel dead after keepalive silence")
+	}
+	if !cli.IsDead() {
+		t.Fatal("IsDead() must report true after the watchdog fired")
+	}
+}
+
+// TestTLSReadLoopFailureMarksTunnelDead ensures a broken framed stream is reported instead of
+// silently returning (the behaviour that left the UI stuck on "ЗАЩИЩЕНО").
+func TestTLSReadLoopFailureMarksTunnelDead(t *testing.T) {
+	cli := &Client{
+		deadCh:    make(chan struct{}),
+		deadAfter: time.Minute,
+		stopCh:    make(chan struct{}),
+	}
+	local, remote := net.Pipe()
+	_ = remote.Close() // immediately broken stream
+	cli.tlsStream = &tlsFrameConn{conn: local}
+	cli.wg.Add(1)
+	go cli.tlsReadLoop()
+
+	select {
+	case <-cli.DeadCh():
+	case <-time.After(5 * time.Second):
+		t.Fatal("tlsReadLoop did not report a dead tunnel on a broken stream")
+	}
+}

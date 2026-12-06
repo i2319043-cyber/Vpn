@@ -332,6 +332,35 @@ func (m *MobileTunnel) IsConnected() bool {
 	return m.client != nil
 }
 
+// IsDead reports whether the active tunnel lost its transport or went silent past the
+// keepalive watchdog. Android checks this and rebuilds the session instead of leaving a
+// green "ЗАЩИЩЕНО" shield in front of a tunnel that no longer forwards packets.
+func (m *MobileTunnel) IsDead() bool {
+	m.mu.Lock()
+	cli := m.client
+	m.mu.Unlock()
+	if cli == nil {
+		return false
+	}
+	return cli.IsDead()
+}
+
+// SecondsSinceServerFrame returns how long the server has been silent, or -1 when no frame
+// has arrived yet in this session.
+func (m *MobileTunnel) SecondsSinceServerFrame() int64 {
+	m.mu.Lock()
+	cli := m.client
+	m.mu.Unlock()
+	if cli == nil {
+		return -1
+	}
+	last := cli.LastPong()
+	if last.IsZero() {
+		return -1
+	}
+	return int64(time.Since(last).Seconds())
+}
+
 // GetRxBytes returns total decrypted bytes received from server in the current session.
 func (m *MobileTunnel) GetRxBytes() int64 {
 	m.mu.Lock()

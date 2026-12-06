@@ -246,16 +246,22 @@ fun StatusPill(
     isConnected: Boolean,
     isConnecting: Boolean,
     isError: Boolean = false,
+    // Seconds since the last packet from the server (-1 = unknown). A tunnel whose server has
+    // gone quiet is not "protected", even though the socket and the timer are still alive.
+    serverSilenceSec: Long = -1L,
     modifier: Modifier = Modifier
 ) {
+    val stale = isConnected && serverSilenceSec >= 25L
     val accent = when {
         isError -> CyberRed
+        stale -> CyberAmber
         isConnected -> CyberEmeraldBright
         isConnecting -> CyberAmber
         else -> CyberTextDim
     }
     val label = when {
         isError -> "ОШИБКА"
+        stale -> "НЕТ ОТВЕТА ${serverSilenceSec}с"
         isConnected -> "ЗАЩИЩЕНО"
         isConnecting -> "ПОДКЛЮЧЕНИЕ"
         else -> "ЗАЩИТА ВЫКЛЮЧЕНА"

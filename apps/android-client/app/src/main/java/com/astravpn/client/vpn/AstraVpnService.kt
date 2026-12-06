@@ -35,7 +35,10 @@ data class TunnelRuntimeStats(
     val rxBps: Long = 0L,
     val txBps: Long = 0L,
     val uptimeSec: Long = 0L,
-    val killSwitchActive: Boolean = false
+    val killSwitchActive: Boolean = false,
+    // Seconds since the last frame arrived from the server (-1 = none yet).
+    // Surfaced so the UI can warn before the watchdog tears the tunnel down.
+    val serverSilenceSec: Long = -1L
 )
 
 /**
@@ -275,18 +278,49 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
 
     private fun startTelemetryLoop(assignedIp: String, negotiatedProto: String) {
         telemetryJob?.cancel()
+        // Note: assigning to the backing field (not via a local) so the watchdog branch can
+        // clear it before scheduling a rebuild that will call this function again.
         telemetryJob = serviceScope.launch {
             var prevRx = mobileTunnel?.rxBytes ?: 0L
             var prevTx = mobileTunnel?.txBytes ?: 0L
             while (isActive && mobileTunnel?.isConnected == true) {
                 delay(1000)
                 val tun = mobileTunnel ?: break
+
+                // Watchdog killed the native session (transport error or keepalive silence).
+                // Without this the UI kept a green "ЗАЩИЩЕНО" shield over a tunnel that had
+                // already stopped forwarding packets — the exact bug users hit after a
+                // carrier handover. Rebuild instead of lying.
+                if (tun.isDead) {
+                    _runtimeState.value = _runtimeState.value.copy(
+                        state = "RECONNECTING",
+                        detail = "Соединение потеряно — переподключение..."
+                    )
+                    updateNotification("Переподключение...")
+                    runCatching { tun.stop() }
+                    runCatching { vpnInterface?.close() }
+                    vpnInterface = null
+                    // Rebuild from a fresh coroutine: this one is about to end, and a rebuild
+                    // started inside it would be cancelled by the next startTelemetryLoop().
+                    val shouldRebuild = !userRequestedStop && activeAstraUri.isNotEmpty()
+                    telemetryJob = null
+                    if (shouldRebuild) {
+                        connectJob?.cancel()
+                        connectJob = serviceScope.launch {
+                            delay(700)
+                            establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps, activeSplitAllowlist)
+                        }
+                    }
+                    return@launch
+                }
+
                 val curRx = tun.rxBytes
                 val curTx = tun.txBytes
                 val dRx = (curRx - prevRx).coerceAtLeast(0L)
                 val dTx = (curTx - prevTx).coerceAtLeast(0L)
                 prevRx = curRx
                 prevTx = curTx
+                val silence = runCatching { tun.secondsSinceServerFrame() }.getOrDefault(-1L)
 
                 val cur = _runtimeState.value
                 _runtimeState.value = cur.copy(
@@ -298,7 +332,8 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                     rxBps = dRx,
                     txBps = dTx,
                     uptimeSec = tun.uptimeSeconds(),
-                    killSwitchActive = activeKillSwitch
+                    killSwitchActive = activeKillSwitch,
+                    serverSilenceSec = silence
                 )
             }
         }
@@ -326,7 +361,8 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
             rxBytes = tun?.rxBytes ?: 0L,
             txBytes = tun?.txBytes ?: 0L,
             uptimeSec = tun?.uptimeSeconds() ?: 0L,
-            killSwitchActive = activeKillSwitch
+            killSwitchActive = activeKillSwitch,
+            serverSilenceSec = runCatching { tun?.secondsSinceServerFrame() ?: -1L }.getOrDefault(-1L)
         )
     }
 

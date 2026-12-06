@@ -956,7 +956,12 @@ private fun TunnelDashboardTab(
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        StatusPill(isConnected = isConnected, isConnecting = isConnecting, isError = isError)
+        StatusPill(
+            isConnected = isConnected,
+            isConnecting = isConnecting,
+            isError = isError,
+            serverSilenceSec = tunnelStats.serverSilenceSec
+        )
 
         if (needsOnboarding) {
             Spacer(modifier = Modifier.height(14.dp))
