@@ -64,9 +64,9 @@ func (s *Server) Handler() http.Handler {
 	// 1c. One-tap activation page linked from the Telegram bot («🔑 Моя подписка»)
 	mux.HandleFunc("GET /connect/{token}", s.handleConnectPage)
 	mux.HandleFunc("GET /api/tunnel/ws", s.handleTunnelUpgrade)
-	// Hidden stealth door: the real path is random per installation and lives in the signed
-	// manifest. A single probe of /api/tunnel/ws used to reveal the whole tunnel to DPI; now the
-	// obvious path is a decoy that behaves like a plain 404.
+	// Hidden stealth door: the real path is random per installation and is only ever handed out
+	// inside the signed manifest (and in freshly built profiles). The old public path stays alive
+	// below so 2.8.0 installs and cached demo profiles keep working, but nothing new points at it.
 	mux.HandleFunc("GET /ws/", s.handleStealthTunnelUpgrade)
 	mux.HandleFunc("GET /ws", s.handleStealthTunnelUpgrade)
 
@@ -693,10 +693,23 @@ func (s *Server) handlePeerConfig(w http.ResponseWriter, r *http.Request) {
 		if scheme == "https" || strings.HasPrefix(cfg.TLSEndpoint, "wss://") {
 			wsScheme = "wss"
 		}
-		cfg.TLSEndpoint = fmt.Sprintf("%s://%s/api/tunnel/ws", wsScheme, reqHost)
-		uri, _ = cfg.ToAstraURI()
-		prettyJSON, _ = json.MarshalIndent(cfg, "", "  ")
+		// Advertise the SECRET path, never the public one: a profile that names /api/tunnel/ws
+		// hands DPI the exact URL to fingerprint.
+		tunnelPath := strings.TrimSpace(s.store.GetSettings().WSTunnelPath)
+		if tunnelPath == "" {
+			tunnelPath = "/api/tunnel/ws" // legacy fallback: no secret configured
+		}
+		if !strings.HasPrefix(tunnelPath, "/") {
+			tunnelPath = "/" + tunnelPath
+		}
+		cfg.TLSEndpoint = fmt.Sprintf("%s://%s%s", wsScheme, reqHost, tunnelPath)
 	}
+	// Rebuild AFTER the endpoint rewrite: otherwise the profile handed to the client still
+	// carries the pre-rewrite address (previously it even carried the public tunnel path).
+	if u, err := cfg.ToAstraURI(); err == nil {
+		uri = u
+	}
+	prettyJSON, _ = json.MarshalIndent(cfg, "", "  ")
 	subURL := fmt.Sprintf("%s://%s/api/client/v1/subscription/%s", scheme, reqHost, peer.SubscriptionToken)
 
 	qrDataURL, _ := GenerateQRBase64PNG(subURL)

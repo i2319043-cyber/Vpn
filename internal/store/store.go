@@ -1482,7 +1482,16 @@ func (s *Store) BuildClientManifestForRequestHost(subToken string, requestHost s
 			if requestHTTPS || strings.HasPrefix(tlsEP, "wss://") {
 				wsScheme = "wss"
 			}
-			tlsEP = fmt.Sprintf("%s://%s/api/tunnel/ws", wsScheme, requestHost)
+			// The secret path, never the public one: a profile naming /api/tunnel/ws gives DPI
+			// the exact URL to fingerprint. Only fall back when no secret exists yet.
+			secretPath := strings.TrimSpace(s.settings.WSTunnelPath)
+			if secretPath == "" {
+				secretPath = "/api/tunnel/ws"
+			}
+			if !strings.HasPrefix(secretPath, "/") {
+				secretPath = "/" + secretPath
+			}
+			tlsEP = fmt.Sprintf("%s://%s%s", wsScheme, requestHost, secretPath)
 		}
 
 		cfg := ClientProfileConfig{
