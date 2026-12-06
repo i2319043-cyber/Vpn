@@ -83,7 +83,7 @@ cat > "${INSTALL_DIR}/downloads/README.txt" <<'EOF'
 EOF
 
 echo "==> [4/7] Включение IPv4 NAT и открытие портов (UDP 51820 + TLS Fallback 8443)..."
-chmod +x "${INSTALL_DIR}/scripts/enable-nat.sh"
+chmod +x "${INSTALL_DIR}/scripts/"*.sh 2>/dev/null || true
 "${INSTALL_DIR}/scripts/enable-nat.sh" "10.8.0.0/24"
 
 # Without these rules a default ufw install silently blocks the tunnel.

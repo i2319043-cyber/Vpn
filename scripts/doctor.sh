@@ -137,6 +137,27 @@ else
     warn "правило MASQUERADE не найдено"
     act "/opt/astravpn/scripts/enable-nat.sh 10.8.0.0/24"
   fi
+
+  # MSS clamping. Без него короткие запросы работают, а первая же большая страница
+  # или видео «зависает»: пакеты больше MTU туннеля просто не влезают.
+  if iptables -t mangle -S FORWARD 2>/dev/null | grep -q "TCPMSS --set-mss"; then
+    MSS_NOW="$(iptables -t mangle -S FORWARD 2>/dev/null | sed -nE 's/.*--set-mss ([0-9]+).*/\1/p' | head -n1)"
+    ok "MSS clamping включён (MSS ${MSS_NOW:-?})"
+  else
+    bad "MSS clamping не настроен — крупные пакеты будут теряться"
+    act "/opt/astravpn/scripts/enable-nat.sh 10.8.0.0/24"
+  fi
+
+  # Буферы UDP-сокета. Маленький rmem_max = потери именно в моменты реаттача сети,
+  # то есть ровно тогда, когда клиент переподключается.
+  RMEM="$(sysctl -n net.core.rmem_max 2>/dev/null || echo 0)"
+  WMEM="$(sysctl -n net.core.wmem_max 2>/dev/null || echo 0)"
+  if [[ "${RMEM:-0}" -ge 4194304 && "${WMEM:-0}" -ge 4194304 ]]; then
+    ok "буферы сокетов: rmem_max=${RMEM} wmem_max=${WMEM}"
+  else
+    warn "маленькие буферы сокетов: rmem_max=${RMEM} wmem_max=${WMEM} (нужно ≥ 4194304)"
+    act "/opt/astravpn/scripts/enable-nat.sh 10.8.0.0/24   # запишет /etc/sysctl.d/99-astravpn.conf"
+  fi
 fi
 
 # ---------------------------------------------------------------- 6. домен

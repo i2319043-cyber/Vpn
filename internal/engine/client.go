@@ -402,6 +402,9 @@ func (c *Client) handshakeUDP(
 	if err != nil {
 		return fmt.Errorf("open client UDP socket: %w", err)
 	}
+	// Same reasoning as on the server: a larger socket buffer absorbs the burst that
+	// follows a network re-attach, so a handshake reply is not lost in the queue.
+	_, _, _ = tuneUDPSocket(udpConn)
 
 	if c.protectSocket != nil {
 		rawConn, err := udpConn.SyscallConn()

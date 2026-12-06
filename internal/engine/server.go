@@ -235,6 +235,10 @@ func NewServerWithKeyPair(st *store.Store, kp *crypto.KeyPair, udpListenAddr str
 	if err != nil {
 		return nil, fmt.Errorf("listen UDP %s: %w", udpListenAddr, err)
 	}
+	// Большие буферы сокета: на дефолтном rmem_max (~208 КБ) пачка пакетов во время
+	// реаттача мобильной сети или короткого пика CPU переполняет очередь, и теряется
+	// ровно то, что больнее всего — ответ на handshake или keepalive.
+	udpRxBuf, udpTxBuf, udpBufErr := tuneUDPSocket(udpConn)
 
 	srv := &Server{
 		store:       st,
@@ -255,7 +259,23 @@ func NewServerWithKeyPair(st *store.Store, kp *crypto.KeyPair, udpListenAddr str
 
 	srv.addEvent("INFO", fmt.Sprintf("AstraVPN Engine started on UDP %s (interface %s [%s], gateway %s)",
 		udpConn.LocalAddr().String(), tunDev.Name(), tunMode, prefix.Addr().String()))
+	srv.logUDPBufferSizing(udpRxBuf, udpTxBuf, udpBufErr)
 	return srv, nil
+}
+
+// logUDPBufferSizing reports the socket buffers the kernel actually granted.
+// Linux doubles the requested value for internal accounting, so a healthy line looks like
+// ~8 MB for a 4 MiB request. A small number means net.core.rmem_max is the ceiling.
+func (s *Server) logUDPBufferSizing(rx, tx int, err error) {
+	if err != nil {
+		s.addEvent("WARN", fmt.Sprintf("UDP socket buffer tuning failed: %v (туннель работает, но при всплесках трафика возможны потери)", err))
+		return
+	}
+	if rx > 0 && tx > 0 && (rx < udpBufMinWanted || tx < udpBufMinWanted) {
+		s.addEvent("WARN", fmt.Sprintf("UDP socket buffers small: rcv=%d B, snd=%d B — поднимите net.core.rmem_max/wmem_max до 4194304", rx, tx))
+		return
+	}
+	s.addEvent("INFO", fmt.Sprintf("UDP socket buffers: rcv=%d B, snd=%d B", rx, tx))
 }
 
 // Start launches the UDP reader, TUN reader, and background housekeeping goroutines.
