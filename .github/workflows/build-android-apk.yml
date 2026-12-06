@@ -183,10 +183,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.7.0 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.7.1 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=17]
+            [versionCode=18]
             [adminVersionCode=8]
+
+            ## 2.7.1 — в Профиле больше нет дубля карточки
+            - Убрана старая «карточка паспорта», повторявшая новое досье: тариф, трафик,
+              срок и IP печатались дважды подряд.
+            - Кнопка «Отвязать чужие» переехала в досье, к строке «Устройства».
 
             ## 2.7.0 — вкладка «Профиль» стала досье клиента
             - **«Данные клиента» в Профиле**: тариф, статус, остаток срока, дата окончания,

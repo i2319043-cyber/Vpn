@@ -1391,7 +1391,9 @@ fun CustomerFactsCard(
     serverLabel: String,
     transportLabel: String,
     modifier: Modifier = Modifier,
-    onCopyIp: () -> Unit = {}
+    onCopyIp: () -> Unit = {},
+    onResetDevices: (() -> Unit)? = null,
+    resetEnabled: Boolean = true
 ) {
     val expiresAt = manifest?.expiresAt.orEmpty()
     val expired = manifest != null && SubscriptionExpiry.isExpired(expiresAt)
@@ -1492,7 +1494,25 @@ fun CustomerFactsCard(
         FactRow(
             label = "Устройства",
             value = "${manifest.devicesUsed} из ${manifest.maxDevices}",
-            valueColor = if (manifest.devicesUsed >= manifest.maxDevices) CyberAmber else Color.White
+            valueColor = if (manifest.devicesUsed >= manifest.maxDevices) CyberAmber else Color.White,
+            action = onResetDevices?.let { reset ->
+                {
+                    Text(
+                        text = "Отвязать чужие",
+                        color = if (resetEnabled) CyberCyan else CyberTextDim,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.pressable(
+                            scaleDown = 0.94f,
+                            haptic = false,
+                            enabled = resetEnabled,
+                            onClick = { if (resetEnabled) reset() }
+                        )
+                    )
+                }
+            }
         )
 
         Spacer(modifier = Modifier.height(6.dp))
