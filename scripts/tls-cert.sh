@@ -124,12 +124,43 @@ systemctl enable --now astravpn-tls-sync.timer >/dev/null 2>&1 || true
 echo "    [✓] systemd-таймер astravpn-tls-sync.timer"
 
 echo "==> [4/5] Прописываем сертификат в юните туннеля..."
-if grep -q -- '--tls-cert' "${UNIT_FILE}"; then
-  sed -i "s|--tls-cert .*|--tls-cert ${CERT_DIR}/fullchain.pem \\\\|" "${UNIT_FILE}"
-  sed -i "s|--tls-key .*|--tls-key ${CERT_DIR}/privkey.pem \\\\|" "${UNIT_FILE}"
-else
-  sed -i "s|--tls 0.0.0.0:8443 \\\\|--tls 0.0.0.0:8443 \\\\\n  --tls-cert ${CERT_DIR}/fullchain.pem \\\\\n  --tls-key ${CERT_DIR}/privkey.pem \\\\|" "${UNIT_FILE}"
+# Юнит перестраиваем целиком, а не sed'ом: sed с обратными слэшами и \n в шаблоне —
+# главный источник «команда прошла, а юнит молча остался прежним».
+if ! grep -qE '^ExecStart=' "${UNIT_FILE}"; then
+  echo "    [✗] в ${UNIT_FILE} нет строки ExecStart= — юнит не трогаю."
+  exit 6
 fi
+
+# Бинарник должен знать флаги --tls-cert/--tls-key, иначе служба не поднимется после
+# перестройки юнита. Это защита от «обновил скрипт, но не пересобрал сервер».
+BIN_PATH="$(sed -nE 's|^ExecStart=([^ ]+).*|\1|p' "${UNIT_FILE}" | head -n1)"
+if [[ -n "${BIN_PATH}" && -x "${BIN_PATH}" ]]; then
+  if ! "${BIN_PATH}" -h 2>&1 | grep -q -- '--tls-cert\|-tls-cert'; then
+    echo "    [✗] ${BIN_PATH} не знает флаг -tls-cert: он собран из старого кода."
+    echo "        Юнит НЕ изменён, служба продолжает работать как раньше."
+    echo "        Сначала: sudo ./scripts/update-vps.sh"
+    exit 7
+  fi
+  echo "    [✓] бинарник поддерживает -tls-cert"
+fi
+
+EXEC_LINE="$(grep -nE '^ExecStart=' "${UNIT_FILE}" | head -n1 | cut -d: -f1)"
+{
+  # 1. всё до ExecStart
+  sed -n "1,$((EXEC_LINE-1))p" "${UNIT_FILE}"
+  # 2. сама строка ExecStart целиком (она уже содержит бинарник и --data)
+  sed -n "${EXEC_LINE}p" "${UNIT_FILE}"
+  # 3. наши флаги сертификата
+  printf '  --tls-cert %s \\\n' "${CERT_DIR}/fullchain.pem"
+  printf '  --tls-key %s \\\n' "${CERT_DIR}/privkey.pem"
+  # 4. остальной хвост юнита, без прежних --tls-cert/--tls-key
+  tail -n +$((EXEC_LINE+1)) "${UNIT_FILE}" | grep -vE '^[[:space:]]*--tls-(cert|key)'
+} > "${UNIT_FILE}.new"
+
+mv "${UNIT_FILE}.new" "${UNIT_FILE}"
+echo "    [✓] юнит перестроен:"
+grep -E '^ExecStart=|^  --' "${UNIT_FILE}" | sed 's/^/        /'
+
 systemctl daemon-reload
 systemctl restart astravpn-server.service
 sleep 2
