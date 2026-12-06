@@ -175,6 +175,53 @@ func generateSelfSignedTLSConfig() (*tls.Config, error) {
 
 // EnableTLSFallback starts a TCP/TLS 1.3 listener (e.g. on :443 or :8443) so clients on networks
 // that block or throttle UDP can automatically tunnel AstraVPN inside HTTPS/TLS.
+// ReloadTLSCertificate re-reads the certificate files that the listener was started with and
+// swaps them into the live config. Existing tunnels are NOT dropped: only new TLS handshakes see
+// the new certificate. This is what makes 60-day renewals invisible to users — and it means the
+// certificate can be renewed without restarting the service, so an operator who is connected to
+// the server through its own tunnel does not kick themselves (and everyone else) offline.
+func (s *Server) ReloadTLSCertificate() error {
+	s.tlsMu.Lock()
+	defer s.tlsMu.Unlock()
+	if s.tlsConfig == nil {
+		return errors.New("TLS fallback listener is not running")
+	}
+	if s.tlsCertFile == "" || s.tlsKeyFile == "" {
+		return errors.New("TLS fallback runs on the self-signed decoy: nothing to reload")
+	}
+	cert, err := tls.LoadX509KeyPair(s.tlsCertFile, s.tlsKeyFile)
+	if err != nil {
+		return fmt.Errorf("load TLS keypair: %w", err)
+	}
+	leaf := leafCertificate(&cert)
+	s.tlsConfig.Certificates = []tls.Certificate{cert}
+	if leaf != nil {
+		s.tlsCertName = leaf.Subject.CommonName
+		s.tlsCertAltName = append([]string(nil), leaf.DNSNames...)
+		s.addEvent("INFO", fmt.Sprintf("TLS certificate reloaded live: %s, valid until %s (no restart, no dropped tunnels)",
+			leaf.Subject.CommonName, leaf.NotAfter.Format("2006-01-02")))
+	}
+	return nil
+}
+
+// TLSCertificateInfo reports which certificate is currently served, for the admin panel.
+func (s *Server) TLSCertificateInfo() string {
+	s.tlsMu.Lock()
+	defer s.tlsMu.Unlock()
+	if s.tlsConfig == nil || len(s.tlsConfig.Certificates) == 0 {
+		return "TLS fallback not running"
+	}
+	leaf := leafCertificate(&s.tlsConfig.Certificates[0])
+	if leaf == nil {
+		return "unknown certificate"
+	}
+	issuer := leaf.Issuer.CommonName
+	if issuer == "" && len(leaf.Issuer.Organization) > 0 {
+		issuer = leaf.Issuer.Organization[0]
+	}
+	return fmt.Sprintf("%s, issued by %s, valid until %s", leaf.Subject.CommonName, issuer, leaf.NotAfter.Format("2006-01-02"))
+}
+
 func (s *Server) EnableTLSFallback(listenAddr string) error {
 	return s.EnableTLSFallbackWithCert(listenAddr, "", "")
 }
@@ -199,6 +246,18 @@ func (s *Server) EnableTLSFallbackWithCert(listenAddr, certFile, keyFile string)
 			}
 		}
 	}
+	// Remember where the certificate came from and the live config, so a renewal can be picked
+	// up without dropping a single connection.
+	s.tlsCertFile = certFile
+	s.tlsKeyFile = keyFile
+	if s.tlsConfig == nil {
+		s.tlsConfig = tlsCfg
+	} else {
+		// Already listening (hot reload): only the certificate changes, the listener stays.
+		s.tlsConfig.Certificates = tlsCfg.Certificates
+		return nil
+	}
+
 	ln, err := tls.Listen("tcp", listenAddr, tlsCfg)
 	if err != nil {
 		return fmt.Errorf("listen TLS %s: %w", listenAddr, err)

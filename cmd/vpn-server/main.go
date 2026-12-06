@@ -114,9 +114,21 @@ func main() {
 	}()
 
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
-	log.Println("Shutting down AstraVPN...")
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	for {
+		sig := <-sigCh
+		if sig == syscall.SIGHUP {
+			// Certificate renewal without a restart: existing tunnels stay up, new handshakes get
+			// the fresh certificate. Restarting the service instead would drop every connection —
+			// including the SSH session of an operator who is working through the VPN itself.
+			if err := vpnEngine.ReloadTLSCertificate(); err != nil {
+				log.Printf("TLS certificate reload failed (service keeps running): %v", err)
+			}
+			continue
+		}
+		log.Printf("Received %v — shutting down AstraVPN...", sig)
+		break
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

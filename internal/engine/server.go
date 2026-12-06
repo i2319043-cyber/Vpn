@@ -2,6 +2,7 @@ package engine
 
 import (
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -127,9 +128,15 @@ type Server struct {
 	tlsListener    net.Listener
 	tlsCertName    string
 	tlsCertAltName []string
-	gatewayIP      [4]byte
-	prefixLen      uint16
-	startedAt      time.Time
+	// tlsConfig is the live config of the fallback listener; rotating its Certificates swaps
+	// the certificate for NEW connections while existing tunnels keep running untouched.
+	tlsConfig   *tls.Config
+	tlsCertFile string
+	tlsKeyFile  string
+	tlsMu       sync.Mutex
+	gatewayIP   [4]byte
+	prefixLen   uint16
+	startedAt   time.Time
 
 	mu          sync.RWMutex
 	bySessionID map[uint32]*peerSession

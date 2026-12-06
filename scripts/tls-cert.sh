@@ -249,17 +249,31 @@ ok "fullchain.pem + privkey.pem"
 echo "==> [3/6] Таймер автообновления..."
 cat > /usr/local/sbin/astravpn-tls-sync <<EOF
 #!/usr/bin/env bash
-# Сверяет копию сертификата с оригиналом Caddy и перезапускает туннель при изменении.
+# Сверяет копию сертификата с оригиналом Caddy и, если он сменился, подсовывает его
+# работающей службе через SIGHUP.
+#
+# ПОЧЕМУ НЕ restart: рестарт рвёт все туннели, включая SSH того, кто в этот момент
+# работает на сервере через свой же VPN. SIGHUP меняет сертификат только для НОВЫХ
+# подключений, живые сессии продолжают работать.
 set -euo pipefail
 src="${CADDY_DIR}"
 dst="${CERT_DIR}"
+unit="astravpn-server.service"
 [[ -f "\${src}/${DOMAIN}.crt" ]] || exit 0
 install -d -m 0750 "\${dst}"
-if ! cmp -s "\${src}/${DOMAIN}.crt" "\${dst}/fullchain.pem" 2>/dev/null; then
-  install -m 0644 "\${src}/${DOMAIN}.crt" "\${dst}/fullchain.pem"
-  install -m 0600 "\${src}/${DOMAIN}.key" "\${dst}/privkey.pem"
-  systemctl restart astravpn-server.service
-  logger -t astravpn-tls "certificate renewed, tunnel restarted"
+if cmp -s "\${src}/${DOMAIN}.crt" "\${dst}/fullchain.pem" 2>/dev/null; then
+  exit 0
+fi
+install -m 0644 "\${src}/${DOMAIN}.crt" "\${dst}/fullchain.pem"
+install -m 0600 "\${src}/${DOMAIN}.key" "\${dst}/privkey.pem"
+
+mainpid="\$(systemctl show -p MainPID --value "\${unit}" 2>/dev/null || echo 0)"
+if [[ "\${mainpid}" != "0" && -n "\${mainpid}" ]] && kill -HUP "\${mainpid}" 2>/dev/null; then
+  logger -t astravpn-tls "certificate renewed, hot-reloaded via SIGHUP (no restart, tunnels kept)"
+else
+  # Старая версия сервиса не умеет SIGHUP — тогда и только тогда перезапускаем.
+  logger -t astravpn-tls "certificate renewed, SIGHUP unavailable — restarting service"
+  systemctl restart astravpn-server
 fi
 EOF
 chmod 0755 /usr/local/sbin/astravpn-tls-sync
@@ -344,15 +358,28 @@ mv "${UNIT_FILE}.new" "${UNIT_FILE}"
 ok "юнит обновлён:"
 grep -E '^ExecStart=|^  --' "${UNIT_FILE}" | sed 's/^/      /'
 
-echo "==> [5/6] Перезапуск..."
+echo "==> [5/6] Применяем без разрыва соединений..."
 systemctl daemon-reload
-if ! systemctl restart astravpn-server.service; then
-  bad "служба не перезапустилась"
-  journalctl -u astravpn-server -n 20 --no-pager | sed 's/^/      /'
-  exit 8
+MAINPID="$(systemctl show -p MainPID --value astravpn-server.service 2>/dev/null || echo 0)"
+HOT="no"
+if [[ "${MAINPID}" != "0" && -n "${MAINPID}" ]]; then
+  # SIGHUP = перечитать сертификат. Живые туннели (и SSH через VPN) остаются.
+  if kill -HUP "${MAINPID}" 2>/dev/null; then
+    sleep 2
+    HOT="yes"
+    ok "сертификат перечитан на ходу (PID ${MAINPID} не перезапускался)"
+  fi
 fi
-sleep 3
-ok "туннель перезапущен"
+if [[ "${HOT}" == "no" ]]; then
+  warn "горячая перезагрузка недоступна (старая версия службы) — перезапускаю"
+  if ! systemctl restart astravpn-server.service; then
+    bad "служба не перезапустилась"
+    journalctl -u astravpn-server -n 20 --no-pager | sed 's/^/      /'
+    exit 8
+  fi
+  sleep 3
+  ok "туннель перезапущен"
+fi
 
 echo "==> [6/6] Самопроверка: что отдаёт 8443..."
 SERVED=""

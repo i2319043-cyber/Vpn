@@ -1,8 +1,17 @@
 package engine
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -472,4 +481,109 @@ func TestWSEndpointFallbackReachesLastRung(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 20*time.Second {
 		t.Fatalf("dead ladder took %v, want < 20s", elapsed)
 	}
+}
+
+// TestReloadTLSCertificateKeepsListener: a renewal must swap the served certificate in place.
+// The point is not cosmetic — restarting the service instead drops every tunnel, including the
+// SSH session of an operator who works on the server through its own VPN.
+func TestReloadTLSCertificateKeepsListener(t *testing.T) {
+	dir := t.TempDir()
+	certA, keyA := writeSelfSigned(t, dir, "alpha.example")
+	certB, keyB := writeSelfSigned(t, dir, "beta.example")
+	live := filepath.Join(dir, "live.pem")
+	liveKey := filepath.Join(dir, "live.key")
+	copyFile(t, certA, live)
+	copyFile(t, keyA, liveKey)
+
+	st, err := store.Open(filepath.Join(dir, "state.json"), "127.0.0.1:0", "admin")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	srv, err := NewServer(st, "127.0.0.1:0", tun.NewVirtualTUN("reload-tun", [4]byte{10, 8, 0, 1}, 1400, true), "virtual-tun")
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+	if err := srv.EnableTLSFallbackWithCert("127.0.0.1:0", live, liveKey); err != nil {
+		t.Fatalf("enable tls: %v", err)
+	}
+	addr := srv.TLSAddr()
+	before := readPeerCertCN(t, addr, "alpha.example")
+	if before != "alpha.example" {
+		t.Fatalf("before reload served %q, want alpha.example", before)
+	}
+
+	// Simulate a renewal: the files on disk change, the process keeps running.
+	copyFile(t, certB, live)
+	copyFile(t, keyB, liveKey)
+	if err := srv.ReloadTLSCertificate(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	after := readPeerCertCN(t, addr, "beta.example")
+	if after != "beta.example" {
+		t.Fatalf("after reload served %q, want beta.example — the listener did not pick up the new cert", after)
+	}
+	if info := srv.TLSCertificateInfo(); !strings.Contains(info, "beta.example") {
+		t.Fatalf("TLSCertificateInfo() = %q, want it to mention beta.example", info)
+	}
+}
+
+func writeSelfSigned(t *testing.T, dir, cn string) (certPath, keyPath string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: cn},
+		DNSNames:     []string{cn},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("cert: %v", err)
+	}
+	certPath = filepath.Join(dir, cn+".crt")
+	keyPath = filepath.Join(dir, cn+".key")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyDER, _ := x509.MarshalECPrivateKey(key)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	if err := os.WriteFile(certPath, certPEM, 0o600); err != nil {
+		t.Fatalf("write cert: %v", err)
+	}
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	return certPath, keyPath
+}
+
+func copyFile(t *testing.T, from, to string) {
+	t.Helper()
+	data, err := os.ReadFile(from)
+	if err != nil {
+		t.Fatalf("read %s: %v", from, err)
+	}
+	if err := os.WriteFile(to, data, 0o600); err != nil {
+		t.Fatalf("write %s: %v", to, err)
+	}
+}
+
+func readPeerCertCN(t *testing.T, addr, serverName string) string {
+	t.Helper()
+	d := &net.Dialer{Timeout: 3 * time.Second}
+	conn, err := tls.DialWithDialer(d, "tcp", addr, &tls.Config{InsecureSkipVerify: true, ServerName: serverName})
+	if err != nil {
+		t.Fatalf("tls dial %s: %v", addr, err)
+	}
+	defer conn.Close()
+	certs := conn.ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		t.Fatal("no peer certificate")
+	}
+	return certs[0].Subject.CommonName
 }
