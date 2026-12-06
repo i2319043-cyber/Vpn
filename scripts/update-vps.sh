@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# AstraVPN — обновление сервера до текущей ветки без переустановки
+#
+#   sudo ./scripts/update-vps.sh
+#
+#   sudo ./scripts/update-vps.sh --branch arena/782dbd1d-vpn
+#
+# Что делает:
+#   1. git fetch + переход на нужную ветку (с сохранением локальных правок в stash)
+#   2. пересборка vpn-server
+#   3. перезапуск службы, ожидание ответа панели
+#   4. подсказка, что проверить дальше
+#
+# Не трогает базу, сертификаты, .env и настройки в панели.
+# ==============================================================================
+
+INSTALL_DIR="/opt/astravpn"
+BRANCH="arena/782dbd1d-vpn"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --branch) BRANCH="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    *) echo "Неизвестный аргумент: $1"; exit 2 ;;
+  esac
+done
+
+if [[ "${EUID}" -ne 0 ]]; then
+  echo "Запустите от root: sudo ./scripts/update-vps.sh"
+  exit 1
+fi
+
+if [[ ! -d "${INSTALL_DIR}/.git" ]]; then
+  echo "В ${INSTALL_DIR} нет git-репозитория — обновлять нечего."
+  echo "Первичная установка: sudo ./scripts/install-vps.sh <домен> '<пароль>'"
+  exit 3
+fi
+
+cd "${INSTALL_DIR}"
+
+echo "==> [1/5] Текущая версия..."
+git log --oneline -1 || true
+
+echo "==> [2/5] Получение обновлений (ветка ${BRANCH})..."
+git fetch --all --prune
+if git rev-parse --verify --quiet "origin/${BRANCH}" >/dev/null; then
+  TARGET="${BRANCH}"
+else
+  echo "    [!] ветки origin/${BRANCH} нет; беру origin/main"
+  TARGET="main"
+fi
+
+# Локальные правки (например, подкрученный Caddyfile) не выбрасываем.
+if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+  echo "    локальные изменения → git stash"
+  git stash push -u -m "update-vps $(date -u +%FT%TZ)" >/dev/null
+  STASHED=1
+else
+  STASHED=0
+fi
+
+git checkout -B "${TARGET}" "origin/${TARGET}"
+echo "    теперь: $(git log --oneline -1)"
+
+echo "==> [3/5] Сборка vpn-server..."
+mkdir -p bin
+if ! CGO_ENABLED=1 go build -o bin/vpn-server ./cmd/vpn-server; then
+  echo "    [✗] Сборка не удалась — служба НЕ перезапущена, старая версия работает."
+  [[ "${STASHED}" == "1" ]] && echo "    ваши правки лежат в: git stash list"
+  exit 4
+fi
+echo "    [✓] bin/vpn-server пересобран"
+
+echo "==> [4/5] Перезапуск службы..."
+systemctl restart astravpn-server.service
+for i in $(seq 1 20); do
+  if curl -fsS --max-time 3 http://127.0.0.1:8080/api/auth/status >/dev/null 2>&1; then
+    echo "    [✓] панель отвечает"
+    break
+  fi
+  [[ "${i}" -eq 20 ]] && {
+    echo "    [✗] панель не ответила за 20 с"
+    echo "        journalctl -u astravpn-server -n 40 --no-pager"
+    exit 5
+  }
+  sleep 1
+done
+
+echo "==> [5/5] Что дальше..."
+echo "    1) Проверить здоровье:        sudo ./scripts/doctor.sh"
+if [[ -x ./scripts/tls-cert.sh ]]; then
+  echo "    2) Сертификат для туннеля:   sudo ./scripts/tls-cert.sh <ваш-домен>"
+fi
+echo "    3) Новые ключи/настройки выдаются в панели без изменений."
+[[ "${STASHED}" == "1" ]] && echo "    Ваши локальные правки сохранены в git stash (git stash list)."
+
+echo ""
+echo "=================================================================="
+echo "  Обновление завершено: $(git log --oneline -1)"
+echo "=================================================================="

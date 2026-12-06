@@ -159,7 +159,13 @@ curl -s http://127.0.0.1:8080/api/auth/status
 ### 3. Каждый день (эксплуатация)
 
 ```bash
-# обновить код и пересобрать
+# обновить код, пересобрать и перезапустить (одна команда)
+sudo /opt/astravpn/scripts/update-vps.sh
+
+# сертификат Let's Encrypt для TLS-фолбэка туннеля (порт 8443)
+sudo /opt/astravpn/scripts/tls-cert.sh вашдомен.duckdns.org
+
+# то же вручную, если скрипт недоступен
 cd /opt/astravpn && git pull
 CGO_ENABLED=1 go build -o bin/vpn-server ./cmd/vpn-server
 systemctl restart astravpn-server
