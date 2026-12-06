@@ -41,7 +41,12 @@ object InAppApkUpdater {
         manifestUpdate: AppUpdateMetadata?,
         controlPlaneUrl: String = ""
     ): AppUpdateMetadata? = withContext(Dispatchers.IO) {
-        if (manifestUpdate != null && manifestUpdate.latestVersionCode > SubscriptionRepository.APP_VERSION_CODE) {
+        // Strictly greater, compared against the number the APK was actually built with.
+        // Previously this compared against a hand-typed constant that had already drifted from
+        // versionCode in build.gradle.kts, so the app advertised an "update" to itself. The
+        // version now comes from BuildConfig, which makes such a drift impossible.
+        val installedCode = SubscriptionRepository.APP_VERSION_CODE
+        if (manifestUpdate != null && manifestUpdate.latestVersionCode > installedCode) {
             val url = when {
                 manifestUpdate.apkDownloadUrl.isBlank() -> resolveSelfHostedUrl(controlPlaneUrl, "/download/AstraVPN.apk")
                 manifestUpdate.apkDownloadUrl.startsWith("http") -> manifestUpdate.apkDownloadUrl
@@ -66,7 +71,7 @@ object InAppApkUpdater {
                 // Optional marker in release notes: [versionCode=5]
                 val match = Regex("""\[versionCode=(\d+)]""").find(bodyNotes)
                 val remoteCode = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-                if (remoteCode > SubscriptionRepository.APP_VERSION_CODE) {
+                if (remoteCode > installedCode) {
                     return@runCatching AppUpdateMetadata(
                         latestVersionCode = remoteCode,
                         latestVersionName = json.optString("name", "Новая версия"),

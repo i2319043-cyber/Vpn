@@ -63,8 +63,14 @@ data class SubscriptionManifest(
 class SubscriptionRepository {
 
     companion object {
-        const val APP_VERSION_CODE = 19
-        const val APP_VERSION_NAME = "2.9.0"
+        // Built from BuildConfig, NOT typed by hand: a hard-coded code here drifts from
+        // versionCode in build.gradle.kts and the app starts treating ITSELF as outdated —
+        // which is exactly how "update to the version you already have" appeared in the UI.
+        @JvmField
+        val APP_VERSION_CODE: Int = BuildConfig.VERSION_CODE
+
+        @JvmField
+        val APP_VERSION_NAME: String = BuildConfig.VERSION_NAME
     }
 
     suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {

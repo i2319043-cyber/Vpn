@@ -89,6 +89,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
     private var activeWsEndpoint: String = ""
     private var userRequestedStop: Boolean = false
 
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             if (!userRequestedStop &&
@@ -163,6 +164,12 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 serviceScope.launch {
                     stopTunnel()
                     withContext(Dispatchers.Main) {
+                        // Не оставляем в шторке «Защищено» после выключения: сначала честный
+                        // текст, затем снимаем постоянное уведомление.
+                        runCatching { updateNotification("VPN выключен — защиты нет") }
+                        runCatching {
+                            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+                        }
                         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
                         runCatching { stopSelf() }
                     }
@@ -388,6 +395,9 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
         connectJob?.cancel()
         connectJob = null
         unregisterAutoReconnectMonitor()
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        }
         val tun = mobileTunnel
         val pfd = vpnInterface
         vpnInterface = null
@@ -403,6 +413,11 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
         connectJob?.cancel()
         connectJob = null
         unregisterAutoReconnectMonitor()
+        // If the system kills the service (low memory, force stop, swipe from recents), the
+        // ongoing notification must go with it — otherwise the shade keeps claiming "Защищено".
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        }
         val tun = mobileTunnel
         val pfd = vpnInterface
         vpnInterface = null

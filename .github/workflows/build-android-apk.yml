@@ -183,10 +183,18 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.9.0 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.9.1 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=20]
+            [versionCode=21]
             [adminVersionCode=8]
+
+            ## 2.9.1 — версия больше не «отстаёт» сама от себя
+            - Приложение больше не предлагает «обновление» на ту версию, что уже стоит:
+              номер сборки берётся из build.gradle.kts, а не из отдельной константы,
+              которая успела разойтись с ним (было 19 против 20).
+            - Уведомление в шторке больше не остаётся висеть после выключения VPN:
+              снимается при остановке, при отзыве разрешения и при смерти службы.
+            - APK 2.9.0 ставится поверх 2.9.0 без проблем — это обычное обновление.
 
             ## 2.9.0 — обход ТСПУ: настоящий TLS, скрытый WebSocket, быстрая лестница
             - **Реальный сертификат Let's Encrypt** на домене `astravpn79.duckdns.org` для
