@@ -47,6 +47,16 @@ object InAppApkUpdater {
         // version now comes from BuildConfig, which makes such a drift impossible.
         val installedCode = SubscriptionRepository.APP_VERSION_CODE
         if (manifestUpdate != null && manifestUpdate.latestVersionCode > installedCode) {
+            // The Control Plane serves exactly one APK at /download/AstraVPN.apk, and that file
+            // is the COMMERCIAL build. A Lab build must never install it: different package id
+            // (com.astravpn.client vs com.astravpn.pro), so the installer does not replace the
+            // Lab app — it silently puts a second "AstraVPN" on the phone, linked to the same
+            // subscription, but without any of the Lab buttons. That is not an update, it is the
+            // wrong product. Lab therefore ignores the manifest URL and uses GitHub Releases,
+            // where the demo variant is what actually gets published.
+            if (!BuildConfig.IS_COMMERCIAL) {
+                return@withContext githubReleaseUpdate(installedCode)
+            }
             val url = when {
                 manifestUpdate.apkDownloadUrl.isBlank() -> resolveSelfHostedUrl(controlPlaneUrl, "/download/AstraVPN.apk")
                 manifestUpdate.apkDownloadUrl.startsWith("http") -> manifestUpdate.apkDownloadUrl
@@ -58,31 +68,41 @@ object InAppApkUpdater {
             // No GitHub dependency in the production product.
             return@withContext null
         }
-        runCatching {
-            val conn = (URL(GITHUB_LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6000
-                readTimeout = 6000
-                setRequestProperty("Accept", "application/vnd.github+json")
-            }
-            if (conn.responseCode == 200) {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(body)
-                val bodyNotes = json.optString("body", "")
-                // Optional marker in release notes: [versionCode=5]
-                val match = Regex("""\[versionCode=(\d+)]""").find(bodyNotes)
-                val remoteCode = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-                if (remoteCode > installedCode) {
-                    return@runCatching AppUpdateMetadata(
-                        latestVersionCode = remoteCode,
-                        latestVersionName = json.optString("name", "Новая версия"),
-                        apkDownloadUrl = GITHUB_DIRECT_APK_URL,
-                        releaseNotes = bodyNotes
-                    )
-                }
-            }
-            null
-        }.getOrNull()
+        githubReleaseUpdate(installedCode)
     }
+
+    /**
+     * Lab edition only: probes GitHub Releases for the demo build.
+     *
+     * The release notes carry an optional `[versionCode=N]` marker, because GitHub's own
+     * version metadata knows nothing about Android's integer versionCode. Without the marker
+     * the release cannot be compared against what is installed, so it is ignored rather than
+     * offered blindly — a wrong "update" here is worse than none.
+     */
+    private fun githubReleaseUpdate(installedCode: Int): AppUpdateMetadata? = runCatching {
+        val conn = (URL(GITHUB_LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 6000
+            readTimeout = 6000
+            setRequestProperty("Accept", "application/vnd.github+json")
+        }
+        if (conn.responseCode == 200) {
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            val bodyNotes = json.optString("body", "")
+            // Optional marker in release notes: [versionCode=5]
+            val match = Regex("""\[versionCode=(\d+)]""").find(bodyNotes)
+            val remoteCode = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            if (remoteCode > installedCode) {
+                return@runCatching AppUpdateMetadata(
+                    latestVersionCode = remoteCode,
+                    latestVersionName = json.optString("name", "Новая версия"),
+                    apkDownloadUrl = GITHUB_DIRECT_APK_URL,
+                    releaseNotes = bodyNotes
+                )
+            }
+        }
+        null
+    }.getOrNull()
 
     /**
      * Downloads the fresh APK into cacheDir with live percentage progress and launches
@@ -97,6 +117,12 @@ object InAppApkUpdater {
             val fallback = if (BuildConfig.IS_COMMERCIAL) "" else GITHUB_DIRECT_APK_URL
             val targetUrl = downloadUrl.ifBlank { fallback }
             require(targetUrl.isNotBlank()) { "Не указан адрес обновления на сервере" }
+            // Last line of defence. Even if a Control Plane URL leaks in from a cached
+            // manifest or a deep link, a Lab build must not install the commercial APK:
+            // it would land as a second, differently-signed app rather than an update.
+            require(!(!BuildConfig.IS_COMMERCIAL && targetUrl.contains("/download/AstraVPN.apk"))) {
+                "Lab-сборка не ставит коммерческий APK — обновление только с GitHub Releases"
+            }
 
             val targetDir = File(context.cacheDir, "apk_updates").apply { mkdirs() }
             val apkFile = File(targetDir, "AstraVPN-update.apk")
