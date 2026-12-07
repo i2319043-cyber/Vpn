@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.astravpn.client.BuildConfig
 import com.astravpn.client.data.AppUpdateMetadata
 import com.astravpn.client.data.ClientPreferences
+import com.astravpn.client.data.GithubDemoLauncher
 import com.astravpn.client.data.InAppApkUpdater
 import com.astravpn.client.data.InstalledAppLite
 import com.astravpn.client.data.NodeLatencyProbe
@@ -70,6 +71,7 @@ import com.astravpn.client.data.VpnNodeItem
 import com.astravpn.client.vpn.AstraVpnService
 import com.astravpn.client.vpn.TunnelRuntimeStats
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -160,6 +162,11 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     val scope = rememberCoroutineScope()
     val prefs = remember { ClientPreferences(context) }
     val repo = remember { SubscriptionRepository() }
+    val githubLauncher = remember { GithubDemoLauncher(context) }
+    var githubLaunchJob by remember { mutableStateOf<Job?>(null) }
+    var githubSetup by remember { mutableStateOf(false) }
+    var githubClientId by remember { mutableStateOf(githubLauncher.clientId) }
+    var githubUserCode by remember { mutableStateOf<String?>(null) }
     val tunnelStats by AstraVpnService.runtimeState.collectAsState()
 
     var currentTab by remember { mutableStateOf(BottomTab.TUNNEL) }
@@ -297,6 +304,15 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         isSyncingSub = false
     }
 
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val uri = selectedNode?.astraUri ?: subToken
+            startVpnService(context, uri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
+        }
+    }
+
     suspend fun selectLabServer(target: String) {
         if (BuildConfig.IS_COMMERCIAL || isSyncingSub) return
         if (tunnelStats.state == "CONNECTED" || tunnelStats.state == "CONNECTING") {
@@ -305,38 +321,66 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         }
         isSyncingSub = true
         statusBanner = null
-        prefs.switchLabServer(target)
-        labServer = target
-        controlPlaneUrl = prefs.controlPlaneUrl
-        subToken = prefs.subToken
-        manifest = null
-        selectedNode = null
-        pingResults = emptyMap()
-        if (target == "github") {
-            // Never keep an obsolete temporary endpoint available for a later VPN start.
-            prefs.cachedManifestJson = ""
-            prefs.selectedNodeId = ""
-            prefs.lastAstraUri = ""
-            prefs.cachedWsEndpoint = ""
-            // The CI stand is temporary: always discover its current URL when explicitly chosen.
-            repo.discoverLiveCloudDemo()
-                .onSuccess { (url, token) ->
-                    controlPlaneUrl = url
-                    subToken = token
-                    prefs.controlPlaneUrl = url
-                    prefs.subToken = token
-                    syncSubscription(url, token)
+        try {
+            prefs.switchLabServer(target)
+            labServer = target
+            controlPlaneUrl = prefs.controlPlaneUrl
+            subToken = prefs.subToken
+            manifest = null
+            selectedNode = null
+            pingResults = emptyMap()
+            if (target == "github") {
+                prefs.cachedManifestJson = ""
+                prefs.selectedNodeId = ""
+                prefs.lastAstraUri = ""
+                prefs.cachedWsEndpoint = ""
+                statusBanner = "Проверяем GitHub-сервер…"
+                var found = repo.discoverLiveCloudDemo().getOrNull()
+                if (found == null) {
+                    if (githubLauncher.clientId.isBlank()) {
+                        githubSetup = true
+                        return
+                    }
+                    statusBanner = "Авторизация GitHub…"
+                    val token = githubLauncher.token { code, _ ->
+                        githubUserCode = code
+                        statusBanner = "Подтвердите вход в GitHub"
+                    }
+                    githubUserCode = null
+                    statusBanner = "Запускаем GitHub-сервер…"
+                    githubLauncher.dispatch(token)
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 8 * 60 * 1000L
+                    while (found == null && android.os.SystemClock.elapsedRealtime() < deadline) {
+                        delay(10000)
+                        found = repo.discoverLiveCloudDemo().getOrNull()
+                    }
                 }
-                .onFailure { error ->
-                    statusBanner = error.message ?: "GitHub демо-сервер недоступен"
-                }
-        } else if (subToken.isBlank()) {
-            currentTab = BottomTab.PROFILE
-            statusBanner = "Для основного сервера введите ключ подписки и нажмите «Активировать подписку»"
-        } else {
-            syncSubscription(controlPlaneUrl, subToken)
+                val ready = found ?: throw IllegalStateException("Сервер не запустился за 8 минут. Попробуйте ещё раз")
+                controlPlaneUrl = ready.first
+                subToken = ready.second
+                prefs.controlPlaneUrl = ready.first
+                prefs.subToken = ready.second
+                statusBanner = "Сервер готов. Загружаем подключение…"
+                syncSubscription(ready.first, ready.second)
+                val node = selectedNode ?: throw IllegalStateException("Сервер готов, но подключение не получено")
+                currentTab = BottomTab.TUNNEL
+                val permission = VpnService.prepare(context)
+                if (permission != null) vpnPermissionLauncher.launch(permission)
+                else startVpnService(context, node.astraUri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
+            } else if (subToken.isBlank()) {
+                currentTab = BottomTab.PROFILE
+                statusBanner = "Для основного сервера введите ключ подписки и нажмите «Активировать подписку»"
+            } else {
+                syncSubscription(controlPlaneUrl, subToken)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            statusBanner = error.message ?: "Не удалось запустить GitHub-сервер"
+        } finally {
+            githubUserCode = null
+            isSyncingSub = false
         }
-        isSyncingSub = false
     }
 
     // Load installed apps in background + auto-restore saved subscription or deep link on boot
@@ -407,15 +451,6 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         isPinging = false
     }
 
-    val vpnPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        if (res.resultCode == Activity.RESULT_OK) {
-            val uri = selectedNode?.astraUri ?: subToken
-            startVpnService(context, uri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
-        }
-    }
-
     fun triggerConnectOrDisconnect() {
         if (tunnelStats.state == "CONNECTED" || tunnelStats.state == "CONNECTING") {
             val stop = Intent(context, AstraVpnService::class.java).apply {
@@ -448,6 +483,35 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 }
             }
         }
+    }
+
+    if (githubSetup) {
+        AlertDialog(
+            onDismissRequest = { githubSetup = false },
+            title = { Text("Настройка GitHub для Lab") },
+            text = {
+                Column {
+                    Text("Укажите Client ID вашего GitHub OAuth App с включённым Device Flow. Пароль и секрет приложения не нужны.")
+                    OutlinedTextField(value = githubClientId, onValueChange = { githubClientId = it.trim() },
+                        label = { Text("Client ID") }, singleLine = true)
+                }
+            },
+            confirmButton = { TextButton(enabled = githubClientId.isNotBlank(), onClick = {
+                githubLauncher.clientId = githubClientId
+                githubSetup = false
+                githubLaunchJob = scope.launch { selectLabServer("github") }
+            }) { Text("Продолжить") } },
+            dismissButton = { TextButton(onClick = { githubSetup = false }) { Text("Отмена") } }
+        )
+    }
+    githubUserCode?.let { code ->
+        AlertDialog(
+            onDismissRequest = { githubLaunchJob?.cancel(); githubUserCode = null },
+            title = { Text("Подтвердите вход в GitHub") },
+            text = { Text("Откройте GitHub и введите код: $code\n\nДоступ нужен для запуска Actions в публичных репозиториях.") },
+            confirmButton = { TextButton(onClick = { openExternalUrl(context, "https://github.com/login/device") }) { Text("Открыть GitHub") } },
+            dismissButton = { TextButton(onClick = { githubLaunchJob?.cancel(); githubUserCode = null }) { Text("Отмена") } }
+        )
     }
 
     Box(
@@ -649,7 +713,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
 
                     BottomTab.LOCATIONS -> LocationsTab(
                         labServer = if (BuildConfig.IS_COMMERCIAL) null else labServer,
-                        onSelectLabServer = { target -> scope.launch { selectLabServer(target) } },
+                        onSelectLabServer = { target -> githubLaunchJob = scope.launch { selectLabServer(target) } },
                         manifest = manifest,
                         hasKey = subToken.isNotBlank(),
                         selectedNode = selectedNode,
@@ -723,7 +787,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                             }
                         },
                         onConnectLiveCloudDemo = {
-                            scope.launch { selectLabServer("github") }
+                            githubLaunchJob = scope.launch { selectLabServer("github") }
                         },
                         onResetDevices = {
                             scope.launch {

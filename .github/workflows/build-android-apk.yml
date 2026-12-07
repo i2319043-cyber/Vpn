@@ -183,9 +183,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.9.9 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.0 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=29]
+            [versionCode=30]
             [adminVersionCode=8]
 
             ## 2.9.6 — мёртвый туннель больше не притворяется живым
