@@ -1,0 +1,2732 @@
+package com.astravpn.client.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import androidx.core.content.ContextCompat
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.astravpn.client.BuildConfig
+import com.astravpn.client.data.AppUpdateMetadata
+import com.astravpn.client.data.ClientPreferences
+import com.astravpn.client.data.GithubDemoLauncher
+import com.astravpn.client.data.InAppApkUpdater
+import com.astravpn.client.data.InstalledAppLite
+import com.astravpn.client.data.NodeLatencyProbe
+import com.astravpn.client.data.RuPreset
+import com.astravpn.client.data.SubscriptionExpiry
+import com.astravpn.client.data.SubscriptionManifest
+import com.astravpn.client.data.SubscriptionRepository
+import com.astravpn.client.data.VpnNodeItem
+import com.astravpn.client.vpn.AstraVpnService
+import com.astravpn.client.vpn.TunnelRuntimeStats
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+
+    private val incomingDeepLink = mutableStateOf<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        incomingDeepLink.value = intent?.data?.toString()
+        requestNotificationPermissionIfNeeded()
+        setContent {
+            // Deeper, less saturated surfaces than the old palette: glass cards now carry
+            // the depth, so the raw Material surfaces sit further back.
+            val cyberScheme = darkColorScheme(
+                primary = CyberCyan,
+                secondary = CyberEmeraldBright,
+                background = CyberBgTop,
+                surface = Color(0xFF0A1220),
+                surfaceVariant = Color(0xFF111C31),
+                onSurfaceVariant = CyberTextMuted,
+                outline = Color(0xFF243550),
+                outlineVariant = Color(0xFF16233A),
+                error = CyberRed
+            )
+            MaterialTheme(colorScheme = cyberScheme) {
+                AstraVpnFlagshipApp(initialDeepLink = incomingDeepLink.value)
+            }
+        }
+    }
+
+    /**
+     * Android 13+ hides the VPN status notification (and its "Отключить" button) until the user
+     * grants POST_NOTIFICATIONS — ask once on first launch so the tunnel is never silent.
+     */
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            runCatching {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+            }
+        }
+    }
+
+    /** Telegram bot buttons & QR links may arrive while the app is already open. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val uri = intent.data?.toString()
+        if (!uri.isNullOrBlank()) incomingDeepLink.value = uri
+    }
+}
+
+private fun openExternalUrl(context: Context, url: String) {
+    val clean = url.trim()
+    if (clean.isBlank()) return
+    val target = if (clean.startsWith("http://") || clean.startsWith("https://") || clean.startsWith("tg://")) {
+        clean
+    } else {
+        "https://$clean"
+    }
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+private fun readClipboardText(context: Context): String {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+    val clip = cm.primaryClip ?: return ""
+    if (clip.itemCount == 0) return ""
+    return clip.getItemAt(0).coerceToText(context)?.toString().orEmpty().trim()
+}
+
+private enum class BottomTab(val title: String, val icon: AstraIconKind) {
+    TUNNEL("Туннель", AstraIconKind.BOLT),
+    LOCATIONS("Локации", AstraIconKind.GLOBE),
+    PROFILE("Профиль", AstraIconKind.SHIELD)
+}
+
+@Composable
+fun AstraVpnFlagshipApp(initialDeepLink: String?) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { ClientPreferences(context) }
+    val repo = remember { SubscriptionRepository() }
+    val githubLauncher = remember { GithubDemoLauncher(context) }
+    var githubLaunchJob by remember { mutableStateOf<Job?>(null) }
+    var githubSetup by remember { mutableStateOf(false) }
+    var githubClientId by remember { mutableStateOf(githubLauncher.clientId) }
+    var githubUserCode by remember { mutableStateOf<String?>(null) }
+    val tunnelStats by AstraVpnService.runtimeState.collectAsState()
+
+    var currentTab by remember { mutableStateOf(BottomTab.TUNNEL) }
+    var labServer by remember { mutableStateOf(if (BuildConfig.IS_COMMERCIAL) "main" else prefs.initLabServer()) }
+    // SharedPreferences is the single source of truth: every edit is written through
+    // immediately (the previous build only updated in-memory state, so a restart or a
+    // successful sync silently reverted the server address / access key the user typed).
+    var controlPlaneUrl by remember { mutableStateOf(prefs.controlPlaneUrl) }
+    var subToken by remember { mutableStateOf(prefs.subToken) }
+
+    fun updateControlPlaneUrl(value: String) {
+        controlPlaneUrl = value
+        prefs.controlPlaneUrl = value
+    }
+
+    fun updateSubToken(value: String) {
+        subToken = value
+        prefs.subToken = value
+    }
+
+    // Leaving the Profile tab is an implicit "save" — users expect their edits to stick.
+    LaunchedEffect(currentTab) {
+        if (currentTab != BottomTab.PROFILE) {
+            if (prefs.controlPlaneUrl != controlPlaneUrl) prefs.controlPlaneUrl = controlPlaneUrl
+            if (prefs.subToken != subToken) prefs.subToken = subToken
+        }
+    }
+    var transportMode by remember { mutableStateOf(prefs.transportMode) }
+    var killSwitchEnabled by remember { mutableStateOf(prefs.killSwitch) }
+    var autoStartOnBoot by remember { mutableStateOf(prefs.autoStartOnBoot) }
+    var excludedApps by remember { mutableStateOf(prefs.excludedApps) }
+    var splitOnlySelected by remember { mutableStateOf(prefs.splitOnlySelected) }
+    var allowedApps by remember { mutableStateOf(prefs.allowedApps) }
+
+    // Whatever list the tunnel should use right now, given the active split policy.
+    fun activeSplitApps(): Set<String> = if (splitOnlySelected) allowedApps else excludedApps
+
+    var manifest by remember { mutableStateOf<SubscriptionManifest?>(null) }
+    var selectedNode by remember { mutableStateOf<VpnNodeItem?>(null) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateMetadata?>(null) }
+    var updateProgressPct by remember { mutableStateOf<Int?>(null) }
+    var installedApps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
+    var showSplitDialog by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showLegalGlobal by remember { mutableStateOf(false) }
+    var isSyncingSub by remember { mutableStateOf(false) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+    var showBootSplash by remember { mutableStateOf(true) }
+    // Real smartphone→node latency (ms) measured from this phone's LTE/Wi-Fi, not a server guess
+    var pingResults by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var isPinging by remember { mutableStateOf(false) }
+    var lastPingAt by remember { mutableStateOf(0L) }
+
+    LaunchedEffect(Unit) {
+        delay(1750)
+        showBootSplash = false
+    }
+
+    // Plan + monthly quota survive an offline restart through the preference cache,
+    // so the tariff badge never flickers to empty while the control plane is unreachable.
+    val planName = manifest?.planName?.takeIf { it.isNotBlank() } ?: prefs.cachedPlanName
+    val planIsTrial = if (manifest != null) manifest!!.planIsTrial else prefs.cachedPlanIsTrial
+    val quotaUsedBytes = if (manifest != null) manifest!!.trafficUsedBytes else prefs.cachedTrafficUsedBytes
+    val quotaLimitBytes = if (manifest != null) manifest!!.trafficLimitBytes else prefs.cachedTrafficLimitBytes
+    val quotaResetAt = manifest?.trafficResetAt?.takeIf { it.isNotBlank() } ?: prefs.cachedTrafficResetAt
+
+    // Rolling 32-second telemetry history for the live Canvas sparkline
+    var rxHistory by remember { mutableStateOf(List(32) { 0L }) }
+    var txHistory by remember { mutableStateOf(List(32) { 0L }) }
+
+    LaunchedEffect(tunnelStats.uptimeSec, tunnelStats.state, tunnelStats.detail) {
+        if (tunnelStats.state == "CONNECTED") {
+            rxHistory = (rxHistory.drop(1) + tunnelStats.rxBps)
+            txHistory = (txHistory.drop(1) + tunnelStats.txBps)
+            statusBanner = null
+        } else {
+            rxHistory = List(32) { 0L }
+            txHistory = List(32) { 0L }
+            if (tunnelStats.state == "ERROR" && tunnelStats.detail.isNotBlank()) {
+                statusBanner = "Ошибка VPN-туннеля: ${tunnelStats.detail}"
+            }
+        }
+    }
+
+    suspend fun syncSubscription(url: String, tok: String, switchToTunnelTab: Boolean = false) {
+        if (tok.isBlank()) return
+        if (tok.startsWith("astra://")) {
+            prefs.subToken = tok
+            prefs.lastAstraUri = tok
+            statusBanner = "Прямой ключ AstraURI сохранён"
+            if (switchToTunnelTab) currentTab = BottomTab.TUNNEL
+            return
+        }
+        if (url.isBlank()) {
+            statusBanner = "Укажите адрес сервера (например http://IP:8080)"
+            return
+        }
+        isSyncingSub = true
+        statusBanner = null
+        repo.loadSubscription(url, tok, prefs.deviceId, prefs.deviceName)
+            .onSuccess { loaded ->
+                manifest = loaded
+                prefs.controlPlaneUrl = url
+                prefs.subToken = tok
+                val savedId = prefs.selectedNodeId
+                selectedNode = loaded.nodes.firstOrNull { it.id == savedId }
+                    ?: loaded.nodes.firstOrNull { it.id == loaded.recommendedNodeId }
+                    ?: loaded.nodes.firstOrNull()
+                selectedNode?.let {
+                    prefs.selectedNodeId = it.id
+                    prefs.lastAstraUri = it.astraUri
+                }
+                // Cache the operator's support/renewal link so the buttons keep working offline
+                if (loaded.supportUrl.isNotBlank()) prefs.supportTelegram = loaded.supportUrl
+                else if (loaded.botRenewUrl.isNotBlank()) prefs.supportTelegram = loaded.botRenewUrl
+                availableUpdate = InAppApkUpdater.checkUpdateAvailable(loaded.appUpdate, url)
+                prefs.cachedPlanName = loaded.planName
+                prefs.cachedPlanIsTrial = loaded.planIsTrial
+                prefs.cachedTrafficUsedBytes = loaded.trafficUsedBytes
+                prefs.cachedTrafficLimitBytes = loaded.trafficLimitBytes
+                prefs.cachedTrafficResetAt = loaded.trafficResetAt
+                // Stealth WS path: server-side is random per install, so refresh it every sync.
+                if (loaded.wsEndpoint.isNotBlank()) prefs.cachedWsEndpoint = loaded.wsEndpoint
+                // Keep the full manifest so the next cold start can render the server list
+                // before the network answers (and even when it never does).
+                repo.lastRawManifestJson.takeIf { it.isNotBlank() }?.let {
+                    prefs.cachedManifestJson = it
+                    prefs.lastSyncAtMillis = System.currentTimeMillis()
+                }
+                if (switchToTunnelTab) currentTab = BottomTab.TUNNEL
+            }
+            .onFailure { err ->
+                statusBanner = "Ошибка подписки: ${err.message}"
+            }
+        isSyncingSub = false
+    }
+
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val uri = selectedNode?.astraUri ?: subToken
+            startVpnService(context, uri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
+        }
+    }
+
+    suspend fun selectLabServer(target: String) {
+        if (BuildConfig.IS_COMMERCIAL || isSyncingSub) return
+        if (tunnelStats.state == "CONNECTED" || tunnelStats.state == "CONNECTING") {
+            statusBanner = "Сначала отключите VPN, затем выберите сервер"
+            return
+        }
+        isSyncingSub = true
+        statusBanner = null
+        try {
+            prefs.switchLabServer(target)
+            labServer = target
+            controlPlaneUrl = prefs.controlPlaneUrl
+            subToken = prefs.subToken
+            manifest = null
+            selectedNode = null
+            pingResults = emptyMap()
+            if (target == "github") {
+                prefs.cachedManifestJson = ""
+                prefs.selectedNodeId = ""
+                prefs.lastAstraUri = ""
+                prefs.cachedWsEndpoint = ""
+                statusBanner = "Проверяем GitHub-сервер…"
+                var found = repo.discoverLiveCloudDemo().getOrNull()
+                if (found == null) {
+                    if (githubLauncher.clientId.isBlank()) {
+                        githubSetup = true
+                        return
+                    }
+                    statusBanner = "Авторизация GitHub…"
+                    val token = githubLauncher.token { code, _ ->
+                        githubUserCode = code
+                        statusBanner = "Подтвердите вход в GitHub"
+                    }
+                    githubUserCode = null
+                    statusBanner = "Запускаем GitHub-сервер…"
+                    githubLauncher.dispatch(token)
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 8 * 60 * 1000L
+                    while (found == null && android.os.SystemClock.elapsedRealtime() < deadline) {
+                        delay(10000)
+                        found = repo.discoverLiveCloudDemo().getOrNull()
+                    }
+                }
+                val ready = found ?: throw IllegalStateException("Сервер не запустился за 8 минут. Попробуйте ещё раз")
+                controlPlaneUrl = ready.first
+                subToken = ready.second
+                prefs.controlPlaneUrl = ready.first
+                prefs.subToken = ready.second
+                statusBanner = "Сервер готов. Загружаем подключение…"
+                syncSubscription(ready.first, ready.second)
+                val node = selectedNode ?: throw IllegalStateException("Сервер готов, но подключение не получено")
+                currentTab = BottomTab.TUNNEL
+                val permission = VpnService.prepare(context)
+                if (permission != null) vpnPermissionLauncher.launch(permission)
+                else startVpnService(context, node.astraUri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
+            } else if (subToken.isBlank()) {
+                currentTab = BottomTab.PROFILE
+                statusBanner = "Для основного сервера введите ключ подписки и нажмите «Активировать подписку»"
+            } else {
+                syncSubscription(controlPlaneUrl, subToken)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            statusBanner = error.message ?: "Не удалось запустить GitHub-сервер"
+        } finally {
+            githubUserCode = null
+            isSyncingSub = false
+        }
+    }
+
+    // Load installed apps in background + auto-restore saved subscription or deep link on boot
+    LaunchedEffect(Unit) {
+        launch(Dispatchers.IO) {
+            val apps = loadUserInstalledApps(context)
+            withContext(Dispatchers.Main) { installedApps = apps }
+        }
+        if (subToken.isNotBlank()) {
+            // Render the last known subscription immediately: the Locations tab used to claim
+            // "Подписка ещё не подключена" for the whole first round-trip, and stayed wrong
+            // until the user pressed «Обновить» if that round-trip failed.
+            if (manifest == null) {
+                repo.manifestFromCache(prefs.cachedManifestJson)?.let { cached ->
+                    manifest = cached
+                    val savedId = prefs.selectedNodeId
+                    selectedNode = cached.nodes.firstOrNull { it.id == savedId }
+                        ?: cached.nodes.firstOrNull { it.id == cached.recommendedNodeId }
+                        ?: cached.nodes.firstOrNull()
+                }
+            }
+            syncSubscription(controlPlaneUrl, subToken, switchToTunnelTab = false)
+        } else {
+            availableUpdate = InAppApkUpdater.checkUpdateAvailable(null, prefs.controlPlaneUrl)
+        }
+    }
+
+    // Telegram bot 1-tap links (astravpn://connect?..., https://host/connect/sub_…),
+    // admin QR codes (astra-sub://host/sub_...) and raw astra:// keys.
+    LaunchedEffect(initialDeepLink) {
+        val raw = initialDeepLink?.trim().orEmpty()
+        if (raw.isBlank()) return@LaunchedEffect
+        var host: String? = null
+        var tok = raw
+        parseDeepLinkOrToken(raw) { h, t -> host = h; tok = t }
+        if (!host.isNullOrBlank()) updateControlPlaneUrl(host!!)
+        updateSubToken(tok)
+        if (tok.startsWith("astra://")) {
+            prefs.lastAstraUri = tok
+            prefs.subToken = tok
+            currentTab = BottomTab.TUNNEL
+            statusBanner = "Ключ доступа активирован — нажмите «ПУСК»"
+        } else if (tok.isNotBlank()) {
+            syncSubscription(host ?: controlPlaneUrl, tok, switchToTunnelTab = true)
+        }
+    }
+
+    // Coming back to «Локации» with a key but no servers is almost always a stale cold-start
+    // failure, not a real absence of a subscription. Retry once automatically instead of
+    // waiting for the user to discover the «Обновить» link.
+    LaunchedEffect(currentTab, subToken) {
+        if (currentTab == BottomTab.LOCATIONS &&
+            subToken.isNotBlank() &&
+            manifest?.nodes.isNullOrEmpty() &&
+            !isSyncingSub
+        ) {
+            syncSubscription(controlPlaneUrl, subToken, switchToTunnelTab = false)
+        }
+    }
+
+    // Measure true latency to every node whenever the subscription refreshes (and every 60 s)
+    LaunchedEffect(manifest?.subscriptionToken, lastPingAt) {
+        val nodes = manifest?.nodes.orEmpty()
+        if (nodes.isEmpty()) return@LaunchedEffect
+        isPinging = true
+        val measured = NodeLatencyProbe.measureAll(nodes)
+        if (measured.isNotEmpty()) pingResults = pingResults + measured
+        isPinging = false
+    }
+
+    fun triggerConnectOrDisconnect() {
+        if (tunnelStats.state == "CONNECTED" || tunnelStats.state == "CONNECTING") {
+            val stop = Intent(context, AstraVpnService::class.java).apply {
+                action = AstraVpnService.ACTION_DISCONNECT
+            }
+            runCatching { context.startService(stop) }
+                .onFailure { err -> statusBanner = "Ошибка остановки сервиса: ${err.message}" }
+        } else {
+            // Honour whatever the user typed on the Profile tab, even if they never pressed
+            // "Активировать" (previously the typed key was ignored unless activation ran).
+            if (prefs.controlPlaneUrl != controlPlaneUrl) prefs.controlPlaneUrl = controlPlaneUrl
+            if (prefs.subToken != subToken) prefs.subToken = subToken
+            val targetUri = selectedNode?.astraUri
+                ?: prefs.lastAstraUri.takeIf { it.startsWith("astra://") }
+                ?: if (subToken.startsWith("astra://")) subToken else null
+            if (targetUri.isNullOrBlank()) {
+                currentTab = BottomTab.PROFILE
+                statusBanner = "Отсканируйте QR-код или активируйте подписку sub_..."
+                return
+            }
+            statusBanner = null
+            val prep = VpnService.prepare(context)
+            if (prep != null) {
+                vpnPermissionLauncher.launch(prep)
+            } else {
+                runCatching {
+                    startVpnService(context, targetUri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
+                }.onFailure { err ->
+                    statusBanner = "Не удалось запустить VPN-сервис: ${err.message}"
+                }
+            }
+        }
+    }
+
+    if (githubSetup) {
+        AlertDialog(
+            onDismissRequest = { githubSetup = false },
+            title = { Text("Настройка GitHub для Lab") },
+            text = {
+                Column {
+                    Text("Укажите Client ID вашего GitHub OAuth App с включённым Device Flow. Пароль и секрет приложения не нужны.")
+                    OutlinedTextField(value = githubClientId, onValueChange = { githubClientId = it.trim() },
+                        label = { Text("Client ID") }, singleLine = true)
+                }
+            },
+            confirmButton = { TextButton(enabled = githubClientId.isNotBlank(), onClick = {
+                githubLauncher.clientId = githubClientId
+                githubSetup = false
+                githubLaunchJob = scope.launch { selectLabServer("github") }
+            }) { Text("Продолжить") } },
+            dismissButton = { TextButton(onClick = { githubSetup = false }) { Text("Отмена") } }
+        )
+    }
+    githubUserCode?.let { code ->
+        AlertDialog(
+            onDismissRequest = { githubLaunchJob?.cancel(); githubUserCode = null },
+            title = { Text("Подтвердите вход в GitHub") },
+            text = { Text("Откройте GitHub и введите код: $code\n\nДоступ нужен для запуска Actions в публичных репозиториях.") },
+            confirmButton = { TextButton(onClick = { openExternalUrl(context, "https://github.com/login/device") }) { Text("Открыть GitHub") } },
+            dismissButton = { TextButton(onClick = { githubLaunchJob?.cancel(); githubUserCode = null }) { Text("Отмена") } }
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(CyberBgTop, CyberBgBottom)))
+    ) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            bottomBar = {
+            CyberBottomNavBar(
+                currentTab = currentTab,
+                locationsCount = manifest?.nodes?.size ?: 0,
+                hasSubscription = manifest != null || subToken.startsWith("astra://"),
+                onSelectTab = { currentTab = it }
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(CyberBgTop, CyberBgBottom)))
+                .padding(innerPadding)
+        ) {
+            CyberAmbientBackground(modifier = Modifier.fillMaxSize())
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 18.dp, vertical = 12.dp)
+            ) {
+                // Top Cyber Header Bar
+                TopCyberHeader(
+                    isConnected = tunnelStats.state == "CONNECTED",
+                    isConnecting = tunnelStats.state == "CONNECTING",
+                    activeProto = tunnelStats.transport.uppercase(),
+                    countryLabel = selectedNode?.name.orEmpty(),
+                    excludedCount = activeSplitApps().size,
+                    onOpenSplitTunnel = { showSplitDialog = true },
+                    onOpenSettings = { showSettings = true },
+                    planName = planName,
+                    planIsTrial = planIsTrial,
+                    planExpired = SubscriptionExpiry.isExpired(manifest?.expiresAt.orEmpty())
+                )
+
+                // In-App Self-Updater Banner (when a newer APK release is available)
+                availableUpdate?.let { upd ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x2806B6D4))
+                            .border(1.dp, CyberCyan, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Доступна версия ${upd.latestVersionName}",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (updateProgressPct != null) "Скачивание APK: ${updateProgressPct}%..." else "Нажмите для автообновления в 1 касание",
+                                color = CyberCyan,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Button(
+                            enabled = updateProgressPct == null,
+                            onClick = {
+                                updateProgressPct = 1
+                                scope.launch {
+                                    InAppApkUpdater.downloadAndInstallApk(context, upd.apkDownloadUrl) { pct ->
+                                        updateProgressPct = pct
+                                    }.onFailure { err ->
+                                        statusBanner = "Ошибка автообновления: ${err.message}"
+                                    }
+                                    updateProgressPct = null
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CyberCyan),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (updateProgressPct != null) "${updateProgressPct}%" else "Обновить",
+                                color = Color(0xFF041019),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+
+                statusBanner?.let { msg ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x26F59E0B))
+                            .border(1.dp, Color(0x55F59E0B), RoundedCornerShape(12.dp))
+                            .clickable { statusBanner = null }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(msg, color = Color(0xFFFCD34D), fontSize = 12.sp)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                when (currentTab) {
+                    BottomTab.TUNNEL -> TunnelDashboardTab(
+                        tunnelStats = tunnelStats,
+                        selectedNode = selectedNode,
+                        manifest = manifest,
+                        livePingMs = selectedNode?.let { pingResults[it.id] },
+                        onOpenRenew = {
+                            val link = manifest?.botRenewUrl.orEmpty().ifBlank { prefs.supportTelegram }
+                            if (link.isBlank()) {
+                                statusBanner = "Ссылка на продление не настроена — напишите в поддержку"
+                            } else {
+                                openExternalUrl(context, link)
+                            }
+                        },
+                        onOpenSupport = {
+                            val link = manifest?.supportUrl.orEmpty().ifBlank { prefs.supportTelegram }
+                            if (link.isBlank()) {
+                                statusBanner = "Поддержка: свяжитесь с продавцом подписки"
+                            } else {
+                                openExternalUrl(context, link)
+                            }
+                        },
+                        transportMode = transportMode,
+                        rxHistory = rxHistory,
+                        txHistory = txHistory,
+                        quotaUsedBytes = quotaUsedBytes,
+                        quotaLimitBytes = quotaLimitBytes,
+                        quotaResetAt = quotaResetAt,
+                        planName = planName,
+                        planIsTrial = planIsTrial,
+                        isSyncing = isSyncingSub,
+                        onTogglePower = ::triggerConnectOrDisconnect,
+                        onChangeTransport = { mode ->
+                            transportMode = mode
+                            prefs.transportMode = mode
+                            if (tunnelStats.state == "CONNECTED") {
+                                val uri = selectedNode?.astraUri ?: subToken
+                                startVpnService(context, uri, mode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
+                            }
+                        },
+                        onOpenLocations = { currentTab = BottomTab.LOCATIONS },
+                        nodeCount = manifest?.nodes?.size ?: 0,
+                        onCopyIp = {
+                            val ip = tunnelStats.detail.substringBefore(" ")
+                            if (ip.isNotBlank()) {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("AstraVPN IP", ip))
+                                statusBanner = "IP-адрес сервера скопирован: $ip"
+                            }
+                        },
+                        onRefreshSubscription = {
+                            if (subToken.isBlank()) {
+                                statusBanner = "Сначала активируйте ключ доступа"
+                            } else {
+                                scope.launch { syncSubscription(controlPlaneUrl, subToken) }
+                            }
+                        },
+                        // «Ввести ключ» — the field lives in Профиль. Go there directly and
+                        // say why, instead of leaving a dashboard that looks broken.
+                        onOpenProfile = {
+                            currentTab = BottomTab.PROFILE
+                            if (subToken.isBlank()) {
+                                statusBanner = "Вставьте ключ из бота — сервер подставится сам"
+                            }
+                        },
+                        // «QR-код» opens the scanner immediately; it used to bounce to Профиль
+                        // and make the user hunt for the camera button.
+                        onScanQr = {
+                            scanSubscriptionQrCode(
+                                context = context,
+                                onResult = { scannedHost, tok ->
+                                    if (scannedHost != null) updateControlPlaneUrl(scannedHost)
+                                    updateSubToken(tok)
+                                    scope.launch {
+                                        syncSubscription(
+                                            scannedHost ?: controlPlaneUrl,
+                                            tok,
+                                            switchToTunnelTab = true
+                                        )
+                                    }
+                                },
+                                onError = { err -> statusBanner = err }
+                            )
+                        }
+                    )
+
+                    BottomTab.LOCATIONS -> LocationsTab(
+                        labServer = if (BuildConfig.IS_COMMERCIAL) null else labServer,
+                        onSelectLabServer = { target -> githubLaunchJob = scope.launch { selectLabServer(target) } },
+                        manifest = manifest,
+                        hasKey = subToken.isNotBlank(),
+                        selectedNode = selectedNode,
+                        isSyncing = isSyncingSub,
+                        pingResults = pingResults,
+                        isPinging = isPinging,
+                        onMeasurePing = { lastPingAt = System.currentTimeMillis() },
+                        onRefresh = {
+                            scope.launch { syncSubscription(controlPlaneUrl, subToken) }
+                        },
+                        onSelectNode = { node ->
+                            selectedNode = node
+                            prefs.selectedNodeId = node.id
+                            prefs.lastAstraUri = node.astraUri
+                            currentTab = BottomTab.TUNNEL
+                            if (tunnelStats.state == "CONNECTED") {
+                                startVpnService(context, node.astraUri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
+                            }
+                        },
+                        onGoToProfile = { currentTab = BottomTab.PROFILE },
+                        onQuickConnect = { rawKey ->
+                            val key = rawKey.trim()
+                            if (key.isNotBlank()) {
+                                subToken = key
+                                prefs.subToken = key
+                                scope.launch {
+                                    syncSubscription(controlPlaneUrl, key, switchToTunnelTab = true)
+                                }
+                            }
+                        }
+                    )
+
+                    BottomTab.PROFILE -> ProfileAndSettingsTab(
+                        controlPlaneUrl = controlPlaneUrl,
+                        subToken = subToken,
+                        currentDeviceName = prefs.deviceName,
+                        manifest = manifest,
+                        activeServerLabel = selectedNode?.name.orEmpty(),
+                        activeTransportLabel = tunnelStats.transport.uppercase(),
+                        isSyncing = isSyncingSub,
+                        onUrlChange = ::updateControlPlaneUrl,
+                        onTokenChange = ::updateSubToken,
+                        onScanQr = {
+                            scanSubscriptionQrCode(
+                                context = context,
+                                onResult = { scannedHost, tok ->
+                                    if (scannedHost != null) updateControlPlaneUrl(scannedHost)
+                                    updateSubToken(tok)
+                                    scope.launch {
+                                        syncSubscription(
+                                            scannedHost ?: controlPlaneUrl,
+                                            tok,
+                                            switchToTunnelTab = true
+                                        )
+                                    }
+                                },
+                                onError = { err -> statusBanner = err }
+                            )
+                        },
+                        onActivateSub = {
+                            scope.launch {
+                                syncSubscription(controlPlaneUrl, subToken, switchToTunnelTab = true)
+                            }
+                        },
+                        onActivateKey = { host, tok ->
+                            val url = host ?: controlPlaneUrl
+                            controlPlaneUrl = url
+                            subToken = tok
+                            scope.launch {
+                                syncSubscription(url, tok, switchToTunnelTab = true)
+                            }
+                        },
+                        onConnectLiveCloudDemo = {
+                            githubLaunchJob = scope.launch { selectLabServer("github") }
+                        },
+                        onResetDevices = {
+                            scope.launch {
+                                isSyncingSub = true
+                                repo.resetBoundDevices(controlPlaneUrl, subToken, prefs.deviceId, prefs.deviceName)
+                                    .onSuccess { updated ->
+                                        manifest = updated
+                                        statusBanner = "Старые смартфоны отвязаны от подписки"
+                                    }
+                                    .onFailure { err -> statusBanner = "Ошибка сброса: ${err.message}" }
+                                isSyncingSub = false
+                            }
+                        },
+                        onOpenSettings = { showSettings = true }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showLegalGlobal) {
+        LegalDialog(
+            privacyUrl = manifest?.privacyUrl.orEmpty(),
+            onDismiss = { showLegalGlobal = false }
+        )
+    }
+
+    // Full-screen settings, opened from the gear in the top bar
+    if (showSettings) {
+        SettingsScreen(
+            controlPlaneUrl = controlPlaneUrl,
+            subToken = subToken,
+            currentDeviceName = prefs.deviceName,
+            manifest = manifest,
+            killSwitchEnabled = killSwitchEnabled,
+            autoStartEnabled = autoStartOnBoot,
+            excludedAppsCount = activeSplitApps().size,
+            transportMode = transportMode,
+            isSyncing = isSyncingSub,
+            onClose = { showSettings = false },
+            onUrlChange = ::updateControlPlaneUrl,
+            onTokenChange = ::updateSubToken,
+            onScanQr = {
+                scanSubscriptionQrCode(
+                    context = context,
+                    onResult = { scannedHost, tok ->
+                        if (scannedHost != null) updateControlPlaneUrl(scannedHost)
+                        updateSubToken(tok)
+                        scope.launch {
+                            syncSubscription(scannedHost ?: controlPlaneUrl, tok, switchToTunnelTab = false)
+                        }
+                    },
+                    onError = { err -> statusBanner = err }
+                )
+            },
+            onActivateSub = {
+                scope.launch { syncSubscription(controlPlaneUrl, subToken, switchToTunnelTab = false) }
+            },
+            onResetDevices = {
+                scope.launch {
+                    isSyncingSub = true
+                    repo.resetBoundDevices(controlPlaneUrl, subToken, prefs.deviceId, prefs.deviceName)
+                        .onSuccess { updated ->
+                            manifest = updated
+                            statusBanner = "Старые смартфоны отвязаны от подписки"
+                        }
+                        .onFailure { err -> statusBanner = "Ошибка сброса: ${err.message}" }
+                    isSyncingSub = false
+                }
+            },
+            onToggleKillSwitch = { enabled ->
+                killSwitchEnabled = enabled
+                prefs.killSwitch = enabled
+            },
+            onToggleAutoStart = { enabled ->
+                autoStartOnBoot = enabled
+                prefs.autoStartOnBoot = enabled
+            },
+            onOpenSplitApps = { showSplitDialog = true },
+            onChangeTransport = { mode ->
+                transportMode = mode
+                prefs.transportMode = mode
+                if (tunnelStats.state == "CONNECTED") {
+                    val uri = selectedNode?.astraUri ?: subToken
+                    startVpnService(context, uri, mode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
+                }
+            },
+            onOpenSupport = {
+                val link = manifest?.supportUrl.orEmpty().ifBlank { prefs.supportTelegram }
+                if (link.isBlank()) statusBanner = "Поддержка: свяжитесь с продавцом подписки"
+                else openExternalUrl(context, link)
+            },
+            onOpenRenew = {
+                val link = manifest?.botRenewUrl.orEmpty().ifBlank { prefs.supportTelegram }
+                if (link.isBlank()) statusBanner = "Ссылка на продление не настроена"
+                else openExternalUrl(context, link)
+            },
+            onOpenLegal = { showLegalGlobal = true },
+            onLogout = {
+                updateSubToken("")
+                manifest = null
+                selectedNode = null
+                showSettings = false
+                currentTab = BottomTab.TUNNEL
+                statusBanner = "Ключ удалён — вставьте новый в Настройках"
+            }
+        )
+        return
+    }
+
+    if (showSplitDialog) {
+        // The dialog edits one of two independent selections: the bypass list (normal mode)
+        // or the allow list (only-selected mode). Keeping them apart means flipping the
+        // switch never rewrites what the user painstakingly ticked.
+        val activeSet = if (splitOnlySelected) allowedApps else excludedApps
+        fun commitSelection(updated: Set<String>) {
+            if (splitOnlySelected) {
+                allowedApps = updated
+                prefs.allowedApps = updated
+            } else {
+                excludedApps = updated
+                prefs.excludedApps = updated
+            }
+        }
+        SplitTunnelingDialog(
+            installedApps = installedApps,
+            excludedPackages = activeSet,
+            onlySelected = splitOnlySelected,
+            onToggleOnlySelected = { value ->
+                splitOnlySelected = value
+                prefs.splitOnlySelected = value
+            },
+            onApplyRuPreset = {
+                val matched = RuPreset.match(installedApps.map { InstalledAppLite(it.packageName, it.label) })
+                commitSelection(activeSet + matched)
+                statusBanner = if (matched.isEmpty()) {
+                    "Не найдено приложений РФ — отметьте банки вручную ниже"
+                } else if (splitOnlySelected) {
+                    "Пресет РФ применён: ${matched.size} приложений пойдут через VPN"
+                } else {
+                    "Пресет РФ включён: ${matched.size} приложений идут напрямую мимо VPN"
+                }
+            },
+            onTogglePackage = { pkg ->
+                commitSelection(if (activeSet.contains(pkg)) activeSet - pkg else activeSet + pkg)
+            },
+            onDismiss = {
+                showSplitDialog = false
+                if (tunnelStats.state == "CONNECTED") {
+                    val uri = selectedNode?.astraUri ?: subToken
+                    val list = if (splitOnlySelected) allowedApps else excludedApps
+                    startVpnService(context, uri, transportMode, killSwitchEnabled, list, splitOnlySelected)
+                }
+            }
+        )
+    }
+
+        AstraSplashOverlay(visible = showBootSplash)
+    }
+}
+
+@Composable
+private fun TopCyberHeader(
+    isConnected: Boolean,
+    isConnecting: Boolean,
+    activeProto: String,
+    countryLabel: String,
+    planName: String,
+    planIsTrial: Boolean,
+    planExpired: Boolean,
+    excludedCount: Int,
+    onOpenSplitTunnel: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f, fill = false)
+        ) {
+            // Glass shield wordmark — the same silhouette as the launcher icon
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(42.dp)
+                    .shadow(
+                        elevation = 12.dp,
+                        shape = RoundedCornerShape(13.dp),
+                        clip = false,
+                        ambientColor = CyberCyan.copy(alpha = 0.55f),
+                        spotColor = CyberCyan
+                    )
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(
+                        Brush.linearGradient(
+                            if (isConnected) listOf(Color(0xFF06281F), Color(0xFF0B3B4A))
+                            else listOf(Color(0xFF0A1226), Color(0xFF0D2338))
+                        )
+                    )
+                    .border(
+                        1.dp,
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.30f),
+                                (if (isConnected) CyberEmeraldBright else CyberCyan).copy(alpha = 0.45f)
+                            )
+                        ),
+                        RoundedCornerShape(13.dp)
+                    )
+            ) {
+                AstraShieldMark(
+                    modifier = Modifier.size(24.dp),
+                    glow = if (isConnected) CyberEmeraldBright else CyberCyan,
+                    core = if (isConnected) CyberCyan else CyberEmeraldBright
+                )
+            }
+            Spacer(modifier = Modifier.width(11.dp))
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (BuildConfig.IS_COMMERCIAL) "AstraVPN" else "AstraVPN Lab",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.3).sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isConnected) Color(0x2810B981) else Color(0x2238BDF8))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (isConnected) activeProto.ifBlank { "VPN" } else "PRO",
+                            color = if (isConnected) CyberEmeraldBright else CyberCyan,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.6.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Text(
+                    text = when {
+                        isConnected && countryLabel.isNotBlank() -> countryLabel
+                        isConnected -> "Соединение защищено"
+                        isConnecting -> "Устанавливаем соединение…"
+                        else -> "Трафик виден провайдеру"
+                    },
+                    color = if (isConnected) CyberEmeraldBright else CyberTextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(7.dp))
+
+        // Tariff badge — TRIAL / PRO / MAX, red once the subscription lapses
+        if (planBadgeLabel(planName, planIsTrial).isNotBlank()) {
+            PlanBadge(
+                planName = planName,
+                isTrial = planIsTrial,
+                isExpired = planExpired
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+
+        // Split-tunneling shortcut: icon + count, never wraps
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(RoundedCornerShape(13.dp))
+                .background(Brush.verticalGradient(listOf(CyberSurfaceRaised, CyberSurfaceSunken)))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(13.dp))
+                .pressable(scaleDown = 0.94f, onClick = onOpenSplitTunnel)
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+        ) {
+            AstraIcon(AstraIconKind.SPLIT, iconSize = 13.dp, tint = CyberCyan)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "$excludedCount",
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        // Gear: single entry point to every setting in the app
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Brush.verticalGradient(listOf(CyberSurfaceRaised, CyberSurfaceSunken)))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                .pressable(scaleDown = 0.92f, onClick = onOpenSettings)
+        ) {
+            AstraIcon(AstraIconKind.GEAR, iconSize = 16.dp, tint = CyberCyan)
+        }
+    }
+}
+
+/**
+ * Turns protocol-level failures into something a customer can act on.
+ * The raw detail ("handshake timeout", "connection refused") means nothing to a paying user,
+ * so each known cause gets a suggestion instead.
+ */
+private fun friendlyTunnelError(detail: String): String {
+    val d = detail.lowercase()
+    return when {
+        detail.isBlank() -> "Проверьте соединение и попробуйте ещё раз"
+        d.contains("timeout") || d.contains("таймаут") -> "Сервер не отвечает — попробуйте другую локацию"
+        d.contains("refused") || d.contains("unreachable") || d.contains("нет сети") ->
+            "Сервер недоступен — проверьте интернет или смените локацию"
+        d.contains("quota") || d.contains("traffic") || d.contains("лимит") ->
+            "Закончился трафик по тарифу — продлите подписку"
+        d.contains("expired") || d.contains("истек") -> "Подписка истекла — продлите доступ"
+        d.contains("auth") || d.contains("unauthorized") || d.contains("ключ") ->
+            "Ключ не подошёл — вставьте актуальный sub_… из бота"
+        else -> "Не удалось подключиться — попробуйте другую локацию"
+    }
+}
+
+@Composable
+private fun TunnelDashboardTab(
+    tunnelStats: TunnelRuntimeStats,
+    selectedNode: VpnNodeItem?,
+    manifest: SubscriptionManifest?,
+    livePingMs: Int?,
+    nodeCount: Int,
+    onOpenRenew: () -> Unit,
+    onOpenSupport: () -> Unit,
+    transportMode: String,
+    rxHistory: List<Long>,
+    txHistory: List<Long>,
+    quotaUsedBytes: Long,
+    quotaLimitBytes: Long,
+    quotaResetAt: String,
+    planName: String,
+    planIsTrial: Boolean,
+    isSyncing: Boolean,
+    onTogglePower: () -> Unit,
+    onChangeTransport: (String) -> Unit,
+    onOpenLocations: () -> Unit,
+    onCopyIp: () -> Unit,
+    onRefreshSubscription: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onScanQr: () -> Unit
+) {
+    val context = LocalContext.current
+    val isConnected = tunnelStats.state == "CONNECTED"
+    val isConnecting = tunnelStats.state == "CONNECTING"
+    val isError = tunnelStats.state == "ERROR"
+
+    val expiresAt = manifest?.expiresAt.orEmpty()
+    val hasExpiry = SubscriptionExpiry.parse(expiresAt) != null
+    val expired = hasExpiry && SubscriptionExpiry.isExpired(expiresAt)
+    val daysLeft = if (hasExpiry) SubscriptionExpiry.daysLeft(expiresAt) else null
+    // Warn a week ahead: a monthly plan now gives the client two weekends to act instead of one.
+    val expiringSoon = daysLeft != null && daysLeft >= 0L && daysLeft <= 7L
+
+    val assignedIp = tunnelStats.detail.substringBefore(" ").takeIf { it.count { ch -> ch == '.' } == 3 && isConnected }
+
+    // First launch with no key: the dashboard would be a dead end (grey timer, orb that
+    // silently bounces to Profile). Show one clear call to action instead.
+    val needsOnboarding = manifest == null && !isConnected && !isConnecting
+
+    // Hero content cross-fades instead of snapping when the tunnel changes state
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        StatusPill(
+            isConnected = isConnected,
+            isConnecting = isConnecting,
+            isError = isError,
+            serverSilenceSec = tunnelStats.serverSilenceSec
+        )
+
+        if (needsOnboarding) {
+            Spacer(modifier = Modifier.height(14.dp))
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                highlightBorder = CyberCyan.copy(alpha = 0.45f),
+                contentPadding = 16.dp
+            ) {
+                Text(
+                    "Один шаг до подключения",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "Вставьте ключ из Telegram-бота (начинается с sub_) или нажмите «QR-код». Адрес сервера уже вшит — вводить его не нужно.",
+                    color = CyberTextMuted,
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                // Two different doors, not the same one twice. Both buttons used to call
+                // onOpenQr, so «QR-код» silently dropped the user on the Profile screen and
+                // did nothing else — the most common first-launch confusion there is.
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onOpenProfile,
+                        colors = ButtonDefaults.buttonColors(containerColor = CyberEmeraldBright),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            "Ввести ключ",
+                            color = Color(0xFF041019),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onScanQr,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            "QR-код",
+                            color = CyberCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        AnimatedContent(
+            targetState = when {
+                isError -> "Ошибка соединения"
+                isConnected && selectedNode != null -> "Ваш IP скрыт"
+                isConnected -> "Соединение защищено"
+                isConnecting -> "Устанавливаем туннель…"
+                else -> "VPN выключен"
+            },
+            transitionSpec = {
+                (fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 6 })
+                    .togetherWith(fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 8 })
+            },
+            label = "heroTitle"
+        ) { title ->
+            Text(
+                text = title,
+                color = if (isConnected) Color.White else Color(0xFFDCE5F2),
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.4).sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        Spacer(modifier = Modifier.height(3.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AstraIcon(
+                kind = AstraIconKind.GLOBE,
+                iconSize = 11.dp,
+                tint = if (isConnected) CyberCyan else CyberTextDim
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = when {
+                    isError -> friendlyTunnelError(tunnelStats.detail)
+                    isConnecting -> "Пожалуйста, подождите"
+                    isConnected -> {
+                        val ping = livePingMs ?: selectedNode?.latencyMs ?: 0
+                        "${selectedNode?.name ?: "Сервер"} · $ping мс"
+                    }
+                    else -> "Нажмите на сферу, чтобы защититься"
+                },
+                color = if (isError) Color(0xFFFCA5A5) else CyberTextMuted,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Big monospace session timer
+        Text(
+            text = formatDurationHms(tunnelStats.uptimeSec),
+            color = if (isConnected) Color.White else Color(0xFF33415C),
+            fontSize = 46.sp,
+            fontWeight = FontWeight.Light,
+            fontFamily = FontFamily.Monospace,
+            letterSpacing = 1.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            text = "ВРЕМЯ ПОДКЛЮЧЕНИЯ",
+            color = CyberTextDim,
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 2.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+
+        Spacer(modifier = Modifier.height(2.dp))
+
+        CyberPowerOrb(
+            isConnected = isConnected,
+            isConnecting = isConnecting,
+            transportLabel = when (transportMode) {
+                "tls" -> "ОБХОД БЛОКИРОВОК"
+                "udp" -> "БЫСТРЫЙ UDP"
+                else -> "АВТО-РЕЖИМ"
+            },
+            onClick = onTogglePower
+        )
+
+        // Subscription lifecycle card (expiry / renew / support) — commercial customers only
+        if (expired || expiringSoon) {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                highlightBorder = if (expired) Color(0x66F87171) else Color(0x66FBBF24),
+                contentPadding = 14.dp
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background((if (expired) CyberRed else CyberAmber).copy(alpha = 0.16f))
+                    ) {
+                        AstraIcon(
+                            kind = if (expired) AstraIconKind.CLOSE else AstraIconKind.CLOCK,
+                            iconSize = 14.dp,
+                            tint = if (expired) CyberRed else CyberAmber
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(9.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (expired) "Подписка истекла" else "Подписка скоро закончится",
+                            color = if (expired) Color(0xFFFCA5A5) else Color(0xFFFCD34D),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = if (expired) {
+                                "Доступ к серверам приостановлен"
+                            } else {
+                                // Sub-day precision matters on the last day, where "0 дней"
+                                // hides the fact that several hours are still left.
+                                "${SubscriptionExpiry.humanLeftPrecise(expiresAt)} · до ${SubscriptionExpiry.humanDate(expiresAt)}"
+                            },
+                            color = CyberTextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onOpenRenew,
+                        colors = ButtonDefaults.buttonColors(containerColor = CyberEmeraldBright),
+                        shape = RoundedCornerShape(13.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            "Продлить",
+                            color = Color(0xFF041019),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenSupport,
+                        shape = RoundedCornerShape(13.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            "Поддержка",
+                            color = CyberCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        // Selected server card (tap → Locations)
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pressable(scaleDown = 0.98f, haptic = false, onClick = onOpenLocations),
+            highlightBorder = if (isConnected) Color(0x5534D399) else CyberGlassBorder,
+            contentPadding = 13.dp
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x14FFFFFF))
+                            .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(12.dp))
+                    ) {
+                        Text(
+                            text = countryCodeToFlag(selectedNode?.countryCode ?: "NL"),
+                            fontSize = 19.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(11.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = selectedNode?.name ?: "Выбрать сервер",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (selectedNode != null) {
+                                val ping = livePingMs ?: selectedNode.latencyMs
+                                val load = selectedNode.loadPercent
+                                val quality = when {
+                                    ping <= 60 -> "Оптимальный"
+                                    ping <= 140 -> "Хороший"
+                                    else -> "Высокий пинг"
+                                }
+                                "$ping мс · $quality · $load%"
+                            } else {
+                                "Нажмите, чтобы выбрать"
+                            },
+                            color = CyberTextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (selectedNode != null) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "${livePingMs ?: selectedNode.latencyMs}",
+                            color = CyberEmeraldBright,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "PING",
+                            color = CyberTextDim,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                AstraIcon(AstraIconKind.CHEVRON_RIGHT, iconSize = 15.dp, tint = CyberTextDim)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(9.dp))
+
+        // Quick actions — new: copy IP, refresh subscription, one-tap QR/connect link
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            QuickActionChip(
+                icon = AstraIconKind.COPY,
+                label = "IP",
+                accent = CyberCyan,
+                enabled = assignedIp != null,
+                modifier = Modifier.weight(1f),
+                onClick = onCopyIp
+            )
+            QuickActionChip(
+                icon = AstraIconKind.REFRESH,
+                label = if (isSyncing) "Обновление" else "Обновить",
+                accent = CyberEmeraldBright,
+                loading = isSyncing,
+                modifier = Modifier.weight(1.15f),
+                onClick = onRefreshSubscription
+            )
+            QuickActionChip(
+                icon = AstraIconKind.QR,
+                label = "QR-код",
+                accent = CyberBlue,
+                modifier = Modifier.weight(1.1f),
+                onClick = onScanQr
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Transport selector
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(15.dp))
+                .background(Color(0xF00A1122))
+                .border(1.dp, Color(0x1F94A3B8), RoundedCornerShape(15.dp))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(
+                Triple("auto", "Авто", AstraIconKind.BOLT),
+                Triple("udp", "Быстрый", AstraIconKind.GAUGE),
+                Triple("tls", "Обход", AstraIconKind.SHIELD)
+            ).forEach { (mode, label, icon) ->
+                val active = transportMode == mode
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            if (active) Brush.horizontalGradient(listOf(Color(0xFF0E7490), Color(0xFF0284C7)))
+                            else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                        )
+                        .pressable(scaleDown = 0.95f, onClick = { onChangeTransport(mode) })
+                        .padding(vertical = 9.dp)
+                ) {
+                    AstraIcon(
+                        kind = icon,
+                        iconSize = 12.dp,
+                        tint = if (active) Color.White else CyberTextMuted
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = label,
+                        color = if (active) Color.White else CyberTextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Live speed tiles
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            SpeedTile(
+                label = "Загрузка",
+                speedLabel = formatSpeedCompact(tunnelStats.rxBps),
+                peakLabel = "Пик: ${formatSpeedCompact(rxHistory.maxOrNull() ?: 0L)}",
+                accent = CyberEmeraldBright,
+                icon = AstraIconKind.ARROW_DOWN,
+                samples = rxHistory,
+                modifier = Modifier.weight(1f)
+            )
+            SpeedTile(
+                label = "Отдача",
+                speedLabel = formatSpeedCompact(tunnelStats.txBps),
+                peakLabel = "Пик: ${formatSpeedCompact(txHistory.maxOrNull() ?: 0L)}",
+                accent = CyberCyan,
+                icon = AstraIconKind.ARROW_UP,
+                samples = txHistory,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(9.dp))
+
+        SessionSummaryCard(
+            uptimeSec = tunnelStats.uptimeSec,
+            rxBytes = tunnelStats.rxBytes,
+            txBytes = tunnelStats.txBytes,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        // Monthly quota on the dashboard stays deliberately short — the full customer dossier
+        // (plan, expiry, devices, key) lives in the Profile tab.
+        if (planName.isNotBlank() || quotaLimitBytes > 0L) {
+            Spacer(modifier = Modifier.height(9.dp))
+            TrafficQuotaCard(
+                usedBytes = quotaUsedBytes,
+                limitBytes = quotaLimitBytes,
+                resetAtIso = quotaResetAt,
+                isTrial = planIsTrial,
+                modifier = Modifier.fillMaxWidth(),
+                onUpgrade = onOpenRenew
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Trust footer
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(bottom = 6.dp)
+        ) {
+            AstraIcon(AstraIconKind.LOCK, iconSize = 11.dp, tint = CyberTextDim)
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = "X25519 · AES-256-GCM · ${if (isConnected) tunnelStats.transport.uppercase().ifBlank { "UDP" } else "UDP / TLS 1.3"}",
+                color = CyberTextDim,
+                fontSize = 9.5.sp,
+                letterSpacing = 0.4.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun LocationsTab(
+    labServer: String?,
+    onSelectLabServer: (String) -> Unit,
+    manifest: SubscriptionManifest?,
+    hasKey: Boolean,
+    selectedNode: VpnNodeItem?,
+    isSyncing: Boolean,
+    pingResults: Map<String, Int>,
+    isPinging: Boolean,
+    onMeasurePing: () -> Unit,
+    onRefresh: () -> Unit,
+    onSelectNode: (VpnNodeItem) -> Unit,
+    onGoToProfile: () -> Unit,
+    onQuickConnect: (String) -> Unit
+) {
+    var quickKey by remember { mutableStateOf("") }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Страны и серверы",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    "Выберите сервер — пинг измеряется с вашего телефона",
+                    color = CyberTextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onMeasurePing, enabled = !isPinging) {
+                    Text(
+                        if (isPinging) "Замер…" else "Пинг",
+                        color = CyberCyan,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                TextButton(onClick = onRefresh, enabled = !isSyncing) {
+                    Text(
+                        if (isSyncing) "…" else "Обновить",
+                        color = CyberCyan,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (labServer != null) {
+            Text("Выберите источник сервера", color = CyberTextMuted, fontSize = 12.sp)
+            Spacer(modifier = Modifier.height(6.dp))
+            for ((id, title) in listOf("main" to "Основной сервер AstraVPN", "github" to "GitHub демо-сервер")) {
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = !isSyncing) { onSelectLabServer(id) },
+                    highlightBorder = if (labServer == id) CyberCyan else CyberGlassBorder
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(title, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        if (labServer == id) Text("Выбран", color = CyberCyan, fontSize = 11.sp)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+
+        val nodes = manifest?.nodes.orEmpty()
+        if (nodes.isEmpty()) {
+            // Distinguish three genuinely different situations. Showing "подписка не подключена"
+            // while a valid key was already stored made the app look broken: the tunnel was up
+            // and the server list simply had not been fetched yet.
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = if (hasKey) "Список серверов не загружен" else "Подписка ещё не подключена",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (hasKey) {
+                        if (isSyncing) "Запрашиваем список у сервера…"
+                        else "Ключ сохранён, но сервер не ответил. Нажмите «Обновить» или проверьте связь."
+                    } else {
+                        "Вставьте ключ доступа из Telegram-бота — список стран появится здесь же."
+                    },
+                    color = CyberTextMuted,
+                    fontSize = 13.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                // Inline key entry: without it the user has to bounce to «Профиль» and back,
+                // which on a first install is exactly where people give up.
+                OutlinedTextField(
+                    value = quickKey,
+                    onValueChange = { quickKey = it },
+                    label = { Text("Ключ доступа (sub_…)", fontSize = 11.sp) },
+                    singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Go,
+                        autoCorrect = false,
+                        capitalization = KeyboardCapitalization.None
+                    ),
+                    keyboardActions = KeyboardActions(onGo = { onQuickConnect(quickKey) }),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onQuickConnect(quickKey) },
+                        enabled = quickKey.isNotBlank() && !isSyncing,
+                        colors = ButtonDefaults.buttonColors(containerColor = CyberEmeraldBright),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            if (isSyncing) "Подключение…" else "Подключить",
+                            color = Color(0xFF041019),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onGoToProfile,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            "Все настройки",
+                            color = CyberCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(nodes, key = { it.id }) { node ->
+                    val isSelected = selectedNode?.id == node.id
+                    val ping = pingResults[node.id] ?: node.latencyMs
+                    val pingColor = when {
+                        ping <= 45 -> CyberEmeraldBright
+                        ping <= 100 -> CyberCyan
+                        else -> Color(0xFFFBBF24)
+                    }
+                    GlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectNode(node) },
+                        highlightBorder = if (isSelected) CyberCyan else CyberGlassBorder
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Text(countryCodeToFlag(node.countryCode), fontSize = 30.sp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        node.name,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        if (node.region.isBlank()) "Загрузка ${node.loadPercent}%" else "${node.region} · Загрузка ${node.loadPercent}%",
+                                        color = CyberTextMuted,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    "$ping мс",
+                                    color = pingColor,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                when {
+                                    isSelected -> Text(
+                                        "Выбран",
+                                        color = CyberCyan,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    node.id == manifest?.recommendedNodeId -> Text(
+                                        "Рекомендуем",
+                                        color = CyberEmeraldBright,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileAndSettingsTab(
+    controlPlaneUrl: String,
+    subToken: String,
+    currentDeviceName: String,
+    manifest: SubscriptionManifest?,
+    activeServerLabel: String = "",
+    activeTransportLabel: String = "",
+    isSyncing: Boolean,
+    onUrlChange: (String) -> Unit,
+    onTokenChange: (String) -> Unit,
+    onScanQr: () -> Unit,
+    onActivateSub: () -> Unit,
+    onActivateKey: (String?, String) -> Unit,
+    onConnectLiveCloudDemo: () -> Unit,
+    onResetDevices: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val context = LocalContext.current
+    // Only worth showing when the build ships no server of its own. With a baked default
+    // (a normal customer build) the field would just be one more thing to misunderstand.
+    var showAdvanced by remember { mutableStateOf(controlPlaneUrl.isBlank()) }
+    var showLegal by remember { mutableStateOf(false) }
+
+    val expiresAt = manifest?.expiresAt.orEmpty()
+    val hasExpiry = SubscriptionExpiry.parse(expiresAt) != null
+    val expired = hasExpiry && SubscriptionExpiry.isExpired(expiresAt)
+
+    fun applyPastedKey(vararg sources: String?) {
+        val raw = sources.firstNotNullOfOrNull { it?.trim()?.takeIf { v -> v.isNotBlank() } } ?: return
+        var host: String? = null
+        var tok = raw
+        if (raw.startsWith("astravpn://", ignoreCase = true)) {
+            val parsed = Uri.parse(raw)
+            host = parsed.getQueryParameter("server") ?: parsed.getQueryParameter("host")
+            tok = parsed.getQueryParameter("token") ?: parsed.getQueryParameter("key") ?: parsed.getQueryParameter("sub") ?: ""
+        } else if (raw.startsWith("http://") || raw.startsWith("https://")) {
+            // Support «https://vpn.example.com/sub_xxx» links straight from the bot
+            runCatching {
+                val uri = Uri.parse(raw)
+                val segments = uri.pathSegments
+                val tokenIdx = segments.indexOfLast { it.startsWith("sub_") || it.startsWith("astra") }
+                if (tokenIdx >= 0 && segments.size > tokenIdx) {
+                    tok = segments[tokenIdx]
+                    host = uri.scheme + "://" + uri.host + (if (uri.port > 0) ":" + uri.port else "")
+                }
+            }
+        } else {
+            parseDeepLinkOrToken(raw) { h, t -> host = h; tok = t }
+        }
+        // Persist immediately: activating can fail (server unreachable, bad key) and the
+        // typed value must survive that failure.
+        if (host != null) onUrlChange(host!!)
+        onTokenChange(tok)
+        if (tok.isNotBlank()) onActivateKey(host, tok)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Full customer dossier: plan, remaining time, traffic, devices, IP, server, key.
+        // This is the single place that answers "what exactly do I have?".
+        CustomerFactsCard(
+            manifest = manifest,
+            planName = manifest?.planName.orEmpty(),
+            isTrial = manifest?.planIsTrial == true,
+            serverLabel = activeServerLabel,
+            transportLabel = activeTransportLabel,
+            modifier = Modifier.fillMaxWidth(),
+            onCopyIp = {
+                val ip = manifest?.assignedIp.orEmpty()
+                if (ip.isNotBlank()) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("AstraVPN IP", ip))
+                }
+            },
+            onResetDevices = onResetDevices,
+            resetEnabled = !isSyncing
+        )
+
+
+        // One-field customer login: key from the bot, or QR, or manual server
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Text("Вход по ключу доступа", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                "Ключ приходит от Telegram-бота вместе со ссылкой на подключение",
+                color = CyberTextMuted,
+                fontSize = 11.sp
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedTextField(
+                value = subToken,
+                onValueChange = onTokenChange,
+                label = { Text("Ключ доступа или ссылка из бота", fontSize = 12.sp) },
+                singleLine = true,
+                // Keys are lowercase ASCII (sub_…): turn off autocorrect/autocapitalisation so
+                // Android never rewrites or "helpfully" fixes what was typed, and never turn
+                // the field into a password box that hides where the error is.
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrect = false,
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.Done
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { applyPastedKey(readClipboardText(context)) },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        "📋 Вставить",
+                        color = CyberCyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                OutlinedButton(
+                    onClick = onScanQr,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        "📷 QR-код",
+                        color = CyberCyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Button(
+                onClick = onActivateSub,
+                enabled = !isSyncing,
+                colors = ButtonDefaults.buttonColors(containerColor = CyberCyan),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isSyncing) "Проверяем ключ…" else "Активировать подписку",
+                    color = Color(0xFF041019),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            TextButton(
+                onClick = { showAdvanced = !showAdvanced },
+                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (showAdvanced) "Скрыть адрес сервера" else "Другой сервер вручную",
+                    color = CyberTextMuted,
+                    fontSize = 11.sp
+                )
+            }
+            if (showAdvanced) {
+                OutlinedTextField(
+                    value = controlPlaneUrl,
+                    onValueChange = onUrlChange,
+                    label = { Text("Адрес сервера (https://vpn.example.com)", fontSize = 12.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrect = false,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "Обычно менять не нужно: адрес подставляется сам из ключа или из сборки.",
+                    color = CyberTextMuted,
+                    fontSize = 11.sp
+                )
+            }
+
+            // Demo-only escape hatch — never rendered in the commercial (customer) build
+            if (!BuildConfig.IS_COMMERCIAL) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onConnectLiveCloudDemo,
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "🌐 Подключить GitHub демо-сервер",
+                        color = CyberEmeraldBright,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        // Settings moved to its own screen (gear in the top bar) so the switches, transport
+        // picker and key fields live in one place instead of being split across tabs.
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0x14FFFFFF))
+                    .clickable(onClick = onOpenSettings)
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AstraIcon(AstraIconKind.GEAR, iconSize = 15.dp, tint = CyberCyan)
+                    Spacer(modifier = Modifier.width(9.dp))
+                    Column {
+                        Text(
+                            "Все настройки",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            "Транспорт, Kill Switch, автозапуск, обход, ключ, сервер",
+                            color = CyberTextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                AstraIcon(AstraIconKind.CHEVRON_RIGHT, iconSize = 13.dp, tint = CyberTextDim)
+            }
+        }
+    }
+
+    if (showLegal) {
+        LegalDialog(
+            privacyUrl = manifest?.privacyUrl.orEmpty(),
+            onDismiss = { showLegal = false }
+        )
+    }
+}
+
+@Composable
+private fun LegalDialog(privacyUrl: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0B1222),
+        title = { Text("Документы сервиса", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "AstraVPN не сохраняет историю посещений, содержимое трафика и не передаёт данные третьим лицам. " +
+                        "Для работы сервиса обрабатываются только технические данные: ключ подписки, модель устройства " +
+                        "и объём переданного трафика.",
+                    color = CyberTextMuted,
+                    fontSize = 12.sp
+                )
+                Text(
+                    "Оплачивая подписку, вы соглашаетесь с условиями публичной оферты: услуга оказывается до конца " +
+                        "оплаченного периода, возврат возможен в течение 24 часов, если сервис не работал.",
+                    color = CyberTextMuted,
+                    fontSize = 12.sp
+                )
+                if (privacyUrl.isNotBlank()) {
+                    TextButton(onClick = { openExternalUrl(context, privacyUrl) }) {
+                        Text("Открыть полный текст на сайте", color = CyberCyan, fontSize = 12.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Понятно", color = CyberCyan) }
+        }
+    )
+}
+
+@Composable
+private fun CyberBottomNavBar(
+    currentTab: BottomTab,
+    locationsCount: Int,
+    hasSubscription: Boolean,
+    onSelectTab: (BottomTab) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = 28.dp,
+                shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                clip = false,
+                ambientColor = CyberCyan.copy(alpha = 0.25f),
+                spotColor = CyberCyan.copy(alpha = 0.45f)
+            )
+            .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xF20C1628), Color(0xFA070C18))))
+            .drawWithContent {
+                drawContent()
+                // hairline highlight along the top edge
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.20f),
+                            Color.Transparent
+                        )
+                    ),
+                    start = Offset(0f, 1f),
+                    end = Offset(size.width, 1f),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BottomTab.entries.forEach { tab ->
+                val selected = currentTab == tab
+                val accent = if (selected) CyberCyan else CyberTextMuted
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (selected) {
+                                Brush.verticalGradient(listOf(CyberCyan.copy(alpha = 0.16f), Color.Transparent))
+                            } else {
+                                Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                            }
+                        )
+                        .pressable(scaleDown = 0.94f, onClick = { onSelectTab(tab) })
+                        .padding(vertical = 6.dp)
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        AstraIcon(
+                            kind = tab.icon,
+                            iconSize = 20.dp,
+                            tint = accent,
+                            strokeWidth = if (selected) 2.2.dp else 1.8.dp
+                        )
+                        val badge = when (tab) {
+                            BottomTab.LOCATIONS -> locationsCount
+                            else -> 0
+                        }
+                        if (badge > 0) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .offset(x = 8.dp, y = (-5).dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) CyberCyan else CyberSurfaceRaised)
+                                    .border(1.dp, Color(0x33FFFFFF), CircleShape)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = "$badge",
+                                    color = if (selected) Color(0xFF041019) else CyberCyan,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (tab == BottomTab.PROFILE && hasSubscription) {
+                            AstraIcon(
+                                kind = AstraIconKind.CHECK,
+                                iconSize = 8.dp,
+                                tint = CyberEmeraldBright,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.offset(x = 9.dp, y = (-6).dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = tab.title,
+                        color = accent,
+                        fontSize = 10.5.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    // selection indicator
+                    Box(
+                        modifier = Modifier
+                            .width(if (selected) 16.dp else 0.dp)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (selected) CyberCyan else Color.Transparent)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun startVpnService(
+    context: Context,
+    astraUri: String,
+    transportMode: String,
+    killSwitch: Boolean,
+    excludedApps: Set<String>,
+    splitAllowlist: Boolean = false
+) {
+    // The stealth WebSocket endpoint comes from the signed manifest. Read it here so every
+    // entry point (main button, node picker, auto-reconnect, quick tile) gets it for free.
+    val wsEndpoint = runCatching { ClientPreferences(context).cachedWsEndpoint }.getOrDefault("")
+    val intent = Intent(context, AstraVpnService::class.java).apply {
+        action = AstraVpnService.ACTION_CONNECT
+        putExtra(AstraVpnService.EXTRA_ASTRA_URI, astraUri)
+        putExtra(AstraVpnService.EXTRA_TRANSPORT_MODE, transportMode)
+        putExtra(AstraVpnService.EXTRA_WS_ENDPOINT, wsEndpoint)
+        putExtra(AstraVpnService.EXTRA_KILL_SWITCH, killSwitch)
+        putStringArrayListExtra(AstraVpnService.EXTRA_SPLIT_APPS, ArrayList(excludedApps))
+        putExtra(AstraVpnService.EXTRA_SPLIT_ALLOWLIST, splitAllowlist)
+    }
+    context.startForegroundService(intent)
+}
+
+/**
+ * Single settings screen, opened from the gear in the top bar.
+ *
+ * Previously the switches lived in Profile, the transport picker on the Tunnel tab and the key
+ * fields in Profile, so changing "how the app behaves" meant hunting across three tabs.
+ */
+@Composable
+private fun SettingsScreen(
+    controlPlaneUrl: String,
+    subToken: String,
+    currentDeviceName: String,
+    manifest: SubscriptionManifest?,
+    killSwitchEnabled: Boolean,
+    autoStartEnabled: Boolean,
+    excludedAppsCount: Int,
+    transportMode: String,
+    isSyncing: Boolean,
+    onClose: () -> Unit,
+    onUrlChange: (String) -> Unit,
+    onTokenChange: (String) -> Unit,
+    onScanQr: () -> Unit,
+    onActivateSub: () -> Unit,
+    onResetDevices: () -> Unit,
+    onToggleKillSwitch: (Boolean) -> Unit,
+    onToggleAutoStart: (Boolean) -> Unit,
+    onOpenSplitApps: () -> Unit,
+    onChangeTransport: (String) -> Unit,
+    onOpenSupport: () -> Unit,
+    onOpenRenew: () -> Unit,
+    onOpenLegal: () -> Unit,
+    onLogout: () -> Unit
+) {
+    val context = LocalContext.current
+    var showManualServer by remember { mutableStateOf(controlPlaneUrl.isNotBlank()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AstraIcon(AstraIconKind.GEAR, iconSize = 18.dp, tint = CyberCyan)
+                Spacer(modifier = Modifier.width(9.dp))
+                Text("Настройки", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+            TextButton(onClick = onClose) {
+                Text("Готово", color = CyberCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        SettingsSectionTitle("СОЕДИНЕНИЕ")
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Text("Режим транспорта", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "«Авто»: UDP → TLS → WebSocket, если сеть режет предыдущий канал (до ~17 с)",
+                color = CyberTextMuted,
+                fontSize = 11.sp
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    Triple("auto", "Авто", AstraIconKind.BOLT),
+                    Triple("udp", "Быстрый", AstraIconKind.GAUGE),
+                    Triple("tls", "Обход", AstraIconKind.SHIELD)
+                ).forEach { (mode, label, icon) ->
+                    val active = transportMode == mode
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(
+                                if (active) Brush.horizontalGradient(listOf(Color(0xFF0E7490), Color(0xFF0284C7)))
+                                else Brush.horizontalGradient(listOf(Color(0x14FFFFFF), Color(0x14FFFFFF)))
+                            )
+                            .pressable(scaleDown = 0.95f, onClick = { onChangeTransport(mode) })
+                            .padding(vertical = 9.dp)
+                    ) {
+                        AstraIcon(icon, iconSize = 12.dp, tint = if (active) Color.White else CyberTextMuted)
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            label,
+                            color = if (active) Color.White else CyberTextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            SettingsSwitchRow(
+                title = "Kill Switch и автореконнект",
+                subtitle = "Защита от утечки IP и переключение Wi-Fi ↔ LTE",
+                checked = killSwitchEnabled,
+                accent = CyberEmeraldBright,
+                onChange = onToggleKillSwitch
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            SettingsSwitchRow(
+                title = "Автозапуск и плитка в шторке",
+                subtitle = "Поднимать VPN при включении телефона",
+                checked = autoStartEnabled,
+                accent = CyberCyan,
+                onChange = onToggleAutoStart
+            )
+        }
+
+        SettingsSectionTitle("МАРШРУТИЗАЦИЯ")
+        SettingsNavRow(
+            title = "Обход блокировок",
+            subtitle = "Банки, Госуслуги, такси и маркетплейсы — напрямую",
+            value = "$excludedAppsCount прил.",
+            onClick = onOpenSplitApps
+        )
+
+        SettingsSectionTitle("ПОДПИСКА")
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Text("Ключ доступа", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Ключ приходит от Telegram-бота вместе со ссылкой на подключение",
+                color = CyberTextMuted,
+                fontSize = 11.sp
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = subToken,
+                onValueChange = onTokenChange,
+                label = { Text("Ключ доступа или ссылка", fontSize = 12.sp) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrect = false,
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.Done
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        val text = readClipboardText(context)
+                        if (!text.isNullOrBlank()) onTokenChange(text.trim())
+                    },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                ) {
+                    Text("📋 Вставить", color = CyberCyan, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = onScanQr,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                ) {
+                    Text("📷 QR-код", color = CyberCyan, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Button(
+                onClick = onActivateSub,
+                enabled = !isSyncing,
+                colors = ButtonDefaults.buttonColors(containerColor = CyberCyan),
+                shape = RoundedCornerShape(13.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (isSyncing) "Активация…" else "Активировать подписку",
+                    color = Color(0xFF04121B),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            if (manifest != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Устройства: ${manifest.devicesUsed} из ${manifest.maxDevices}",
+                        color = CyberTextMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    TextButton(
+                        onClick = onResetDevices,
+                        enabled = !isSyncing,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            "Отвязать чужие",
+                            color = CyberCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
+        SettingsSectionTitle("СЕРВЕР")
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showManualServer = !showManualServer },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (showManualServer) "Скрыть ручной ввод" else "Указать сервер вручную",
+                    color = CyberCyan,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                AstraIcon(
+                    if (showManualServer) AstraIconKind.CHECK else AstraIconKind.CHEVRON_RIGHT,
+                    iconSize = 13.dp,
+                    tint = CyberCyan
+                )
+            }
+            if (showManualServer) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = controlPlaneUrl,
+                    onValueChange = onUrlChange,
+                    label = { Text("Адрес сервера", fontSize = 12.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrect = false,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                "Устройство: $currentDeviceName",
+                color = Color(0xFF475569),
+                fontSize = 10.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        SettingsSectionTitle("ПОМОЩЬ")
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            SettingsNavRow(
+                title = "Поддержка",
+                subtitle = "Написать нам в Telegram",
+                onClick = onOpenSupport
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsNavRow(
+                title = "Продлить подписку",
+                subtitle = "Оплата и смена тарифа",
+                onClick = onOpenRenew
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsNavRow(
+                title = "Документы",
+                subtitle = "Политика конфиденциальности и оферта",
+                onClick = onOpenLegal
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onLogout,
+                shape = RoundedCornerShape(13.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "Выйти из аккаунта",
+                    color = Color(0xFFFCA5A5),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun SettingsSectionTitle(text: String) {
+    Text(
+        text = text,
+        color = CyberTextMuted,
+        fontSize = 9.5.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.2.sp,
+        modifier = Modifier.padding(top = 4.dp, start = 4.dp)
+    )
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    accent: Color,
+    onChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(subtitle, color = CyberTextMuted, fontSize = 11.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color(0xFF050811),
+                checkedTrackColor = accent
+            )
+        )
+    }
+}
+
+@Composable
+private fun SettingsNavRow(
+    title: String,
+    subtitle: String,
+    value: String = "",
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0x14FFFFFF))
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(subtitle, color = CyberTextMuted, fontSize = 11.sp)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (value.isNotBlank()) {
+                Text(
+                    value,
+                    color = CyberCyan,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            AstraIcon(AstraIconKind.CHEVRON_RIGHT, iconSize = 13.dp, tint = CyberTextDim)
+        }
+    }
+}

@@ -1,0 +1,35 @@
+services:
+  astravpn:
+    build: .
+    container_name: astravpn-server
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+    ports:
+      - "8080:8080/tcp"
+      - "8443:8443/tcp"
+      - "51820:51820/udp"
+    volumes:
+      - ./data:/app/data
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: astravpn-caddy
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - ASTRA_DOMAIN=${ASTRA_DOMAIN:-localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - astravpn
+
+volumes:
+  caddy_data:
+  caddy_config:

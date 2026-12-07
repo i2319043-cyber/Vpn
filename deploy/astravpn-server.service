@@ -1,0 +1,27 @@
+[Unit]
+Description=AstraVPN Control Plane & Primary Tunnel Node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/astravpn
+# Where /download/<name>.apk is served from. Set explicitly rather than relying on the code
+# default ("downloads" relative to WorkingDirectory): publish-apk.sh writes to this exact
+# path, and the two agreeing by accident is not something to bet the update loop on.
+Environment=ASTRAVPN_DOWNLOAD_DIR=/opt/astravpn/downloads
+ExecStartPre=/opt/astravpn/scripts/enable-nat.sh 10.8.0.0/24
+ExecStart=/opt/astravpn/bin/vpn-server \
+  --http 127.0.0.1:8080 \
+  --udp 0.0.0.0:51820 \
+  --tls 0.0.0.0:8443 \
+  --tls-cert /opt/astravpn/data/tls/fullchain.pem \
+  --tls-key /opt/astravpn/data/tls/privkey.pem \
+  --data /opt/astravpn/data/astravpn.db
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

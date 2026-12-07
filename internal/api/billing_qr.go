@@ -1,0 +1,216 @@
+package api
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	qrcode "github.com/skip2/go-qrcode"
+
+	"github.com/i2319043-cyber/Vpn/internal/store"
+)
+
+// GenerateQRBase64PNG encodes any text (such as subscription token or astra:// URI) into a PNG data URL.
+func GenerateQRBase64PNG(content string) (string, error) {
+	pngBytes, err := qrcode.Encode(content, qrcode.Medium, 240)
+	if err != nil {
+		return "", err
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes), nil
+}
+
+func (s *Server) handlePeerQRPNG(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	p, err := s.store.GetPeer(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	// Encode deep-link payload understood by the Android QR scanner: astra-sub://<host>/sub_<token>
+	qrPayload := fmt.Sprintf("astra-sub://%s/%s", r.Host, p.SubscriptionToken)
+	if r.URL.Query().Get("mode") == "uri" {
+		if cfg, err := s.store.ExportClientProfile(id); err == nil {
+			if uri, err := cfg.ToAstraURI(); err == nil {
+				qrPayload = uri
+			}
+		}
+	}
+
+	pngBytes, err := qrcode.Encode(qrPayload, qrcode.Medium, 280)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pngBytes)
+}
+
+func (s *Server) handleBillingPlans(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"plans": store.DefaultTariffPlans(),
+	})
+}
+
+func (s *Server) handleBotUserStatus(w http.ResponseWriter, r *http.Request) {
+	var tgID int64
+	_, _ = fmt.Sscanf(r.URL.Query().Get("telegram_id"), "%d", &tgID)
+	if tgID == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "telegram_id query parameter required"})
+		return
+	}
+	p, found := s.store.GetPeerByTelegramID(tgID)
+	if !found {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"has_subscription": false,
+			"plans":            store.DefaultTariffPlans(),
+		})
+		return
+	}
+	qrDataURL, _ := GenerateQRBase64PNG(p.SubscriptionToken)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"has_subscription": true,
+		"peer":             s.toPeerView(p),
+		"qr_data_url":      qrDataURL,
+		"plans":            store.DefaultTariffPlans(),
+	})
+}
+
+func (s *Server) handleBotActivateTrial(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TelegramUserID int64  `json:"telegram_user_id"`
+		Username       string `json:"username"`
+		DisplayName    string `json:"display_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
+
+	p, ord, err := s.store.ActivateTelegramTrial(body.TelegramUserID, body.Username, body.DisplayName)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, store.ErrTrialAlreadyUsed) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	qrDataURL, _ := GenerateQRBase64PNG(p.SubscriptionToken)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"peer":        s.toPeerView(p),
+		"order":       ord,
+		"qr_data_url": qrDataURL,
+	})
+}
+
+func (s *Server) handleBotCreateOrder(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TelegramUserID int64  `json:"telegram_user_id"`
+		Username       string `json:"username"`
+		DisplayName    string `json:"display_name"`
+		PlanID         string `json:"plan_id"`
+		Provider       string `json:"provider"` // "yookassa", "cryptobot", "tg_stars"
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
+
+	ord, err := s.store.CreatePaymentOrder(body.TelegramUserID, body.Username, body.DisplayName, body.PlanID, body.Provider)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	// Provide checkout metadata + webhook URL for YooKassa / CryptoBot / Stars
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"order":       ord,
+		"webhook_url": fmt.Sprintf("%s://%s/api/billing/v1/webhook/%s", scheme, r.Host, ord.Provider),
+	})
+}
+
+// handlePaymentWebhook processes payment notifications from YooKassa, CryptoBot, Telegram Stars, or Admin test triggers.
+// Supports HMAC-SHA256 signature verification via `X-Webhook-Signature` when configured in production.
+func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
+	provider := r.PathValue("provider")
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "read body failed"})
+		return
+	}
+
+	settings := s.store.GetSettings()
+	sigHdr := strings.TrimSpace(r.Header.Get("X-Webhook-Signature"))
+	if !s.authOff && settings.WebhookSecret != "" && !s.isAuthenticated(r) {
+		mac := hmac.New(sha256.New, []byte(settings.WebhookSecret))
+		mac.Write(rawBody)
+		expectedHex := hex.EncodeToString(mac.Sum(nil))
+		if !hmac.Equal([]byte(strings.ToLower(sigHdr)), []byte(expectedHex)) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid webhook HMAC signature"})
+			return
+		}
+	}
+
+	// Parse unified or YooKassa/CryptoBot payload structures
+	var payload struct {
+		OrderID string `json:"order_id"`
+		Object  struct {
+			Metadata struct {
+				OrderID string `json:"order_id"`
+			} `json:"metadata"`
+		} `json:"object"`
+		Payload string `json:"payload"` // CryptoBot invoice payload
+	}
+	if err := json.Unmarshal(rawBody, &payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid webhook JSON"})
+		return
+	}
+
+	orderID := payload.OrderID
+	if orderID == "" {
+		orderID = payload.Object.Metadata.OrderID
+	}
+	if orderID == "" {
+		orderID = payload.Payload
+	}
+	if orderID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing order_id in webhook payload"})
+		return
+	}
+
+	peer, ord, err := s.store.CompletePaymentOrder(orderID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+
+	qrDataURL, _ := GenerateQRBase64PNG(peer.SubscriptionToken)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"provider":    provider,
+		"order":       ord,
+		"peer":        s.toPeerView(peer),
+		"qr_data_url": qrDataURL,
+	})
+}
+
+func (s *Server) handleAdminListOrders(w http.ResponseWriter, r *http.Request) {
+	orders, revenueRUB := s.store.ListOrders()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"orders":            orders,
+		"total_revenue_rub": revenueRUB,
+		"plans":             store.DefaultTariffPlans(),
+	})
+}

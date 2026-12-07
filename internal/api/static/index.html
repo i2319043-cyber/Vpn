@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AstraVPN — Control Plane & Admin</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Auth Overlay -->
+  <div id="login-overlay" class="login-overlay hidden">
+    <div class="login-card">
+      <div class="brand-row">
+        <div class="brand-logo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L3 7v6c0 5.25 3.75 10.15 9 11.35C17.25 23.15 21 18.25 21 13V7l-9-5z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <h1>AstraVPN</h1>
+          <p class="muted">Control Plane & Admin Console</p>
+        </div>
+      </div>
+      <form id="login-form">
+        <label class="field-label" for="login-password">Пароль администратора</label>
+        <input id="login-password" type="password" placeholder="По умолчанию: admin" required autocomplete="current-password" />
+        <div id="login-error" class="alert-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-full">Войти в панель</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div class="app-layout">
+    <aside class="sidebar">
+      <div class="brand-row">
+        <div class="brand-logo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L3 7v6c0 5.25 3.75 10.15 9 11.35C17.25 23.15 21 18.25 21 13V7l-9-5z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">AstraVPN</div>
+          <div class="brand-sub">Admin Control Plane</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-tab="dashboard">
+          <span>Обзор и Трафик</span>
+        </button>
+        <button class="nav-item" data-tab="peers">
+          <span>Подписки и Клиенты</span>
+          <span id="nav-peer-badge" class="badge-pill">0</span>
+        </button>
+        <button class="nav-item" data-tab="nodes">
+          <span>Узлы кластера (VPS)</span>
+          <span id="nav-node-badge" class="badge-pill">1</span>
+        </button>
+        <button class="nav-item" data-tab="billing">
+          <span>TG-Бот и Оплаты</span>
+          <span id="nav-order-badge" class="badge-pill">0</span>
+        </button>
+        <button class="nav-item" data-tab="protocol">
+          <span>Протокол и Самотест</span>
+        </button>
+        <button class="nav-item" data-tab="settings">
+          <span>Настройки узла</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="node-health">
+          <span class="pulse-dot"></span>
+          <div>
+            <div id="sb-ifname" class="health-title">TUN активен</div>
+            <div id="sb-udp" class="health-sub">UDP :51820</div>
+          </div>
+        </div>
+        <button id="logout-btn" class="btn btn-ghost btn-sm hidden">Выйти</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h2 id="page-heading">Мониторинг Control Plane</h2>
+          <p id="page-subheading" class="muted">Управление подписками Android-приложения, кластером VPN-нод и шифрованием</p>
+        </div>
+        <div class="topbar-actions">
+          <button id="quick-selftest-btn" class="btn btn-secondary">
+            Проверить туннель (Self-Test)
+          </button>
+          <button id="open-create-peer-btn" class="btn btn-primary">
+            + Новая подписка
+          </button>
+        </div>
+      </header>
+
+      <!-- TAB 1: DASHBOARD -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-label">Активные туннели</div>
+            <div id="stat-active" class="stat-value">0</div>
+            <div id="stat-peers-sub" class="stat-meta">из 0 подписок</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Узлы кластера (VPS)</div>
+            <div id="stat-nodes" class="stat-value">1</div>
+            <div class="stat-meta">Доступные локации в Android-клиенте</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Суммарный трафик</div>
+            <div id="stat-rx" class="stat-value">0 B</div>
+            <div id="stat-tx" class="stat-meta">Отправлено: 0 B</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Выручка / Хранилище</div>
+            <div id="stat-tun" class="stat-value">0 ₽</div>
+            <div id="stat-uptime" class="stat-meta">SQLite WAL · Uptime: 0s</div>
+          </div>
+        </div>
+
+        <div class="two-col-grid">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Пропускная способность в реальном времени</h3>
+                <p class="muted">Живой график шифрованного UDP-потока за последние 60 секунд</p>
+              </div>
+              <div class="legend-row">
+                <span class="legend-item"><i class="dot dot-rx"></i> RX (Upload)</span>
+                <span class="legend-item"><i class="dot dot-tx"></i> TX (Download)</span>
+              </div>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="traffic-canvas" width="760" height="210"></canvas>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Паспорт Primary-узла</h3>
+                <p class="muted">Параметры локального VPN-сервера</p>
+              </div>
+            </div>
+            <div class="kv-list">
+              <div class="kv-row">
+                <span class="kv-key">Публичный Endpoint</span>
+                <code id="info-endpoint">-</code>
+              </div>
+              <div class="kv-row">
+                <span class="kv-key">VPN подсеть (IPv4)</span>
+                <code id="info-subnet">10.8.0.1/24</code>
+              </div>
+              <div class="kv-row">
+                <span class="kv-key">MTU / Obfuscation</span>
+                <code id="info-mtu">1380 / DPI Morphing ON</code>
+              </div>
+              <div class="kv-row">
+                <span class="kv-key">Server X25519 PubKey</span>
+                <code id="info-pubkey" class="truncate-code" title="">-</code>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col-grid">
+          <div class="card">
+            <div class="card-header">
+              <h3>Активные сессии</h3>
+              <span class="muted">Подключённые сейчас клиенты</span>
+            </div>
+            <div id="active-sessions-box" class="table-wrap">
+              <p class="empty-hint">Нет активных подключений. Подключитесь из Клиентского приложения или запустите Self-Test.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Журнал безопасности и событий</h3>
+              <span class="muted">Последние события ядра</span>
+            </div>
+            <div id="events-log-box" class="log-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: PEERS -->
+      <section id="tab-peers" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Подписки пользователей (Android / CLI)</h3>
+              <p class="muted">Выдавайте пользователю короткий <strong>Код подписки (`sub_...`)</strong> — Android-приложение само загрузит список стран и ключи</p>
+            </div>
+            <input id="peer-search" type="search" class="search-input" placeholder="Поиск по имени, токену или IP..." />
+          </div>
+          <div id="peers-table-wrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: CLUSTER NODES -->
+      <section id="tab-nodes" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Кластер VPN-серверов (Масштабирование Data Plane)</h3>
+              <p class="muted">Добавляйте зарубежные VPS-серверы (`cmd/vpn-node`). Все узлы автоматически появятся в списке стран внутри Android-приложения.</p>
+            </div>
+            <button id="open-create-node-btn" class="btn btn-primary">+ Добавить VPS-узел</button>
+          </div>
+          <div id="nodes-table-wrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3.5: BILLING & TELEGRAM BOT -->
+      <section id="tab-billing" class="tab-panel">
+        <div class="two-col-grid">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Интерактивный эмулятор Telegram-бота и Биллинга</h3>
+                <p class="muted">Протестируйте воронку продаж: выдачу 3-дневного Trial, выставление счёта и вебхук оплаты (YooKassa / CryptoBot / Stars)</p>
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div>
+                <label class="field-label">Telegram ID покупателя</label>
+                <input id="sim-tg-id" type="number" value="77001122" />
+              </div>
+              <div>
+                <label class="field-label">Username покупателя</label>
+                <input id="sim-tg-user" type="text" value="alex_android" />
+              </div>
+            </div>
+            <div class="actions-cell" style="margin-top:14px;">
+              <button id="sim-trial-btn" class="btn btn-secondary">🎁 Выдать Trial (3 дня)</button>
+              <button id="sim-order-rub-btn" class="btn btn-primary">💳 Создать заказ 249₽ (ЮKassa)</button>
+              <button id="sim-order-usdt-btn" class="btn btn-secondary">🪙 Создать заказ 2.9 USDT (CryptoBot)</button>
+            </div>
+            <div id="sim-bot-output" style="margin-top:14px;"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Подключение боевого Telegram-бота (`cmd/telegram-bot`)</h3>
+                <p class="muted">Готовый демон продаж уже скомпилирован в <code>./bin/telegram-bot</code></p>
+              </div>
+            </div>
+            <div class="spec-block">
+              <div class="spec-item">
+                <div class="spec-badge">Запуск одной командой</div>
+                <p>Создайте бота в <code>@BotFather</code> и запустите:<br/><code>TELEGRAM_BOT_TOKEN=123:ABC ./bin/telegram-bot --control-url http://127.0.0.1:8080</code></p>
+              </div>
+              <div class="spec-item">
+                <div class="spec-badge">Вебхуки автопродления</div>
+                <p>URL для платёжных шлюзов:<br/><code>POST /api/billing/v1/webhook/{yookassa|cryptobot|tg_stars}</code><br/>При оплате подписка продлевается автоматически (дни суммируются), хранение в транзакционной БД <strong>SQLite WAL</strong>.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>История заказов и платежей</h3>
+            <span id="billing-revenue-label" class="muted">Выручка: 0 ₽</span>
+          </div>
+          <div id="orders-table-wrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: PROTOCOL & DIAGNOSTICS -->
+      <section id="tab-protocol" class="tab-panel">
+        <div class="two-col-grid">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Интерактивный E2E тест туннеля (Dual-Transport: UDP + TLS 1.3)</h3>
+                <p class="muted">Проверьте как основной быстрый UDP-туннель, так и резервный обход блокировок поверх TCP/TLS 1.3</p>
+              </div>
+              <div class="actions-cell">
+                <button id="run-diag-btn" class="btn btn-primary">Тест UDP</button>
+                <button id="run-diag-tls-btn" class="btn btn-secondary">Тест TLS 1.3 Fallback</button>
+              </div>
+            </div>
+            <div id="diag-result-box" class="diag-box">
+              <p class="empty-hint">Нажмите «Запустить тест», чтобы протестировать рукопожатие, AES-256-GCM шифрование и маршрутизацию через TUN-интерфейс прямо сейчас.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Архитектура: Android App + Control Plane + Nodes</h3>
+                <p class="muted">Как масштабируется система</p>
+              </div>
+            </div>
+            <div class="spec-block">
+              <div class="spec-item">
+                <div class="spec-badge">1. Android App (Kotlin Compose + gomobile .aar)</div>
+                <p>Пользователь вводит <code>sub_...</code> токен. Приложение запрашивает <code>GET /api/client/v1/subscription/{token}</code>, показывает список стран и передаёт файловый дескриптор <code>VpnService.Builder.establish()</code> в Go-движок <code>pkg/mobilecore</code>.</p>
+              </div>
+              <div class="spec-item">
+                <div class="spec-badge">2. Socket Protection на Android</div>
+                <p>Внешний UDP-сокет туннеля защищается вызовом <code>VpnService.protect(fd)</code> из Go через интерфейс <code>SocketProtector</code>, исключая петлю маршрутизации при завороте <code>0.0.0.0/0</code>.</p>
+              </div>
+              <div class="spec-item">
+                <div class="spec-badge">3. Горизонтальное масштабирование (`cmd/vpn-node`)</div>
+                <p>Новые страны (NL, DE, US, FI) разворачиваются одной командой <code>vpn-node --agent-token agt_...</code>, синхронизируют список клиентов каждые 5 секунд и отправляют статистику трафика обратно в Control Plane.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: SETTINGS -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="card settings-card">
+          <div class="card-header">
+            <div>
+              <h3>Настройки Primary VPN-узла</h3>
+              <p class="muted">Параметры локального сервера и DNS по умолчанию для клиентских приложений</p>
+            </div>
+          </div>
+          <form id="settings-form" class="form-grid">
+            <div>
+              <label class="field-label">Название локации (отображается в Android-клиенте)</label>
+              <input id="set-name" type="text" required />
+            </div>
+            <div>
+              <label class="field-label">Публичный адрес сервера (IP:PORT для клиентов)</label>
+              <input id="set-endpoint" type="text" placeholder="203.0.113.10:51820" required />
+            </div>
+            <div>
+              <label class="field-label">DNS-серверы (через запятую)</label>
+              <input id="set-dns" type="text" placeholder="1.1.1.1, 8.8.8.8" required />
+            </div>
+            <div>
+              <label class="field-label">MTU туннеля (1200–1500)</label>
+              <input id="set-mtu" type="number" min="1200" max="1500" required />
+            </div>
+            <div class="checkbox-row">
+              <input id="set-obf" type="checkbox" />
+              <label for="set-obf">Включить DPI-обфускацию и морфинг размеров пакетов по умолчанию</label>
+            </div>
+            <div>
+              <label class="field-label">Новый пароль администратора (оставьте пустым, чтобы не менять)</label>
+              <input id="set-password" type="password" placeholder="Новый пароль..." autocomplete="new-password" />
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">Сохранить настройки</button>
+              <span id="settings-saved-msg" class="save-toast hidden">Сохранено!</span>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: CREATE PEER -->
+  <div id="create-peer-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Создать подписку клиента</h3>
+        <button class="close-modal-btn" data-close="create-peer-modal">&times;</button>
+      </div>
+      <form id="create-peer-form">
+        <label class="field-label">Имя пользователя / тариф *</label>
+        <input id="cp-name" type="text" placeholder="Например: Алексей (Android Pro)" required />
+
+        <div class="form-row-2">
+          <div>
+            <label class="field-label">Лимит трафика (ГБ, 0 = безлимит)</label>
+            <input id="cp-quota" type="number" min="0" step="0.5" value="0" />
+          </div>
+          <div>
+            <label class="field-label">Срок подписки (дней, 0 = бессрочно)</label>
+            <input id="cp-days" type="number" min="0" step="1" value="30" />
+          </div>
+        </div>
+
+        <label class="field-label">Заметка / Telegram (необязательно)</label>
+        <input id="cp-note" type="text" placeholder="@username" />
+
+        <div class="checkbox-row">
+          <input id="cp-morph" type="checkbox" checked />
+          <label for="cp-morph">Включить DPI Morphing (случайный паддинг пакетов)</label>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="create-peer-modal">Отмена</button>
+          <button type="submit" class="btn btn-primary">Выпустить подписку</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD CLUSTER NODE -->
+  <div id="create-node-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>Добавить зарубежный VPS-узел в кластер</h3>
+        <button class="close-modal-btn" data-close="create-node-modal">&times;</button>
+      </div>
+      <form id="create-node-form">
+        <div class="form-row-2">
+          <div>
+            <label class="field-label">Название локации *</label>
+            <input id="cn-name" type="text" placeholder="Netherlands #1 (Amsterdam)" required />
+          </div>
+          <div>
+            <label class="field-label">Код страны (ISO-2) *</label>
+            <input id="cn-cc" type="text" maxlength="2" placeholder="NL, DE, FI, US" value="NL" required />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div>
+            <label class="field-label">Город / Регион</label>
+            <input id="cn-region" type="text" placeholder="Amsterdam, NL" />
+          </div>
+          <div>
+            <label class="field-label">Публичный UDP Endpoint (IP:PORT) *</label>
+            <input id="cn-endpoint" type="text" placeholder="185.200.10.25:51820" required />
+          </div>
+        </div>
+
+        <div id="node-deploy-result" class="hidden" style="margin-top:14px;">
+          <label class="field-label">Команда запуска агента на вашем втором VPS (скопируйте и выполните):</label>
+          <div class="copy-row">
+            <input id="cn-deploy-cmd" type="text" readonly />
+            <button type="button" class="btn btn-secondary" data-copy="cn-deploy-cmd">Копировать</button>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="create-node-modal">Закрыть</button>
+          <button type="submit" class="btn btn-primary">Зарегистрировать узел</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: EXPORT SUBSCRIPTION & CONFIG -->
+  <div id="config-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3 id="cfg-modal-title">Доступ для клиентского приложения</h3>
+        <button class="close-modal-btn" data-close="config-modal">&times;</button>
+      </div>
+
+      <div style="display:flex; gap:18px; align-items:center; margin:12px 0;">
+        <img id="cfg-qr-img" src="" alt="QR Code" style="width:136px; height:136px; border-radius:10px; background:#fff; padding:6px;" />
+        <div style="flex:1;">
+          <label class="field-label" style="margin-top:0;">Код подписки для Android-приложения (или сканируйте QR слева)</label>
+          <div class="copy-row">
+            <input id="cfg-sub-token" type="text" readonly />
+            <button type="button" class="btn btn-primary" data-copy="cfg-sub-token">Копировать</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="config-section">
+        <label class="field-label">Прямая ссылка API подписки (Multi-Server Manifest)</label>
+        <div class="copy-row">
+          <input id="cfg-sub-url" type="text" readonly />
+          <button type="button" class="btn btn-secondary" data-copy="cfg-sub-url">Копировать URL</button>
+        </div>
+      </div>
+
+      <div class="config-section">
+        <label class="field-label">Прямой ключ одного узла (AstraURI)</label>
+        <div class="copy-row">
+          <input id="cfg-uri" type="text" readonly />
+          <button type="button" class="btn btn-secondary" data-copy="cfg-uri">Копировать URI</button>
+        </div>
+      </div>
+
+      <div class="config-section">
+        <div class="label-split">
+          <label class="field-label">JSON-профиль конфигурации</label>
+          <button id="download-cfg-btn" type="button" class="btn btn-ghost btn-sm">Скачать .json файл</button>
+        </div>
+        <textarea id="cfg-json" rows="7" readonly></textarea>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" data-close="config-modal">Готово</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

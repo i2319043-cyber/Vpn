@@ -1,0 +1,315 @@
+name: Launch Lab Demo Server
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  live-demo-server:
+    name: Temporary Live Cloud Demo Server (Real Linux TUN + HTTPS/WSS)
+    # Runners die silently: keep the stand below 2 hours so a restart cannot get stuck
+    # behind a previous run (a hung 5h run blocked everything today).
+    timeout-minutes: 105
+    runs-on: ubuntu-latest
+    concurrency:
+      group: astravpn-live-demo-${{ github.ref }}
+      cancel-in-progress: true
+
+    steps:
+      - name: Checkout AstraVPN Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache: true
+
+      - name: Enable Real Linux Kernel TUN + IPv4 Forwarding & NAT Masquerade
+        run: |
+          sudo sysctl -w net.ipv4.ip_forward=1
+          DEFAULT_IF=$(ip route show default | awk '/default/ {print $5; exit}')
+          echo "Enabling NAT MASQUERADE on interface: $DEFAULT_IF"
+          sudo iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o "$DEFAULT_IF" -j MASQUERADE
+          sudo iptables -A FORWARD -s 10.8.0.0/24 -j ACCEPT
+          sudo iptables -A FORWARD -d 10.8.0.0/24 -m state --state RELATED,ESTABLISHED -j ACCEPT
+
+      - name: Build & Launch Real AstraVPN Server (Kernel TUN + SQLite WAL)
+        run: |
+          go build -o bin/vpn-server ./cmd/vpn-server
+          mkdir -p /tmp/astravpn-live
+          sudo ./bin/vpn-server \
+            --http 0.0.0.0:8080 \
+            --udp 0.0.0.0:51820 \
+            --tls 0.0.0.0:8443 \
+            --data /tmp/astravpn-live/astravpn.db \
+            --admin-pass admin > /tmp/vpn-server.log 2>&1 &
+          sleep 3
+          cat /tmp/vpn-server.log
+          curl -fsS http://127.0.0.1:8080/api/auth/status
+
+      - name: Open Public HTTPS + WSS Tunnels & Keep Server Online
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519 -q
+          touch /tmp/lhr.log /tmp/pinggy.log /tmp/serveo.log /tmp/cfd.log
+
+          # A tunnel can be "up" and still be useless: serveo's free plan serves an HTML
+          # interstitial warning before the real site, which breaks every API client.
+          # Only publish mirrors that actually answer with the AstraVPN JSON.
+          tunnel_healthy() {
+            local url="$1"
+            [ -z "$url" ] && return 1
+            # serveo's free plan injects an HTML "Continue to Site" interstitial in front of
+            # the real site. That page can come back with HTTP 200, so a status-code check is
+            # not enough: require an actual AstraVPN JSON body, and never treat an HTML page
+            # (interstitial) as a working mirror.
+            # Probe with the exact headers our Android client sends. Java's HttpURLConnection
+            # defaults to "Accept: text/html", and that is what triggers serveo's warning page,
+            # so probing with different headers makes CI green while phones see HTML.
+            local body
+            body=$(curl -fsS --max-time 8 \
+              -H "Accept: application/json" \
+              -A "AstraVPN-Android/2.4.0" \
+              "$url/api/auth/status" 2>/dev/null || true)
+            case "$body" in
+              *"<html"*|*"<!DOCTYPE"*|*"Continue to Site"*) return 1 ;;
+            esac
+            printf '%s' "$body" | grep -q '"authenticated"'
+          }
+
+          # serveo's free plan fronts every request with an HTML warning page, which a phone
+          # cannot get past automatically. It is never published as a demo mirror.
+          HEALTHY_MIRRORS=()
+          pick_mirrors() {
+            HEALTHY_MIRRORS=()
+            local u
+            for u in "$LHR_URL" "$PINGGY_URL" "$CFD_URL"; do
+              [ -z "$u" ] && continue
+              if tunnel_healthy "$u"; then
+                HEALTHY_MIRRORS+=("$u")
+              else
+                echo "mirror skipped (not answering AstraVPN API): $u"
+              fi
+            done
+            LIVE_URL="${HEALTHY_MIRRORS[0]:-}"
+          }
+
+          write_live_json() {
+            local mirrors_json="[]" active="false" wss=""
+            if [ ${#HEALTHY_MIRRORS[@]} -gt 0 ]; then
+              mirrors_json=$(printf '%s\n' "${HEALTHY_MIRRORS[@]}" | jq -R . | jq -s 'unique')
+              active="true"
+              wss="wss://${LIVE_URL#https://}/api/tunnel/ws"
+            fi
+            jq -n \
+              --argjson active "$active" \
+              --arg url "$LIVE_URL" \
+              --argjson mirrors "$mirrors_json" \
+              --arg wss "$wss" \
+              --arg sub "$SUB_TOK" \
+              --arg pass "admin" \
+              --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              '{
+                active: $active,
+                live_url: $url,
+                pinggy_url: "",
+                serveo_url: "",
+                backup_url: "",
+                mirror_urls: $mirrors,
+                wss_endpoint: $wss,
+                demo_sub_token: $sub,
+                admin_password: $pass,
+                started_at: $started
+              }' > /tmp/live-demo-endpoint.json
+          }
+
+
+          # 1. Auto-reconnecting SSH reverse tunnel via localhost.run (*.lhr.life — NOT blocked by RU mobile DPI!)
+          (
+            while true; do
+              ssh -T -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=15 -o ExitOnForwardFailure=yes -i ~/.ssh/id_ed25519 -R 80:127.0.0.1:8080 nokey@localhost.run >> /tmp/lhr.log 2>&1 || true
+              sleep 3
+            done
+          ) &
+
+          # 2. Auto-reconnecting SSH reverse tunnel via Pinggy (*.pinggy.link — also NOT on Cloudflare!)
+          (
+            while true; do
+              ssh -T -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=15 -o ExitOnForwardFailure=yes -i ~/.ssh/id_ed25519 -R0:127.0.0.1:8080 a.pinggy.io >> /tmp/pinggy.log 2>&1 || true
+              sleep 3
+            done
+          ) &
+
+          # 3. Auto-reconnecting SSH reverse tunnel via Serveo (*.serveo.net — independent non-Cloudflare HTTPS/WSS edge!)
+          (
+            while true; do
+              # -o ServerAliveCountMax=2 makes a dead tunnel exit instead of hanging idle,
+              # so the loop actually reconnects and refreshes the public URL.
+              ssh -T -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -o ExitOnForwardFailure=yes -i ~/.ssh/id_ed25519 -R 80:127.0.0.1:8080 serveo.net >> /tmp/serveo.log 2>&1 || true
+              sleep 3
+            done
+          ) &
+
+          # 4. PRIMARY tunnel: Cloudflare. This is the only provider that proxies our API
+          #    cleanly (no interstitial), so the stand is useless without it — try hard.
+          #    GitHub's release CDN is flaky from runners, so fall back to the direct mirror.
+          CLOUDFLARED_OK=0
+          for src in \
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"; do
+            if curl -fsSL --retry 4 --retry-all-errors --retry-delay 3 --max-time 180 "$src" -o /tmp/cloudflared 2>/dev/null \
+               && [ -s /tmp/cloudflared ] && [ "$(stat -c%s /tmp/cloudflared)" -gt 10000000 ]; then
+              echo "cloudflared downloaded from $src"
+              CLOUDFLARED_OK=1
+              break
+            fi
+            echo "cloudflared source failed: $src"
+          done
+          if [ "$CLOUDFLARED_OK" = "1" ]; then
+            chmod +x /tmp/cloudflared
+            /tmp/cloudflared tunnel --url http://127.0.0.1:8080 --no-autoupdate > /tmp/cfd.log 2>&1 &
+            echo "cloudflare tunnel started (primary mirror)"
+            # wait for the tunnel URL to appear (up to 90s)
+            for w in $(seq 1 30); do
+              grep -qE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cfd.log && break
+              sleep 3
+            done
+          else
+            echo "::warning::cloudflared could not be downloaded; demo will rely on SSH tunnels only"
+            touch /tmp/cfd.log
+          fi
+
+          LIVE_URL=""
+          LHR_URL=""
+          PINGGY_URL=""
+          SERVEO_URL=""
+          CFD_URL=""
+          touch /tmp/serveo.log
+          for i in $(seq 1 20); do
+            LHR_URL=$(tr -d '\r' < /tmp/lhr.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.lhr\.life' | grep -vE 'https://(admin|nokey|docs|www)\.' | tail -n 1 || true)
+            PINGGY_URL=$(tr -d '\r' < /tmp/pinggy.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.[a-z0-9.-]*pinggy\.link' | grep -vE 'dashboard\.pinggy' | tail -n 1 || true)
+            SERVEO_URL=$(tr -d '\r' < /tmp/serveo.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.(serveousercontent\.com|serveo\.net)' | grep -v 'console\.serveo\.net' | tail -n 1 || true)
+            CFD_URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cfd.log | tail -n 1 || true)
+            if [ -n "$LHR_URL" ] && { [ -n "$PINGGY_URL" ] || [ -n "$SERVEO_URL" ] || [ -n "$CFD_URL" ]; }; then
+              break
+            fi
+            if [ $i -ge 9 ] && { [ -n "$LHR_URL" ] || [ -n "$PINGGY_URL" ] || [ -n "$SERVEO_URL" ]; }; then
+              break
+            fi
+            sleep 2
+          done
+
+          BACKUP_URL=""
+          for probe_round in $(seq 1 8); do
+
+            pick_mirrors
+            [ ${#HEALTHY_MIRRORS[@]} -gt 0 ] && break
+            echo "no healthy mirror yet (round $probe_round), retrying..."
+            sleep 10
+          done
+          BACKUP_URL="${HEALTHY_MIRRORS[1]:-}"
+
+          if [ -z "$LIVE_URL" ]; then
+            cat /tmp/lhr.log || true
+            cat /tmp/pinggy.log || true
+            cat /tmp/serveo.log || true
+            cat /tmp/cfd.log || true
+            # The server itself starts fine but without a public tunnel nobody can reach it.
+            # Publish that fact so the Lab builds can say "demo stand is off" instead of
+            # showing a stale address, then stop the job instead of burning 5.5 idle hours.
+            jq -n --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{
+              active: false,
+              reason: "no public tunnel could be established from the GitHub runner",
+              live_url: "", pinggy_url: "", serveo_url: "", backup_url: "",
+              mirror_urls: [], wss_endpoint: "",
+              demo_sub_token: "", admin_password: "",
+              started_at: $started
+            }' > /tmp/live-demo-endpoint.json
+            for r in $(seq 1 20); do
+              gh release upload latest-apk /tmp/live-demo-endpoint.json --clobber && break
+              sleep 10
+            done
+            exit 1
+          fi
+
+          LIVE_HOST="${LIVE_URL#https://}"
+          WSS_ENDPOINT="wss://${LIVE_HOST}/api/tunnel/ws"
+          echo "LIVE CLOUD DEMO URL (PRIMARY): $LIVE_URL"
+          echo "PINGGY MIRROR URL:             $PINGGY_URL"
+          echo "SERVEO MIRROR URL:             $SERVEO_URL"
+          echo "BACKUP DEMO URL:               $BACKUP_URL"
+          echo "LIVE WSS VPN TUNNEL:           $WSS_ENDPOINT"
+
+          TOK=""
+          for login_try in $(seq 1 10); do
+            TOK=$(curl -fsS --max-time 10 -X POST http://127.0.0.1:8080/api/auth/login \
+              -H "Content-Type: application/json" \
+              -d '{"password":"admin"}' 2>/dev/null | jq -r '.token // empty' || true)
+            [ -n "$TOK" ] && break
+            sleep 3
+          done
+          if [ -z "$TOK" ]; then
+            echo "::warning::local admin login failed; server settings were not updated"
+          fi
+
+          curl -fsS -X PUT http://127.0.0.1:8080/api/settings \
+            -H "Authorization: Bearer $TOK" \
+            -H "Content-Type: application/json" \
+            -d "{\"server_name\":\"Cloud Live Server (GitHub EU/US)\",\"public_endpoint\":\"127.0.0.1:9\",\"public_tls_endpoint\":\"$WSS_ENDPOINT\",\"mtu\":1360,\"obfuscation\":true}"
+
+          SUB_TOK=$(curl -fsS http://127.0.0.1:8080/api/peers \
+            -H "Authorization: Bearer $TOK" | jq -r '.peers[0].subscription_token')
+
+          case "$LIVE_URL" in
+            *console.*)
+              echo "Refusing to publish a vendor console page as the demo endpoint: $LIVE_URL"
+              cat /tmp/serveo.log || true
+              exit 1
+              ;;
+          esac
+
+          write_live_json
+
+          # Wait until release tag latest-apk exists, then upload live-demo-endpoint.json
+          for r in $(seq 1 30); do
+            if gh release upload latest-apk /tmp/live-demo-endpoint.json --clobber; then
+              break
+            fi
+            sleep 10
+          done
+
+          END_TS=$(( $(date +%s) + 335 * 60 ))
+          LAST_PUBLISHED=""
+          while [ $(date +%s) -lt $END_TS ]; do
+            NEW_LHR=$(tr -d '\r' < /tmp/lhr.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.lhr\.life' | grep -vE 'https://(admin|nokey|docs|www)\.' | tail -n 1 || true)
+            [ -n "$NEW_LHR" ] && LHR_URL="$NEW_LHR"
+            NEW_PINGGY=$(tr -d '\r' < /tmp/pinggy.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.[a-z0-9.-]*pinggy\.link' | grep -vE 'dashboard\.pinggy' | tail -n 1 || true)
+            [ -n "$NEW_PINGGY" ] && PINGGY_URL="$NEW_PINGGY"
+            NEW_SERVEO=$(tr -d '\r' < /tmp/serveo.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.(serveousercontent\.com|serveo\.net)' | grep -v 'console\.serveo\.net' | tail -n 1 || true)
+            [ -n "$NEW_SERVEO" ] && SERVEO_URL="$NEW_SERVEO"
+            NEW_CFD=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cfd.log | tail -n 1 || true)
+            [ -n "$NEW_CFD" ] && CFD_URL="$NEW_CFD"
+
+            # A dead tunnel must stop being advertised: re-check every mirror on each pass.
+            pick_mirrors
+            BACKUP_URL="${HEALTHY_MIRRORS[1]:-}"
+            IFACE_SIG="active=${#HEALTHY_MIRRORS[@]}|$(printf '%s,' "${HEALTHY_MIRRORS[@]}")"
+            if [ "$IFACE_SIG" != "$LAST_PUBLISHED" ]; then
+              LAST_PUBLISHED="$IFACE_SIG"
+              if [ -n "$LIVE_URL" ]; then
+                LIVE_HOST="${LIVE_URL#https://}"
+                WSS_ENDPOINT="wss://${LIVE_HOST}/api/tunnel/ws"
+                curl -fsS -X PUT http://127.0.0.1:8080/api/settings \
+                  -H "Authorization: Bearer $TOK" \
+                  -H "Content-Type: application/json" \
+                  -d "{\"server_name\":\"Cloud Live Server (GitHub EU/US)\",\"public_endpoint\":\"127.0.0.1:9\",\"public_tls_endpoint\":\"$WSS_ENDPOINT\",\"mtu\":1360,\"obfuscation\":true}" || true
+              fi
+              write_live_json
+              gh release upload latest-apk /tmp/live-demo-endpoint.json --clobber || true
+            fi
+            sleep 15
+          done
