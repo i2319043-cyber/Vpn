@@ -120,6 +120,33 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   exit 0
 fi
 
+# ---------------------------------------------------------------- доступ к GitHub
+# Проверяем ДО правки файлов. Иначе версия поднимается, сборка проходит, а пуш
+# упирается в "Username for 'https://github.com':" — и дерево уже изменено впустую.
+# Именно так и случилось в первый раз: результат выглядел как «скрипт завис».
+echo
+echo "==> Проверка доступа к GitHub..."
+PUSH_URL="$(git remote get-url origin 2>/dev/null || true)"
+if [[ "${PUSH_URL}" == https://* ]]; then
+  # Для https нужен сохранённый токен. Без него git спросит логин в интерактиве,
+  # а в скрипте это выглядит как зависание.
+  if ! gh auth status >/dev/null 2>&1; then
+    echo "  [✗] нет доступа к GitHub — git попросит пароль, а пароль больше не подходит"
+    echo "      войти один раз (по коду в браузере):"
+    echo "        gh auth login -h github.com -p https -w"
+    echo "        gh auth setup-git"
+    echo "      затем повторите: sudo ./scripts/release.sh ${NEW_VERSION}"
+    exit 1
+  fi
+  if ! git ls-remote --exit-code origin "${BRANCH}" >/dev/null 2>&1; then
+    echo "  [✗] не удалось прочитать origin/${BRANCH} — проверьте доступ и сеть"
+    exit 1
+  fi
+  echo "  [✓] доступ есть"
+else
+  echo "  [i] origin не по https (${PUSH_URL:-нет remote}) — пропускаю проверку токена"
+fi
+
 # ---------------------------------------------------------------- правка файлов
 # sed с якорем по ключу, а не по номеру строки: форматирование файла может меняться.
 sed -i -E "s/^([[:space:]]*)versionCode = [0-9]+/\1versionCode = ${NEW_CODE}/" "${APP_GRADLE}"
@@ -160,9 +187,47 @@ echo "  [✓] собирается"
 # ---------------------------------------------------------------- git
 echo
 echo "==> Коммит и пуш (ветка ${BRANCH})..."
+
+# Git on a fresh server has no identity, and `git commit` refuses with
+# "Author identity unknown" — after the version bump has already been applied,
+# which leaves the tree half-changed for no reason. Fill it in if missing.
+if [[ -z "$(git config user.email || true)" ]]; then
+  git config user.email "i2319043-cyber@users.noreply.github.com"
+  echo "    задан user.email для коммитов"
+fi
+if [[ -z "$(git config user.name || true)" ]]; then
+  git config user.name "i2319043-cyber"
+  echo "    задан user.name для коммитов"
+fi
+
 git add "${APP_GRADLE}" "${STORE_GO}" "${WORKFLOW}"
-git commit -q -m "release: v${NEW_VERSION} (versionCode ${NEW_CODE})"
-git push origin "${BRANCH}" 2>&1 | tail -n 2
+
+if git diff --cached --quiet; then
+  echo "  [i] файлы версий не изменились — коммит не нужен"
+else
+  if ! git commit -q -m "release: v${NEW_VERSION} (versionCode ${NEW_CODE})"; then
+    echo "  [✗] коммит не удался — правки версий остались в рабочем дереве"
+    echo "      отмените их: git checkout -- ${APP_GRADLE} ${STORE_GO} ${WORKFLOW}"
+    exit 1
+  fi
+fi
+
+# The push used to be piped into `tail`, which hides its exit status: a rejected push
+# still printed "[✓] отправлено" and the script went on to wait for a CI run that had
+# never been triggered. Push without a pipe, and treat failure as fatal.
+echo "    отправка в origin/${BRANCH}..."
+if ! git push origin "${BRANCH}"; then
+  echo
+  echo "  [✗] пуш не удался — версия НЕ выпущена"
+  echo "      обычно это доступ к GitHub: нужен вход и токен"
+  echo "      проверьте:  gh auth status"
+  echo "      войти:      gh auth login -h github.com -p https -w"
+  echo "      настроить:  gh auth setup-git"
+  echo
+  echo "      правки версий остались локально. После починки доступа:"
+  echo "        sudo ./scripts/release.sh ${NEW_VERSION}"
+  exit 1
+fi
 echo "  [✓] отправлено — GitHub Actions собирает APK"
 
 # ---------------------------------------------------------------- ожидание CI
