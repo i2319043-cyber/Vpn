@@ -93,6 +93,17 @@ if [[ -z "${DOMAIN:-}" ]]; then
   [[ -z "${DOMAIN}" && -n "${BASE_URL:-}" ]] && DOMAIN="${BASE_URL#https://}" && DOMAIN="${DOMAIN%%/*}"
 fi
 
+# Запасной источник — Caddyfile: именно Caddy отвечает по HTTPS, и он всегда знает имя
+# сайта, даже когда .env остался от установки без set-domain.sh. Без этого «домен не
+# подключён» печаталось на сервере с работающим HTTPS и живым сертификатом.
+if [[ -z "${DOMAIN:-}" ]]; then
+  for _caddy in /etc/caddy/Caddyfile /opt/astravpn/deploy/Caddyfile; do
+    [[ -f "${_caddy}" ]] || continue
+    DOMAIN="$(grep -oE '^[a-z0-9.-]+\.[a-z]{2,}(\s|,|\{)' "${_caddy}" 2>/dev/null | head -n1 | tr -d ' ,{' || true)"
+    [[ -n "${DOMAIN}" ]] && { echo "      домен из ${_caddy}: ${DOMAIN}"; break; }
+  done
+fi
+
 # ---------------------------------------------------------------- 4. порты
 echo
 echo "[4] Порты туннеля"
@@ -163,10 +174,15 @@ fi
 # ---------------------------------------------------------------- 6. домен
 echo
 echo "[6] Домен и HTTPS"
-if [[ -n "${BASE_URL:-}" && "${BASE_URL}" == https://* ]]; then
-  DOMAIN="${BASE_URL#https://}"
-  DOMAIN="${DOMAIN%%/*}"
-  echo "      адрес из настроек: ${DOMAIN}"
+# The check is driven by the DOMAIN discovered above (from .env, BASE_URL or the Caddyfile),
+# not by .env alone. Previously a .env without ASTRAVPN_PUBLIC_URL made this section report
+# "домен не подключён" while HTTPS on that very domain was answering fine.
+if [[ -n "${DOMAIN:-}" ]]; then
+  echo "      домен: ${DOMAIN}"
+  if [[ -z "${BASE_URL:-}" ]]; then
+    warn "в .env нет ASTRAVPN_PUBLIC_URL — ссылки из бота будут без адреса"
+    act "sudo ./scripts/set-domain.sh ${DOMAIN}"
+  fi
   if [[ "${DOMAIN}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     warn "вместо домена записан голый IP — HTTPS невозможен"
     act "sudo ./scripts/set-domain.sh ИМЯ.duckdns.org"
@@ -199,8 +215,6 @@ else
   act "sudo ./scripts/set-domain.sh ИМЯ.duckdns.org"
 fi
 
-# ---------------------------------------------------------------- 7. ключи
-echo
 # ---------------------------------------------------------------- 6б. самообновление APK
 echo
 echo "[6б] Самообновление приложения"

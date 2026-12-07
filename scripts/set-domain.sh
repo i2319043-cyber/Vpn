@@ -29,10 +29,24 @@ if [[ -z "${NEW_DOMAIN}" ]]; then
   exit 2
 fi
 
+# A missing .env is recoverable: the domain is known right here, and nothing secret is
+# required for links, downloads or the panel URL. Refusing to run left servers stuck in a
+# state where doctor.sh warned about .env forever and links carried no address.
 if [[ ! -f "${INSTALL_DIR}/.env" ]]; then
-  echo "Не найден ${INSTALL_DIR}/.env — похоже, AstraVPN ещё не установлен."
-  echo "Сначала: sudo ./scripts/install-vps.sh '' '<пароль>'"
-  exit 3
+  echo "    .env не найден — создаю минимальный (секретов в нём нет):"
+  echo "    ADMIN_PASSWORD останется пустым; задайте его в панели, если нужен."
+  umask 077
+  {
+    echo "ADMIN_PASSWORD="
+    echo "TELEGRAM_BOT_TOKEN="
+    echo "ASTRAVPN_PUBLIC_URL=https://${NEW_DOMAIN}"
+    echo "APK_DOWNLOAD_URL=https://${NEW_DOMAIN}/download/AstraVPN.apk"
+    echo "ADMIN_APK_DOWNLOAD_URL=https://${NEW_DOMAIN}/download/AstraVPN-Admin.apk"
+    echo "ASTRAVPN_DOWNLOAD_DIR=${INSTALL_DIR}/downloads"
+    echo "ASTRAVPN_DOMAIN=${NEW_DOMAIN}"
+  } > "${INSTALL_DIR}/.env"
+  chmod 600 "${INSTALL_DIR}/.env"
+  echo "    [✓] создан ${INSTALL_DIR}/.env"
 fi
 
 echo "==> [1/4] Проверка DNS для ${NEW_DOMAIN}..."
