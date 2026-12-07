@@ -555,7 +555,11 @@ func (c *Client) handshakeTLS(
 		_ = tlsConn.SetDeadline(time.Now().Add(timeout))
 		if err := tlsConn.Handshake(); err != nil {
 			_ = rawTCP.Close()
-			return fmt.Errorf("TLS 1.3 handshake: %w", err)
+			// Name the exact address that failed. Without it the notification says only
+			// "TLS 1.3 handshake: read tcp ..." and gets truncated on a phone — the user
+			// cannot tell the operator's own server (astravpn79:8443) from the throwaway
+			// demo mirror (some lhr.life / trycloudflare URL), which are different problems.
+			return fmt.Errorf("TLS 1.3 handshake with %s (SNI %s): %w", tlsEP, sni, err)
 		}
 		streamConn = tlsConn
 	}
