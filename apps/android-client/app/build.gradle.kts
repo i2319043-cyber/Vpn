@@ -10,8 +10,8 @@ android {
     defaultConfig {
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "2.9.2"
+        versionCode = 23
+        versionName = "2.9.3"
     }
 
     /**
@@ -41,7 +41,16 @@ android {
             manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_lab_round"
             buildConfigField("boolean", "IS_COMMERCIAL", "false")
             buildConfigField("String", "DEFAULT_APP_TITLE", "\"AstraVPN Lab\"")
-            buildConfigField("String", "DEFAULT_CONTROL_PLANE_URL", "\"\"")
+            // The Lab build is the owner's own testbed, so it ships pointed at the owner's
+            // server, not at the throwaway CI demo stand. The demo server behind
+            // live-demo-endpoint.json lives in GitHub Actions and is torn down when that job
+            // finishes, so "connect to the cloud demo" reliably produced
+            // "TLS 1.3 handshake: read tcp ..." — a dead address, not a broken VPN.
+            buildConfigField(
+                "String",
+                "DEFAULT_CONTROL_PLANE_URL",
+                "\"${bakedControlPlane.ifBlank { "http://85.192.26.199:8080" }}\""
+            )
         }
         create("commercial") {
             dimension = "edition"

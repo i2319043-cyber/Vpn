@@ -34,7 +34,14 @@ type Client struct {
 	activeTransport  string // "udp" or "tls"
 	protectSocket    func(fd int) error
 	resolveHost      func(host string) string
-	tunDev           tun.Device
+
+	// attachMu guards tunDev/ownsTUN. On every reconnection a new session is established
+	// while the previous Client is still forwarding, so old.Close() runs concurrently with
+	// newClient.AttachTUN(). Without the lock, Close() could see the NEW device and close it,
+	// tearing down the tunnel that was just built.
+	attachMu sync.Mutex
+	tunDev   tun.Device
+	ownsTUN  bool
 
 	udpConn    *net.UDPConn
 	serverAddr *net.UDPAddr
@@ -114,6 +121,7 @@ func NewClientWithSocketProtector(
 		transportPref:    "auto",
 		protectSocket:    protectSocket,
 		tunDev:           tunDev,
+		ownsTUN:          tunDev != nil,
 		clientSessionID:  clientSID,
 		deadCh:           make(chan struct{}),
 		deadAfter:        deadAfterDefault,
@@ -760,7 +768,18 @@ func (b *bufferedConn) Read(p []byte) (int, error) {
 
 // AttachTUN binds or replaces the OS TUN device before StartForwarding is called.
 func (c *Client) AttachTUN(dev tun.Device) {
+	c.attachMu.Lock()
 	c.tunDev = dev
+	c.ownsTUN = true
+	c.attachMu.Unlock()
+}
+
+// currentTUN returns the attached device under the lock, so hot paths never race with
+// AttachTUN/Close on a reconnection.
+func (c *Client) currentTUN() tun.Device {
+	c.attachMu.Lock()
+	defer c.attachMu.Unlock()
+	return c.tunDev
 }
 
 // MTU returns the negotiated or configured tunnel MTU.
@@ -827,8 +846,20 @@ func (c *Client) Close() error {
 	if c.tlsStream != nil {
 		_ = c.tlsStream.Close()
 	}
-	if c.tunDev != nil {
-		_ = c.tunDev.Close()
+	// Detach under the lock and close only a device this client owns.
+	//
+	// A reconnection on Android establishes the new session BEFORE the old Client is closed
+	// (PreHandshake replaces m.client, then the old one is stopped). Closing c.tunDev here
+	// unconditionally would grab the device that was just attached to the new session and
+	// kill the tunnel that had just come up — the phone would flap: connect, die, reconnect.
+	c.attachMu.Lock()
+	dev := c.tunDev
+	owned := c.ownsTUN
+	c.tunDev = nil
+	c.ownsTUN = false
+	c.attachMu.Unlock()
+	if dev != nil && owned {
+		_ = dev.Close()
 	}
 	c.wg.Wait()
 	return nil
@@ -858,8 +889,8 @@ func (c *Client) processInboundWire(raw []byte) {
 		if err != nil || len(ipPkt) == 0 {
 			return
 		}
-		if c.tunDev != nil {
-			_, _ = c.tunDev.Write(ipPkt)
+		if dev := c.currentTUN(); dev != nil {
+			_, _ = dev.Write(ipPkt)
 		}
 	}
 }
@@ -952,12 +983,13 @@ func (c *Client) LastPong() time.Time {
 
 func (c *Client) tunReadLoop() {
 	defer c.wg.Done()
-	if c.tunDev == nil {
+	dev := c.currentTUN()
+	if dev == nil {
 		return
 	}
 	buf := make([]byte, protocol.MaxPacketSize)
 	for {
-		n, err := c.tunDev.Read(buf)
+		n, err := dev.Read(buf)
 		if err != nil {
 			select {
 			case <-c.stopCh:
