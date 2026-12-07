@@ -81,6 +81,16 @@ fi
 echo "    [✓] bin/vpn-server пересобран"
 
 echo "==> [4/5] Перезапуск службы..."
+# The systemd unit itself can change (new Environment=, new flags). Copying it on every
+# update keeps the running service and the repository in step: a unit file that is only
+# installed once silently diverges, and changes like ASTRAVPN_DOWNLOAD_DIR never apply.
+if [[ -f ./deploy/astravpn-server.service ]]; then
+  if ! cmp -s ./deploy/astravpn-server.service /etc/systemd/system/astravpn-server.service; then
+    echo "    unit-файл изменился — обновляю и делаю daemon-reload"
+    install -m 644 ./deploy/astravpn-server.service /etc/systemd/system/astravpn-server.service
+    systemctl daemon-reload
+  fi
+fi
 # ВАЖНО: если ты сидишь по SSH ЧЕРЕЗ свой же VPN, этот рестарт оборвёт сессию — туннель
 # поднимется заново через 2-3 секунды, и надо просто переподключиться.
 # Чтобы обрыв не выглядел как «всё сломалось», пишем это до, а не после.
