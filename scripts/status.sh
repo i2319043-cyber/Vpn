@@ -106,6 +106,41 @@ else
 fi
 echo
 
+echo "[автообновление]"
+if systemctl cat astravpn-autoupdate.timer >/dev/null 2>&1; then
+  if systemctl is-active --quiet astravpn-autoupdate.timer; then
+    TIMER_LINE="$(systemctl list-timers astravpn-autoupdate.timer --no-pager 2>/dev/null | sed -n '2p')"
+    ok "таймер включён"
+    [[ -n "${TIMER_LINE}" ]] && echo "      следующая проверка: $(echo "${TIMER_LINE}" | awk '{print $1, $2, $3}')"
+  else
+    warn "таймер установлен, но выключен"
+    echo "      → sudo systemctl enable --now astravpn-autoupdate.timer"
+  fi
+
+  STATE_FILE="${INSTALL_DIR}/data/autoupdate.state"
+  if [[ -f "${STATE_FILE}" ]]; then
+    RESULT="$(sed -nE 's/^result=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
+    WHEN="$(sed -nE 's/^timestamp=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
+    COMMIT="$(sed -nE 's/^commit=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
+    case "${RESULT}" in
+      ok)                      ok "последняя проверка ${WHEN}: обновлено до ${COMMIT:0:8}" ;;
+      up-to-date)              ok "последняя проверка ${WHEN}: обновлений не было" ;;
+      updated-service-stopped) ok "последняя проверка ${WHEN}: обновлено до ${COMMIT:0:8}, служба была остановлена" ;;
+      build-failed)            warn "последняя проверка ${WHEN}: СБОРКА НЕ УДАЛАСЬ — остались на прежней версии" ;;
+      binary-unusable)         warn "последняя проверка ${WHEN}: собранный бинарник не запускается — откат" ;;
+      rolled-back)             warn "последняя проверка ${WHEN}: панель не поднялась, выполнен ОТКАТ" ;;
+      rollback-failed)         warn "последняя проверка ${WHEN}: КРИТИЧНО — откат не помог, нужен ручной разбор" ;;
+      *)                       echo "      последняя проверка: ${RESULT:-?} (${WHEN:-?})" ;;
+    esac
+  else
+    echo "      проверок ещё не было"
+  fi
+else
+  warn "автообновление не установлено"
+  echo "      → sudo ./scripts/install-autoupdate.sh"
+fi
+echo
+
 echo "[последние строки лога]"
 journalctl -u "${UNIT}" -n 6 --no-pager -o cat 2>/dev/null | sed 's/^/      /' || warn "лог недоступен"
 echo
