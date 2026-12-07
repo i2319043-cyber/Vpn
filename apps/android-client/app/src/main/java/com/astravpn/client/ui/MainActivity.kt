@@ -1677,7 +1677,7 @@ private fun LocationsTab(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "Страны и серверы",
+                    if (labServer != null) "Серверы" else "Страны и серверы",
                     color = Color.White,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
@@ -1685,7 +1685,7 @@ private fun LocationsTab(
                     softWrap = false
                 )
                 Text(
-                    "Выберите сервер — пинг измеряется с вашего телефона",
+                    if (labServer != null) "Выберите сервер для подключения" else "Выберите сервер — пинг измеряется с вашего телефона",
                     color = CyberTextMuted,
                     fontSize = 12.sp,
                     maxLines = 1,
@@ -1717,8 +1717,6 @@ private fun LocationsTab(
         Spacer(modifier = Modifier.height(12.dp))
 
         if (labServer != null) {
-            Text("Выберите источник сервера", color = CyberTextMuted, fontSize = 12.sp)
-            Spacer(modifier = Modifier.height(6.dp))
             for ((id, title) in listOf("main" to "Основной сервер AstraVPN", "github" to "GitHub демо-сервер")) {
                 GlassCard(
                     modifier = Modifier.fillMaxWidth().clickable(enabled = !isSyncing) { onSelectLabServer(id) },
@@ -1808,7 +1806,11 @@ private fun LocationsTab(
                     }
                 }
             }
-        } else {
+        } else if (labServer == null || nodes.size > 1) {
+            if (labServer != null) {
+                Text("Локации выбранного сервера", color = CyberTextMuted, fontSize = 12.sp)
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
