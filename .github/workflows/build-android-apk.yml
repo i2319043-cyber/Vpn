@@ -183,10 +183,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.9.4 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.9.5 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=24]
+            [versionCode=25]
             [adminVersionCode=8]
+
+            ## 2.9.5 — сборка проверяет сама себя
+            - CI теперь падает, если в Commercial/Admin APK нет вшитого адреса сервера.
+              Раньше пустой DEFAULT_CONTROL_PLANE_URL уезжал в релиз молча, и клиент
+              получал приложение, которое открывается на «Укажите адрес сервера».
 
             ## 2.9.4 — Commercial запускается сразу, без настройки
             - **Адрес сервера вшит в сборку**: `https://astravpn79.duckdns.org` (HTTPS, реальный

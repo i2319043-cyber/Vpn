@@ -91,6 +91,24 @@ verify() {
   esac
 }
 
+# The baked control-plane hostname lives inside classes.dex, not in a manifest attribute,
+# so it is checked with a plain string search over the APK zip. Without this, a build whose
+# DEFAULT_CONTROL_PLANE_URL silently stayed empty would ship and open on «Укажите адрес
+# сервера» — which is exactly the regression this verification exists to prevent.
+verify_baked_server() {
+  local apk="$1"
+  local want="${2:-astravpn79.duckdns.org}"
+  if unzip -p "$apk" 'classes*.dex' 2>/dev/null | grep -qa "$want"; then
+    echo "OK      : $apk carries baked server $want"
+  else
+    echo "::error::$apk does NOT contain the baked server $want (DEFAULT_CONTROL_PLANE_URL is empty?)"
+    fail=1
+  fi
+}
+
+verify_baked_server "AstraVPN-Commercial.apk"
+verify_baked_server "AstraVPN-Admin-Commercial.apk"
+
 verify "AstraVPN-Commercial.apk"       "com.astravpn.pro"       "AstraVPN"
 verify "AstraVPN-Admin-Commercial.apk" "com.astravpn.pro.admin" "AstraVPN Admin"
 verify "AstraVPN-Android.apk"          "com.astravpn.client"    "AstraVPN Lab"
