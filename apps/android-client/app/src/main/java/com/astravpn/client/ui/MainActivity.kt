@@ -399,23 +399,6 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
 
     // Measure true latency to every node whenever the subscription refreshes (and every 60 s)
     LaunchedEffect(manifest?.subscriptionToken, lastPingAt) {
-        if (labServer != null) {
-            Text("Выберите источник сервера", color = CyberTextMuted, fontSize = 12.sp)
-            Spacer(modifier = Modifier.height(6.dp))
-            for ((id, title) in listOf("main" to "Основной сервер AstraVPN", "github" to "GitHub демо-сервер")) {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth().clickable(enabled = !isSyncing) { onSelectLabServer(id) },
-                    highlightBorder = if (labServer == id) CyberCyan else CyberGlassBorder
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(title, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        if (labServer == id) Text("Выбран", color = CyberCyan, fontSize = 11.sp)
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-        }
-
         val nodes = manifest?.nodes.orEmpty()
         if (nodes.isEmpty()) return@LaunchedEffect
         isPinging = true
@@ -1668,6 +1651,23 @@ private fun LocationsTab(
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+
+        if (labServer != null) {
+            Text("Выберите источник сервера", color = CyberTextMuted, fontSize = 12.sp)
+            Spacer(modifier = Modifier.height(6.dp))
+            for ((id, title) in listOf("main" to "Основной сервер AstraVPN", "github" to "GitHub демо-сервер")) {
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = !isSyncing) { onSelectLabServer(id) },
+                    highlightBorder = if (labServer == id) CyberCyan else CyberGlassBorder
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(title, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        if (labServer == id) Text("Выбран", color = CyberCyan, fontSize = 11.sp)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
 
         val nodes = manifest?.nodes.orEmpty()
         if (nodes.isEmpty()) {
