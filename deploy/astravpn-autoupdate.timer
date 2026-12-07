@@ -1,0 +1,17 @@
+[Unit]
+Description=AstraVPN — ежедневная проверка обновлений сервера
+Documentation=file:///opt/astravpn/scripts/auto-update.sh
+
+[Timer]
+# Once a day at a quiet hour, with a random delay so it does not hit GitHub at the same
+# second every day. OnCalendar is in the server's local timezone (UTC on a fresh VPS).
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=45m
+# If the server was off at 04:30 (this machine is billed hourly and does get stopped),
+# run the check right after boot instead of skipping the day.
+Persistent=true
+AccuracySec=1m
+Unit=astravpn-autoupdate.service
+
+[Install]
+WantedBy=timers.target

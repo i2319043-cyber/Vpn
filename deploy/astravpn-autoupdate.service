@@ -1,0 +1,23 @@
+[Unit]
+Description=AstraVPN — проверка и установка обновлений сервера
+Documentation=file:///opt/astravpn/scripts/auto-update.sh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/astravpn
+# The script itself handles: flock (single instance), staging the build, rollback on a
+# failed panel check, and refusing to start a service that the operator had stopped.
+ExecStart=/opt/astravpn/scripts/auto-update.sh
+# Generous: a cold Go build with cgo/sqlite on a 1-vCPU VPS is not fast.
+TimeoutStartSec=1800
+Nice=10
+IOSchedulingClass=idle
+
+# A restart loop here would fight the timer; let the timer decide when to try again.
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
