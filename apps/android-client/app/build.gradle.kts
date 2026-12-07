@@ -10,8 +10,8 @@ android {
     defaultConfig {
         minSdk = 26
         targetSdk = 34
-        versionCode = 27
-        versionName = "2.9.7"
+        versionCode = 28
+        versionName = "2.9.8"
     }
 
     /**
@@ -49,7 +49,7 @@ android {
             buildConfigField(
                 "String",
                 "DEFAULT_CONTROL_PLANE_URL",
-                "\"${bakedControlPlane.ifBlank { "http://85.192.26.199:8080" }}\""
+                "\"${bakedControlPlane.ifBlank { "https://astravpn79.duckdns.org" }}\""
             )
         }
         create("commercial") {
