@@ -103,9 +103,21 @@ fi
 
 DOMAIN=""
 if [ -f "${INSTALL_DIR}/.env" ]; then
-  # ASTRAVPN_PUBLIC_URL=https://<домен> — единственный источник истины о домене.
+  # ASTRAVPN_PUBLIC_URL=https://<домен> — основной источник истины о домене.
   DOMAIN=$(grep -oE '^ASTRAVPN_PUBLIC_URL=.*' "${INSTALL_DIR}/.env" 2>/dev/null | cut -d= -f2- || true)
 fi
+
+# Fallback: the Caddyfile names the site it serves, and Caddy is the thing actually
+# answering HTTPS. A .env that predates set-domain.sh otherwise leaves this script
+# printing "домен не определён" on a server whose certificate is perfectly fine.
+if [ -z "$DOMAIN" ]; then
+  for caddyfile in /etc/caddy/Caddyfile "${INSTALL_DIR}/deploy/Caddyfile"; do
+    [ -f "$caddyfile" ] || continue
+    DOMAIN=$(grep -oE '^[a-z0-9.-]+\.[a-z]{2,}(\s|,|\{)' "$caddyfile" 2>/dev/null | head -n 1 | tr -d ' ,{' || true)
+    [ -n "$DOMAIN" ] && { echo "    (домен взят из ${caddyfile})" >&2; break; }
+  done
+fi
+
 DOMAIN="${ASTRAVPN_DOMAIN:-$DOMAIN}"
 DOMAIN="${DOMAIN#http://}"; DOMAIN="${DOMAIN#https://}"; DOMAIN="${DOMAIN%%/*}"
 
