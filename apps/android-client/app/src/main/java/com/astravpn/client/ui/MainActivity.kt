@@ -163,6 +163,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     val tunnelStats by AstraVpnService.runtimeState.collectAsState()
 
     var currentTab by remember { mutableStateOf(BottomTab.TUNNEL) }
+    var labServer by remember { mutableStateOf(if (BuildConfig.IS_COMMERCIAL) "main" else prefs.initLabServer()) }
     // SharedPreferences is the single source of truth: every edit is written through
     // immediately (the previous build only updated in-memory state, so a restart or a
     // successful sync silently reverted the server address / access key the user typed).
@@ -296,6 +297,48 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         isSyncingSub = false
     }
 
+    suspend fun selectLabServer(target: String) {
+        if (BuildConfig.IS_COMMERCIAL || isSyncingSub) return
+        if (tunnelStats.state == "CONNECTED" || tunnelStats.state == "CONNECTING") {
+            statusBanner = "Сначала отключите VPN, затем выберите сервер"
+            return
+        }
+        isSyncingSub = true
+        statusBanner = null
+        prefs.switchLabServer(target)
+        labServer = target
+        controlPlaneUrl = prefs.controlPlaneUrl
+        subToken = prefs.subToken
+        manifest = null
+        selectedNode = null
+        pingResults = emptyMap()
+        if (target == "github") {
+            // Never keep an obsolete temporary endpoint available for a later VPN start.
+            prefs.cachedManifestJson = ""
+            prefs.selectedNodeId = ""
+            prefs.lastAstraUri = ""
+            prefs.cachedWsEndpoint = ""
+            // The CI stand is temporary: always discover its current URL when explicitly chosen.
+            repo.discoverLiveCloudDemo()
+                .onSuccess { (url, token) ->
+                    controlPlaneUrl = url
+                    subToken = token
+                    prefs.controlPlaneUrl = url
+                    prefs.subToken = token
+                    syncSubscription(url, token)
+                }
+                .onFailure { error ->
+                    statusBanner = error.message ?: "GitHub демо-сервер недоступен"
+                }
+        } else if (subToken.isBlank()) {
+            currentTab = BottomTab.PROFILE
+            statusBanner = "Для основного сервера введите ключ подписки и нажмите «Активировать подписку»"
+        } else {
+            syncSubscription(controlPlaneUrl, subToken)
+        }
+        isSyncingSub = false
+    }
+
     // Load installed apps in background + auto-restore saved subscription or deep link on boot
     LaunchedEffect(Unit) {
         launch(Dispatchers.IO) {
@@ -356,6 +399,23 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
 
     // Measure true latency to every node whenever the subscription refreshes (and every 60 s)
     LaunchedEffect(manifest?.subscriptionToken, lastPingAt) {
+        if (labServer != null) {
+            Text("Выберите источник сервера", color = CyberTextMuted, fontSize = 12.sp)
+            Spacer(modifier = Modifier.height(6.dp))
+            for ((id, title) in listOf("main" to "Основной сервер AstraVPN", "github" to "GitHub демо-сервер")) {
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = !isSyncing) { onSelectLabServer(id) },
+                    highlightBorder = if (labServer == id) CyberCyan else CyberGlassBorder
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(title, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        if (labServer == id) Text("Выбран", color = CyberCyan, fontSize = 11.sp)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+
         val nodes = manifest?.nodes.orEmpty()
         if (nodes.isEmpty()) return@LaunchedEffect
         isPinging = true
@@ -605,6 +665,8 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     )
 
                     BottomTab.LOCATIONS -> LocationsTab(
+                        labServer = if (BuildConfig.IS_COMMERCIAL) null else labServer,
+                        onSelectLabServer = { target -> scope.launch { selectLabServer(target) } },
                         manifest = manifest,
                         hasKey = subToken.isNotBlank(),
                         selectedNode = selectedNode,
@@ -678,20 +740,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                             }
                         },
                         onConnectLiveCloudDemo = {
-                            scope.launch {
-                                isSyncingSub = true
-                                statusBanner = null
-                                repo.discoverLiveCloudDemo()
-                                    .onSuccess { (liveUrl, demoTok) ->
-                                        controlPlaneUrl = liveUrl
-                                        subToken = demoTok
-                                        syncSubscription(liveUrl, demoTok, switchToTunnelTab = true)
-                                    }
-                                    .onFailure { err ->
-                                        isSyncingSub = false
-                                        statusBanner = err.message ?: "Облачный демо-сервер недоступен"
-                                    }
-                            }
+                            scope.launch { selectLabServer("github") }
                         },
                         onResetDevices = {
                             scope.launch {
@@ -1558,6 +1607,8 @@ private fun TunnelDashboardTab(
 
 @Composable
 private fun LocationsTab(
+    labServer: String?,
+    onSelectLabServer: (String) -> Unit,
     manifest: SubscriptionManifest?,
     hasKey: Boolean,
     selectedNode: VpnNodeItem?,

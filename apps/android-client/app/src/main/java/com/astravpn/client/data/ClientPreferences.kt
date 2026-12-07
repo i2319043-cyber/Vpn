@@ -12,6 +12,52 @@ class ClientPreferences(context: Context) {
 
     private val prefs = context.getSharedPreferences("astravpn_client_prefs", Context.MODE_PRIVATE)
 
+    // Lab keeps independent subscriptions, cached nodes and connection endpoints. The active
+    // profile remains in the legacy keys so the VPN service and boot receiver use it unchanged.
+    private val labProfileKeys = listOf(
+        "control_plane_url", "sub_token", "selected_node_id", "last_astra_uri",
+        "cached_manifest_json", "cached_ws_endpoint", "cached_plan_name", "cached_plan_is_trial",
+        "cached_traffic_used", "cached_traffic_limit", "cached_traffic_reset", "last_sync_at",
+        "support_telegram"
+    )
+
+    fun initLabServer(): String {
+        val saved = prefs.getString("lab_active_server", null)
+        if (saved == "main" || saved == "github") return saved
+        // Migration: keep the existing configuration with the server it belongs to.
+        val url = controlPlaneUrl.lowercase()
+        val cached = cachedManifestJson.lowercase()
+        val demo = url.contains("trycloudflare.com") || url.contains("lhr.life") ||
+            url.contains("pinggy.link") || url.contains("serveo") ||
+            cached.contains("cloud live server (github")
+        val active = if (demo) "github" else "main"
+        prefs.edit().putString("lab_active_server", active).apply()
+        return active
+    }
+
+    fun switchLabServer(target: String) {
+        require(target == "main" || target == "github")
+        val previous = initLabServer()
+        if (previous == target) return
+        val all = prefs.all
+        val edit = prefs.edit()
+        fun copyValue(key: String, value: Any?) {
+            when (value) {
+                is String -> edit.putString(key, value)
+                is Boolean -> edit.putBoolean(key, value)
+                is Long -> edit.putLong(key, value)
+                is Int -> edit.putInt(key, value)
+                is Float -> edit.putFloat(key, value)
+                else -> edit.remove(key)
+            }
+        }
+        for (key in labProfileKeys) {
+            copyValue("lab_${previous}_$key", all[key])
+            copyValue(key, all["lab_${target}_$key"])
+        }
+        edit.putString("lab_active_server", target).apply()
+    }
+
     val deviceId: String
         get() {
             val existing = prefs.getString("device_id", null)

@@ -1318,8 +1318,8 @@ const (
 	// updates (that dependency is deliberately absent from the product) — it only asks the
 	// Control Plane. A server still advertising 21 while the APK is 26 tells every customer's
 	// phone there is nothing to install, so bug fixes never reach them.
-	CurrentAndroidVersionCode = 28
-	CurrentAndroidVersionName = "2.9.8"
+	CurrentAndroidVersionCode = 29
+	CurrentAndroidVersionName = "2.9.9"
 	// Self-hosted fallback: served by the Control Plane itself from ./downloads
 	DefaultApkDownloadURL = "/download/AstraVPN.apk"
 
