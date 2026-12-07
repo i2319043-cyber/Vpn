@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/url"
 	"os"
@@ -77,10 +78,25 @@ type Client struct {
 // ErrTunnelDead is reported by forwarding loops that gave up on a broken transport.
 var ErrTunnelDead = errors.New("tunnel transport is dead")
 
+// keepaliveInterval is how often the client pings the server on an idle tunnel.
+//
+// This number decides how long a dead path can go unnoticed, and that is the whole ball
+// game for long-lived connections. With a 20 s interval and a 60 s silence threshold the
+// worst case was 80 s of a tunnel that looked alive while nothing was moving: the phone's
+// TCP stack kept the sockets open, the browser kept waiting, and a chat stream (arena.ai)
+// was long dead by the time the watchdog noticed. 10 s halves the blind window and costs
+// ~40 bytes of ciphertext per ping — cheaper than any dropped request.
+const keepaliveInterval = 10 * time.Second
+
 // deadAfterDefault is how long the tunnel may stay silent before it is declared dead.
-// The keepalive loop pings every 20 s and the server answers with an encrypted pong,
-// so 60 s means three consecutive unanswered pings.
-const deadAfterDefault = 60 * time.Second
+// The keepalive loop pings every keepaliveInterval and the server answers with an encrypted
+// pong, so 30 s is three consecutive unanswered pings.
+//
+// 30 s (was 60 s): on a mobile carrier a dead path is usually a NAT rebind or a cell
+// handover, and the tunnel must be rebuilt before the browser gives up on its own. Worst
+// case detection is now keepaliveInterval + deadAfter = 40 s, and the common case (the very
+// next ping after the path dies) is ~10-20 s.
+const deadAfterDefault = 30 * time.Second
 
 // Escalation ladder for the auto transport: cheap-and-fast first, then progressively more
 // "normal looking" traffic. A DPI-throttled network therefore costs ~7 s instead of ~30 s,
@@ -798,7 +814,7 @@ func (c *Client) StartForwarding() error {
 	if c.cipher == nil {
 		return crypto.ErrSessionNotReady
 	}
-	c.wg.Add(3)
+	c.wg.Add(4)
 	if c.activeTransport == "tls" {
 		go c.tlsReadLoop()
 	} else {
@@ -806,7 +822,41 @@ func (c *Client) StartForwarding() error {
 	}
 	go c.tunReadLoop()
 	go c.keepaliveLoop()
+	go c.deathWatchLoop()
 	return nil
+}
+
+// deathWatchLoop closes the TUN device as soon as the tunnel is declared dead.
+//
+// This is what makes a reconnection feel instant instead of being noticed a minute later.
+// While the TUN stays up, every socket of every app still believes it has a route: Chrome
+// sits on an open TCP connection and waits for bytes that will never arrive, so a chat
+// stream (arena.ai) fails with "message recovery failed" instead of reconnecting promptly.
+// Closing the device makes the kernel fail those sockets immediately with ENETDOWN, and the
+// browser re-establishes them the moment the new tunnel is up.
+//
+// The device is detached first, so Close() in the Android service (which closes its own
+// ParcelFileDescriptor) cannot double-close what this loop already handled.
+func (c *Client) deathWatchLoop() {
+	defer c.wg.Done()
+	select {
+	case <-c.stopCh:
+		return
+	case <-c.deadCh:
+	}
+	c.attachMu.Lock()
+	dev := c.tunDev
+	owned := c.ownsTUN
+	c.tunDev = nil
+	c.ownsTUN = false
+	c.attachMu.Unlock()
+	if dev != nil && owned {
+		// Deliberately close it: a dead tunnel must not keep pretending to carry traffic.
+		// Say so out loud — "the VPN quietly turned itself off" is otherwise indistinguishable
+		// from a crash, and this line is what proves the watchdog did its job.
+		log.Printf("Tunnel declared dead after %s of silence — closing TUN so sockets fail fast and reconnect", c.deadAfter)
+		_ = dev.Close()
+	}
 }
 
 // AssignedCIDR returns the IPv4 address and prefix assigned during handshake (e.g. "10.8.0.2/24").
@@ -1078,7 +1128,7 @@ func (c *Client) sendControlPacket(pktType byte) error {
 
 func (c *Client) keepaliveLoop() {
 	defer c.wg.Done()
-	ticker := time.NewTicker(20 * time.Second)
+	ticker := time.NewTicker(keepaliveInterval)
 	defer ticker.Stop()
 	for {
 		select {
