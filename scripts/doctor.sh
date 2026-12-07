@@ -201,6 +201,42 @@ fi
 
 # ---------------------------------------------------------------- 7. ключи
 echo
+# ---------------------------------------------------------------- 6б. самообновление APK
+echo
+echo "[6б] Самообновление приложения"
+DL_DIR="${ASTRAVPN_DOWNLOAD_DIR:-${INSTALL_DIR}/downloads}"
+if [[ -f "${DL_DIR}/AstraVPN.apk" ]]; then
+  DL_SIZE="$(stat -c%s "${DL_DIR}/AstraVPN.apk" 2>/dev/null || echo 0)"
+  if [[ "${DL_SIZE}" -gt 1000000 ]]; then
+    ok "клиентский APK на сервере: $(numfmt --to=iec "${DL_SIZE}" 2>/dev/null || echo "${DL_SIZE} B")"
+    # The panel advertises a version number compiled INTO the binary. If that number is lower
+    # than the APK actually published, every phone concludes there is nothing to install —
+    # a silent dead end that looks exactly like "updates stopped working".
+    ADVERTISED="$(curl -fsS --max-time 6 "http://127.0.0.1:8080/api/client/v1/app-update" 2>/dev/null |
+      sed -nE 's/.*"latest_version_code":([0-9]+).*/\1/p' || true)"
+    if [[ -n "${ADVERTISED}" ]]; then
+      echo "      панель объявляет клиенту версию: ${ADVERTISED}"
+      echo "      если она меньше версии опубликованного APK — обновите сервер (update-vps.sh),"
+      echo "      иначе телефоны не увидят обновление."
+    else
+      warn "не удалось прочитать /api/client/v1/app-update"
+    fi
+  else
+    bad "файл ${DL_DIR}/AstraVPN.apk подозрительно мал (${DL_SIZE} B) — вероятно, скачалась страница ошибки"
+    act "sudo ./scripts/publish-apk.sh"
+  fi
+else
+  warn "APK для клиентов не опубликован — приложение не сможет обновиться с вашего сервера"
+  act "sudo ./scripts/publish-apk.sh"
+fi
+if [[ -f "${DL_DIR}/AstraVPN-Admin.apk" ]]; then
+  ok "админский APK на сервере есть"
+else
+  warn "админский APK не опубликован (/download/AstraVPN-Admin.apk отдаст 404)"
+  act "sudo ./scripts/publish-apk.sh"
+fi
+
+echo
 echo "[7] Ключи доступа"
 if [[ -n "${STATUS}" && -n "${ADMIN_PASS:-}" ]]; then
   T="$(curl -fsS --max-time 8 -X POST http://127.0.0.1:8080/api/auth/login \

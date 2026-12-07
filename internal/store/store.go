@@ -1312,8 +1312,14 @@ func (s *Store) ExportClientProfileForNode(peerID string, nodeID string) (*Clien
 }
 
 const (
-	CurrentAndroidVersionCode = 21
-	CurrentAndroidVersionName = "2.9.1"
+	// CurrentAndroidVersionCode is what the Control Plane advertises to the commercial app.
+	//
+	// THIS MUST BE BUMPED WITH build.gradle.kts. The commercial build never asks GitHub for
+	// updates (that dependency is deliberately absent from the product) — it only asks the
+	// Control Plane. A server still advertising 21 while the APK is 26 tells every customer's
+	// phone there is nothing to install, so bug fixes never reach them.
+	CurrentAndroidVersionCode = 26
+	CurrentAndroidVersionName = "2.9.6"
 	// Self-hosted fallback: served by the Control Plane itself from ./downloads
 	DefaultApkDownloadURL = "/download/AstraVPN.apk"
 
