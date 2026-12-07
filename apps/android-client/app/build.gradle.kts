@@ -10,8 +10,8 @@ android {
     defaultConfig {
         minSdk = 26
         targetSdk = 34
-        versionCode = 23
-        versionName = "2.9.3"
+        versionCode = 24
+        versionName = "2.9.4"
     }
 
     /**
@@ -61,7 +61,20 @@ android {
             manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_round"
             buildConfigField("boolean", "IS_COMMERCIAL", "true")
             buildConfigField("String", "DEFAULT_APP_TITLE", "\"AstraVPN\"")
-            buildConfigField("String", "DEFAULT_CONTROL_PLANE_URL", "\"$bakedControlPlane\"")
+            // First launch must be usable, not interrogative. A build with an empty default
+            // opened straight onto «Укажите адрес сервера» — the customer had to be told a
+            // hostname before the app could do anything. Ship the operator's own HTTPS
+            // control plane instead; anyone else can still override it in «Профиль», and
+            // `-PastraControlPlaneUrl=…` wins when a different domain is wanted.
+            //
+            // HTTPS, not http://IP:8080: the panel is fronted by Caddy with a real
+            // certificate, so the first launch works on networks that block bare ports,
+            // and nothing sensitive travels in clear text.
+            buildConfigField(
+                "String",
+                "DEFAULT_CONTROL_PLANE_URL",
+                "\"${bakedControlPlane.ifBlank { "https://astravpn79.duckdns.org" }}\""
+            )
         }
     }
 

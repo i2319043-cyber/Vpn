@@ -604,15 +604,32 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                                 scope.launch { syncSubscription(controlPlaneUrl, subToken) }
                             }
                         },
-                        onOpenQr = {
-                            val host = controlPlaneUrl.trim().trimEnd('/')
-                            val token = subToken.trim()
-                            if (host.isBlank() || token.isBlank()) {
-                                currentTab = BottomTab.PROFILE
-                                statusBanner = "Укажите сервер и ключ в разделе «Профиль»"
-                            } else {
-                                openExternalUrl(context, "$host/connect/$token")
+                        // «Ввести ключ» — the field lives in Профиль. Go there directly and
+                        // say why, instead of leaving a dashboard that looks broken.
+                        onOpenProfile = {
+                            currentTab = BottomTab.PROFILE
+                            if (subToken.isBlank()) {
+                                statusBanner = "Вставьте ключ из бота — сервер подставится сам"
                             }
+                        },
+                        // «QR-код» opens the scanner immediately; it used to bounce to Профиль
+                        // and make the user hunt for the camera button.
+                        onScanQr = {
+                            scanSubscriptionQrCode(
+                                context = context,
+                                onResult = { scannedHost, tok ->
+                                    if (scannedHost != null) updateControlPlaneUrl(scannedHost)
+                                    updateSubToken(tok)
+                                    scope.launch {
+                                        syncSubscription(
+                                            scannedHost ?: controlPlaneUrl,
+                                            tok,
+                                            switchToTunnelTab = true
+                                        )
+                                    }
+                                },
+                                onError = { err -> statusBanner = err }
+                            )
                         }
                     )
 
@@ -1064,7 +1081,8 @@ private fun TunnelDashboardTab(
     onOpenLocations: () -> Unit,
     onCopyIp: () -> Unit,
     onRefreshSubscription: () -> Unit,
-    onOpenQr: () -> Unit
+    onOpenProfile: () -> Unit,
+    onScanQr: () -> Unit
 ) {
     val context = LocalContext.current
     val isConnected = tunnelStats.state == "CONNECTED"
@@ -1106,7 +1124,7 @@ private fun TunnelDashboardTab(
                 contentPadding = 16.dp
             ) {
                 Text(
-                    "Подключите ключ доступа",
+                    "Один шаг до подключения",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
@@ -1115,14 +1133,17 @@ private fun TunnelDashboardTab(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    "Вставьте код из Telegram-бота (начинается с sub_) — сервер и локации подтянутся сами.",
+                    "Вставьте ключ из Telegram-бота (начинается с sub_) или нажмите «QR-код». Адрес сервера уже вшит — вводить его не нужно.",
                     color = CyberTextMuted,
                     fontSize = 12.sp
                 )
                 Spacer(modifier = Modifier.height(12.dp))
+                // Two different doors, not the same one twice. Both buttons used to call
+                // onOpenQr, so «QR-код» silently dropped the user on the Profile screen and
+                // did nothing else — the most common first-launch confusion there is.
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
-                        onClick = onOpenQr,
+                        onClick = onOpenProfile,
                         colors = ButtonDefaults.buttonColors(containerColor = CyberEmeraldBright),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
@@ -1137,7 +1158,7 @@ private fun TunnelDashboardTab(
                         )
                     }
                     OutlinedButton(
-                        onClick = onOpenQr,
+                        onClick = onScanQr,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -1440,7 +1461,7 @@ private fun TunnelDashboardTab(
                 label = "QR-код",
                 accent = CyberBlue,
                 modifier = Modifier.weight(1.1f),
-                onClick = onOpenQr
+                onClick = onScanQr
             )
         }
 
@@ -1803,7 +1824,9 @@ private fun ProfileAndSettingsTab(
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
-    var showAdvanced by remember { mutableStateOf(false) }
+    // Only worth showing when the build ships no server of its own. With a baked default
+    // (a normal customer build) the field would just be one more thing to misunderstand.
+    var showAdvanced by remember { mutableStateOf(controlPlaneUrl.isBlank()) }
     var showLegal by remember { mutableStateOf(false) }
 
     val expiresAt = manifest?.expiresAt.orEmpty()
@@ -1948,7 +1971,7 @@ private fun ProfileAndSettingsTab(
                 contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = if (showAdvanced) "Скрыть ручной ввод" else "Указать сервер вручную",
+                    text = if (showAdvanced) "Скрыть адрес сервера" else "Другой сервер вручную",
                     color = CyberTextMuted,
                     fontSize = 11.sp
                 )
@@ -1969,7 +1992,7 @@ private fun ProfileAndSettingsTab(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    "Нужно только если бот не прислал ссылку автоматически.",
+                    "Обычно менять не нужно: адрес подставляется сам из ключа или из сборки.",
                     color = CyberTextMuted,
                     fontSize = 11.sp
                 )
