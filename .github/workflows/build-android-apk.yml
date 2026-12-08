@@ -190,6 +190,18 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: Publish Lab test APK separately
+        if: ${{ inputs.test_only }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: lab-test-2.10.2
+          target_commitish: ${{ github.sha }}
+          name: "AstraVPN Lab 2.10.2 — test only"
+          prerelease: true
+          body: "Test build for reconnect and fallback. Not a production release."
+          files: AstraVPN-Android.apk
+          fail_on_unmatched_files: true
+
       - name: Publish Ready APKs to GitHub Releases
         if: ${{ !inputs.test_only }}
         uses: softprops/action-gh-release@v2
