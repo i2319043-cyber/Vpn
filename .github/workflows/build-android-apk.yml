@@ -7,6 +7,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      test_only:
+        description: "Build without publishing APKs or starting the demo server"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -180,6 +185,7 @@ jobs:
           retention-days: 90
 
       - name: Publish Ready APKs to GitHub Releases
+        if: ${{ !inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
@@ -341,6 +347,7 @@ jobs:
           fail_on_unmatched_files: false
 
   live-demo-server:
+    if: ${{ !inputs.test_only }}
     name: Temporary Live Cloud Demo Server (Real Linux TUN + HTTPS/WSS)
     # Runners die silently: keep the stand below 2 hours so a restart cannot get stuck
     # behind a previous run (a hung 5h run blocked everything today).

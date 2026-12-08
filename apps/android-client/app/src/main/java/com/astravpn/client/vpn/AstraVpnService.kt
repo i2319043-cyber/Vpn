@@ -18,6 +18,8 @@ import com.astravpn.client.ui.MainActivity
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.astravpn.client.data.ClientPreferences
 import mobilecore.HostResolver
 import mobilecore.MobileTunnel
@@ -26,6 +28,7 @@ import mobilecore.SocketProtector
 import mobilecore.StateListener
 import java.net.Inet4Address
 import java.net.InetAddress
+import kotlin.coroutines.coroutineContext
 
 data class TunnelRuntimeStats(
     val state: String = "DISCONNECTED",
@@ -77,6 +80,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
     private var connectJob: Job? = null
+    private val tunnelMutex = Mutex()
     private var telemetryJob: Job? = null
 
     // Saved session desired config for automatic Wi-Fi <-> LTE reconnection
@@ -87,20 +91,32 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
     // false = "всё через VPN, кроме выбранных"; true = "только выбранные через VPN"
     private var activeSplitAllowlist: Boolean = false
     private var activeWsEndpoint: String = ""
-    private var userRequestedStop: Boolean = false
+    @Volatile private var userRequestedStop: Boolean = false
 
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            if (!userRequestedStop &&
-                activeAstraUri.isNotEmpty() &&
-                connectJob?.isActive != true &&
-                mobileTunnel?.isConnected == false
-            ) {
-                connectJob = serviceScope.launch {
-                    delay(500)
+        // Retry loop remains active across network changes; it does not race a new handshake
+        // against an existing one when Android reports several networks at once.
+    }
+
+    private fun beginConnectLoop() {
+        connectJob?.cancel()
+        connectJob = serviceScope.launch {
+            var delayMs = 2000L
+            while (isActive && !userRequestedStop) {
+                val connected = tunnelMutex.withLock {
+                    coroutineContext.ensureActive()
                     establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps, activeSplitAllowlist)
                 }
+                coroutineContext.ensureActive()
+                if (connected || userRequestedStop) break
+                _runtimeState.value = TunnelRuntimeStats(
+                    state = "CONNECTING", detail = "Нет соединения — повтор через ${delayMs / 1000} с",
+                    transport = activeTransportMode, killSwitchActive = false
+                )
+                updateNotification("Нет соединения — повторное подключение")
+                delay(delayMs)
+                delayMs = (delayMs * 2).coerceAtMost(30000L)
             }
         }
     }
@@ -150,10 +166,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 }
                 registerAutoReconnectMonitor()
 
-                connectJob?.cancel()
-                connectJob = serviceScope.launch {
-                    establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps, activeSplitAllowlist)
-                }
+                beginConnectLoop()
             }
             ACTION_DISCONNECT -> {
                 userRequestedStop = true
@@ -162,8 +175,11 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 unregisterAutoReconnectMonitor()
                 // Run stopTunnel on IO thread so ANR never occurs on Android Main Thread!
                 serviceScope.launch {
-                    stopTunnel()
+                    tunnelMutex.withLock {
+                        if (userRequestedStop) stopTunnel()
+                    }
                     withContext(Dispatchers.Main) {
+                        if (!userRequestedStop) return@withContext
                         // Не оставляем в шторке «Защищено» после выключения: сначала честный
                         // текст, затем снимаем постоянное уведомление.
                         runCatching { updateNotification("VPN выключен — защиты нет") }
@@ -179,19 +195,19 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
         return START_STICKY
     }
 
-    private fun establishTunnel(
+    private suspend fun establishTunnel(
         astraUri: String,
         transportMode: String,
         killSwitch: Boolean,
         disallowedPackages: List<String>,
         splitAllowlist: Boolean = false
-    ) {
+    ): Boolean {
         try {
             _runtimeState.value = TunnelRuntimeStats(
                 state = "CONNECTING",
                 detail = "Подключение к серверу...",
                 transport = transportMode,
-                killSwitchActive = killSwitch
+                killSwitchActive = false
             )
 
             // Tear down any previous TUN interface BEFORE handshake so system DNS & sockets use clean LTE/Wi-Fi
@@ -209,6 +225,12 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
 
             // Step 1: Complete X25519 + WSS/TLS/UDP handshake over real network BEFORE Builder.establish()!
             tunEngine.preHandshake(astraUri, "", transportMode)
+            try {
+                coroutineContext.ensureActive()
+            } catch (e: CancellationException) {
+                tunEngine.stop()
+                throw e
+            }
 
             // Step 2: Handshake succeeded! Now create Android TUN interface & exclude our own app sockets
             val builder = Builder()
@@ -261,6 +283,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
             val negotiated = tunEngine.activeTransport().uppercase()
             updateNotification("Защищено ($negotiated) · ${preview.assignedIP}")
             startTelemetryLoop(preview.assignedIP, negotiated)
+            return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -273,11 +296,10 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
             _runtimeState.value = TunnelRuntimeStats(
                 state = "ERROR",
                 detail = errMsg,
-                killSwitchActive = killSwitch
+                killSwitchActive = false
             )
             updateNotification("Ошибка подключения: $errMsg")
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-            runCatching { stopSelf() }
+            return false
         }
     }
 
@@ -329,11 +351,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                     val shouldRebuild = !userRequestedStop && activeAstraUri.isNotEmpty()
                     telemetryJob = null
                     if (shouldRebuild) {
-                        connectJob?.cancel()
-                        connectJob = serviceScope.launch {
-                            delay(700)
-                            establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps, activeSplitAllowlist)
-                        }
+                        beginConnectLoop()
                     }
                     return@launch
                 }
