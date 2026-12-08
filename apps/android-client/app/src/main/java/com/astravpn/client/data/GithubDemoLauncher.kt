@@ -11,6 +11,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
+class GitHubClientIdRejected : Exception("GitHub не принял Client ID. Проверьте Client ID и Device Flow.")
+
 /** OAuth device flow: no GitHub secret is included in the APK. */
 class GithubDemoLauncher(context: Context) {
     private val plain = context.getSharedPreferences("github_lab_config", Context.MODE_PRIVATE)
@@ -60,6 +62,7 @@ class GithubDemoLauncher(context: Context) {
         val device = withContext(Dispatchers.IO) {
             val (status, body) = request("https://github.com/login/device/code", "POST",
                 form(mapOf("client_id" to clientId, "scope" to "public_repo")))
+            if (status == 404) throw GitHubClientIdRejected()
             if (status != 200) throw IllegalStateException("Не удалось начать авторизацию GitHub (HTTP $status)")
             JSONObject(body)
         }

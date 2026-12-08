@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.astravpn.client.BuildConfig
 import com.astravpn.client.data.AppUpdateMetadata
 import com.astravpn.client.data.ClientPreferences
+import com.astravpn.client.data.GitHubClientIdRejected
 import com.astravpn.client.data.GithubDemoLauncher
 import com.astravpn.client.data.InAppApkUpdater
 import com.astravpn.client.data.InstalledAppLite
@@ -375,6 +376,10 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
+        } catch (error: GitHubClientIdRejected) {
+            statusBanner = error.message
+            githubClientId = githubLauncher.clientId
+            githubSetup = true
         } catch (error: Exception) {
             statusBanner = error.message ?: "Не удалось запустить GitHub-сервер"
         } finally {
@@ -491,7 +496,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             title = { Text("Настройка GitHub для Lab") },
             text = {
                 Column {
-                    Text("Укажите Client ID вашего GitHub OAuth App с включённым Device Flow. Пароль и секрет приложения не нужны.")
+                    Text("Укажите Client ID вашего GitHub OAuth App с включённым Device Flow. Если GitHub не принял прежний ID, замените его здесь. Пароль и секрет приложения не нужны.")
                     OutlinedTextField(value = githubClientId, onValueChange = { githubClientId = it.trim() },
                         label = { Text("Client ID") }, singleLine = true)
                 }
