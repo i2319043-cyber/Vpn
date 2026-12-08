@@ -103,6 +103,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Configure test build version
+        if: ${{ inputs.test_only }}
+        run: |
+          echo "ASTRA_TEST_VERSION_CODE=32" >> "$GITHUB_ENV"
+          echo "ASTRA_TEST_VERSION_NAME=2.10.2-test" >> "$GITHUB_ENV"
+
       - name: Assemble Signed Release APKs (Demo Lab + Commercial editions)
         working-directory: apps/android-client
         env:
