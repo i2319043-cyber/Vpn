@@ -363,7 +363,13 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 prefs.subToken = ready.second
                 statusBanner = "Сервер готов. Загружаем подключение…"
                 syncSubscription(ready.first, ready.second)
-                val node = selectedNode ?: throw IllegalStateException("Сервер готов, но подключение не получено")
+                // syncSubscription displays the underlying failure. Do not overwrite it with
+                // a generic message, otherwise network/HTTP failures are impossible to diagnose.
+                val node = selectedNode
+                if (node == null) {
+                    if (statusBanner.isNullOrBlank()) statusBanner = "Сервер ответил, но в подписке нет доступных узлов"
+                    return
+                }
                 currentTab = BottomTab.TUNNEL
                 val permission = VpnService.prepare(context)
                 if (permission != null) vpnPermissionLauncher.launch(permission)

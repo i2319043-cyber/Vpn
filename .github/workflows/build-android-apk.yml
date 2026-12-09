@@ -106,8 +106,8 @@ jobs:
       - name: Configure test build version
         if: ${{ inputs.test_only }}
         run: |
-          echo "ASTRA_TEST_VERSION_CODE=34" >> "$GITHUB_ENV"
-          echo "ASTRA_TEST_VERSION_NAME=2.10.4-test" >> "$GITHUB_ENV"
+          echo "ASTRA_TEST_VERSION_CODE=35" >> "$GITHUB_ENV"
+          echo "ASTRA_TEST_VERSION_NAME=2.10.5-test" >> "$GITHUB_ENV"
 
       - name: Assemble Signed Release APKs (Demo Lab + Commercial editions)
         working-directory: apps/android-client
@@ -194,9 +194,9 @@ jobs:
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: lab-test-2.10.4
+          tag_name: lab-test-2.10.5
           target_commitish: ${{ github.sha }}
-          name: "AstraVPN Lab 2.10.4 — test only"
+          name: "AstraVPN Lab 2.10.5 — test only"
           prerelease: true
           body: "Test build for reconnect and fallback. Not a production release."
           files: AstraVPN-Android.apk
