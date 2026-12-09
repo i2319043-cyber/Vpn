@@ -28,7 +28,7 @@ class ClientPreferences(context: Context) {
         val url = controlPlaneUrl.lowercase()
         val cached = cachedManifestJson.lowercase()
         val demo = url.contains("trycloudflare.com") || url.contains("lhr.life") ||
-            url.contains("pinggy.link") || url.contains("serveo") ||
+            url.contains("pinggy.link") || url.contains("pinggy-free.link") || url.contains("pinggy.net") || url.contains("serveo") ||
             cached.contains("cloud live server (github")
         val active = if (demo) "github" else "main"
         prefs.edit().putString("lab_active_server", active).apply()
