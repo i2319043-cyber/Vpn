@@ -1166,6 +1166,7 @@ private fun TunnelDashboardTab(
     val isConnected = tunnelStats.state == "CONNECTED"
     val isConnecting = tunnelStats.state == "CONNECTING"
     val isError = tunnelStats.state == "ERROR"
+    val isStale = isConnected && tunnelStats.serverSilenceSec >= 25L
 
     val expiresAt = manifest?.expiresAt.orEmpty()
     val hasExpiry = SubscriptionExpiry.parse(expiresAt) != null
@@ -1259,8 +1260,8 @@ private fun TunnelDashboardTab(
         AnimatedContent(
             targetState = when {
                 isError -> "Ошибка соединения"
-                isConnected && selectedNode != null -> "Ваш IP скрыт"
-                isConnected -> "Соединение защищено"
+                isStale -> "Сервер не отвечает"
+                isConnected -> "Туннель подключён"
                 isConnecting -> "Устанавливаем туннель…"
                 else -> "VPN выключен"
             },
@@ -1335,8 +1336,9 @@ private fun TunnelDashboardTab(
         Spacer(modifier = Modifier.height(2.dp))
 
         CyberPowerOrb(
-            isConnected = isConnected,
+            isConnected = isConnected && !isStale,
             isConnecting = isConnecting,
+            isStale = isStale,
             transportLabel = when (transportMode) {
                 "tls" -> "ОБХОД БЛОКИРОВОК"
                 "udp" -> "БЫСТРЫЙ UDP"

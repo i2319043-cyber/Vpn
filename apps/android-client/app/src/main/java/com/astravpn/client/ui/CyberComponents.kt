@@ -265,7 +265,7 @@ fun StatusPill(
     val label = when {
         isError -> "ОШИБКА"
         stale -> "НЕТ ОТВЕТА ${serverSilenceSec}с"
-        isConnected -> "ЗАЩИЩЕНО"
+        isConnected -> "ПОДКЛЮЧЕНО"
         isConnecting -> "ПОДКЛЮЧЕНИЕ"
         else -> "ЗАЩИТА ВЫКЛЮЧЕНА"
     }
@@ -751,6 +751,7 @@ fun CyberPowerOrb(
     isConnected: Boolean,
     isConnecting: Boolean,
     transportLabel: String,
+    isStale: Boolean = false,
     onClick: () -> Unit
 ) {
     val infinite = rememberInfiniteTransition(label = "orb")
@@ -1002,8 +1003,9 @@ fun CyberPowerOrb(
                 Spacer(modifier = Modifier.height(7.dp))
                 Text(
                     text = when {
+                        isStale -> "НЕТ ОТВЕТА"
                         isConnecting -> "СВЯЗЬ…"
-                        isConnected -> "ЗАЩИЩЕНО"
+                        isConnected -> "ПОДКЛЮЧЕНО"
                         else -> "ПУСК"
                     },
                     color = Color.White,
