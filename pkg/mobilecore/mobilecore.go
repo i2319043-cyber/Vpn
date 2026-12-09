@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -201,6 +202,23 @@ func (m *MobileTunnel) StartWithFD(uriOrJSON string, endpointOverride string, tu
 	return m.StartWithFDAndMode(uriOrJSON, endpointOverride, "auto", tunFD)
 }
 
+// repairLoopbackTLS fixes old profiles that advertised a phone-local fallback while
+// their primary endpoint was public. Preserve true loopback test profiles and WS URLs.
+func repairLoopbackTLS(cfg *store.ClientProfileConfig) {
+	tlsHost, port, err := net.SplitHostPort(strings.TrimSpace(cfg.TLSEndpoint))
+	if err != nil || (tlsHost != "localhost" && (net.ParseIP(tlsHost) == nil || !net.ParseIP(tlsHost).IsLoopback())) {
+		return
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(cfg.ServerEndpoint))
+	if err != nil || host == "" || strings.EqualFold(host, "localhost") {
+		return
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		return
+	}
+	cfg.TLSEndpoint = net.JoinHostPort(host, port)
+}
+
 // PreHandshake establishes and authenticates the encrypted UDP or TLS/WSS session with the remote VPN server
 // BEFORE Android calls VpnService.Builder.establish(). Follow up with ActivateTUN(tunFD) once Builder.establish() returns.
 func (m *MobileTunnel) PreHandshake(uriOrJSON string, endpointOverride string, transportMode string) error {
@@ -220,6 +238,8 @@ func (m *MobileTunnel) PreHandshake(uriOrJSON string, endpointOverride string, t
 		m.notify("ERROR", err.Error())
 		return err
 	}
+
+	repairLoopbackTLS(cfg)
 
 	var protectFn func(fd int) error
 	if m.protector != nil {

@@ -7,9 +7,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+
+class GitHubClientIdRejected : Exception("GitHub не принял Client ID. Проверьте Client ID и Device Flow.")
 
 /** OAuth device flow: no GitHub secret is included in the APK. */
 class GithubDemoLauncher(context: Context) {
@@ -58,8 +61,13 @@ class GithubDemoLauncher(context: Context) {
         encrypted.getString("token", null)?.let { return it }
         if (clientId.isBlank()) throw IllegalStateException("Сначала укажите Client ID приложения GitHub")
         val device = withContext(Dispatchers.IO) {
-            val (status, body) = request("https://github.com/login/device/code", "POST",
-                form(mapOf("client_id" to clientId, "scope" to "public_repo")))
+            val (status, body) = try {
+                request("https://github.com/login/device/code", "POST",
+                    form(mapOf("client_id" to clientId, "scope" to "public_repo")))
+            } catch (e: IOException) {
+                throw IllegalStateException("Не удалось запросить код GitHub: ошибка сети (${e.javaClass.simpleName})", e)
+            }
+            if (status == 404) throw GitHubClientIdRejected()
             if (status != 200) throw IllegalStateException("Не удалось начать авторизацию GitHub (HTTP $status)")
             JSONObject(body)
         }
@@ -73,12 +81,18 @@ class GithubDemoLauncher(context: Context) {
         val deadline = android.os.SystemClock.elapsedRealtime() + device.optLong("expires_in", 900) * 1000
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             delay(interval * 1000)
-            val result = withContext(Dispatchers.IO) {
-                val (status, body) = request("https://github.com/login/oauth/access_token", "POST",
-                    form(mapOf("client_id" to clientId, "device_code" to code,
-                        "grant_type" to "urn:ietf:params:oauth:grant-type:device_code")))
-                if (status != 200) throw IllegalStateException("Ошибка авторизации GitHub (HTTP $status)")
-                JSONObject(body)
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    val (status, body) = request("https://github.com/login/oauth/access_token", "POST",
+                        form(mapOf("client_id" to clientId, "device_code" to code,
+                            "grant_type" to "urn:ietf:params:oauth:grant-type:device_code")))
+                    if (status != 200) throw IllegalStateException("Ошибка авторизации GitHub (HTTP $status)")
+                    JSONObject(body)
+                }
+            } catch (e: IOException) {
+                // A transient network timeout should not discard a still-valid device code.
+                // Keep polling at the server-specified interval until its expiry.
+                continue
             }
             val access = result.optString("access_token")
             if (access.isNotBlank()) {
@@ -93,12 +107,16 @@ class GithubDemoLauncher(context: Context) {
                 else -> throw IllegalStateException("GitHub не подтвердил авторизацию")
             }
         }
-        throw IllegalStateException("Время авторизации истекло. Повторите запуск")
+        throw IllegalStateException("Не удалось получить подтверждение GitHub до истечения кода. Проверьте связь и повторите вход")
     }
 
     suspend fun dispatch(token: String) = withContext(Dispatchers.IO) {
-        val (status, _) = request("https://api.github.com/repos/i2319043-cyber/Vpn/actions/workflows/live-demo.yml/dispatches",
-            "POST", "{\"ref\":\"main\"}", token)
+        val (status, _) = try {
+            request("https://api.github.com/repos/i2319043-cyber/Vpn/actions/workflows/live-demo.yml/dispatches",
+                "POST", "{\"ref\":\"main\"}", token)
+        } catch (e: IOException) {
+            throw IllegalStateException("Нет ответа GitHub при запуске сервера (${e.javaClass.simpleName}). Запуск мог быть принят; проверьте Actions перед повтором.", e)
+        }
         if (status == 401) encrypted.edit().remove("token").apply()
         if (status != 204) throw IllegalStateException("GitHub не запустил сервер (HTTP $status). Проверьте права GitHub и доступность workflow")
     }

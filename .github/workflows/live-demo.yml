@@ -190,8 +190,8 @@ jobs:
           CFD_URL=""
           touch /tmp/serveo.log
           for i in $(seq 1 20); do
-            LHR_URL=$(tr -d '\r' < /tmp/lhr.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.lhr\.life' | grep -vE 'https://(admin|nokey|docs|www)\.' | tail -n 1 || true)
-            PINGGY_URL=$(tr -d '\r' < /tmp/pinggy.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.[a-z0-9.-]*pinggy\.link' | grep -vE 'dashboard\.pinggy' | tail -n 1 || true)
+            LHR_URL=$(tr -d '\r' < /tmp/lhr.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+(\.[a-z0-9-]+)*\.lhr\.life' | grep -vE 'https://(admin|nokey|docs|www)\.' | tail -n 1 || true)
+            PINGGY_URL=$(tr -d '\r' < /tmp/pinggy.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+(\.[a-z0-9-]+)*\.(pinggy\.link|pinggy-free\.link|pinggy\.net)' | grep -vE 'dashboard\.pinggy' | tail -n 1 || true)
             SERVEO_URL=$(tr -d '\r' < /tmp/serveo.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.(serveousercontent\.com|serveo\.net)' | grep -v 'console\.serveo\.net' | tail -n 1 || true)
             CFD_URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cfd.log | tail -n 1 || true)
             if [ -n "$LHR_URL" ] && { [ -n "$PINGGY_URL" ] || [ -n "$SERVEO_URL" ] || [ -n "$CFD_URL" ]; }; then
@@ -285,9 +285,9 @@ jobs:
           END_TS=$(( $(date +%s) + 335 * 60 ))
           LAST_PUBLISHED=""
           while [ $(date +%s) -lt $END_TS ]; do
-            NEW_LHR=$(tr -d '\r' < /tmp/lhr.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.lhr\.life' | grep -vE 'https://(admin|nokey|docs|www)\.' | tail -n 1 || true)
+            NEW_LHR=$(tr -d '\r' < /tmp/lhr.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+(\.[a-z0-9-]+)*\.lhr\.life' | grep -vE 'https://(admin|nokey|docs|www)\.' | tail -n 1 || true)
             [ -n "$NEW_LHR" ] && LHR_URL="$NEW_LHR"
-            NEW_PINGGY=$(tr -d '\r' < /tmp/pinggy.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.[a-z0-9.-]*pinggy\.link' | grep -vE 'dashboard\.pinggy' | tail -n 1 || true)
+            NEW_PINGGY=$(tr -d '\r' < /tmp/pinggy.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+(\.[a-z0-9-]+)*\.(pinggy\.link|pinggy-free\.link|pinggy\.net)' | grep -vE 'dashboard\.pinggy' | tail -n 1 || true)
             [ -n "$NEW_PINGGY" ] && PINGGY_URL="$NEW_PINGGY"
             NEW_SERVEO=$(tr -d '\r' < /tmp/serveo.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.(serveousercontent\.com|serveo\.net)' | grep -v 'console\.serveo\.net' | tail -n 1 || true)
             [ -n "$NEW_SERVEO" ] && SERVEO_URL="$NEW_SERVEO"
