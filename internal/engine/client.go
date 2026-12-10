@@ -181,12 +181,18 @@ func (c *Client) Handshake(timeout time.Duration) error {
 		if tlsTimeout < 10*time.Second {
 			tlsTimeout = 10 * time.Second
 		}
+		primary := strings.TrimSpace(c.cfg.TLSEndpoint)
+		if c.endpointOverride != "" && c.transportPref == "tls" {
+			primary = c.endpointOverride
+		}
 		err := c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, tlsTimeout)
 		if err == nil {
 			return nil
 		}
-		// The primary TLS door is blocked or throttled: fall through to the hidden WS path.
-		if wsEP := strings.TrimSpace(c.wsEndpoint); wsEP != "" && wsEP != c.cfg.TLSEndpoint {
+		// If the advertised hidden path is stale or a proxy mishandles it, try the other
+		// manifest endpoint and then the server's compatibility route on the same host.
+		lastErr := err
+		for _, wsEP := range wsFallbackCandidates(primary, c.wsEndpoint) {
 			saved := c.cfg.TLSEndpoint
 			c.cfg.TLSEndpoint = wsEP
 			wsErr := c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, ladderWSTimeout)
@@ -195,9 +201,9 @@ func (c *Client) Handshake(timeout time.Duration) error {
 				c.cfg.TLSEndpoint = wsEP
 				return nil
 			}
-			return fmt.Errorf("tls: %v; websocket: %w", err, wsErr)
+			lastErr = fmt.Errorf("tls: %v; websocket fallback: %w", err, wsErr)
 		}
-		return err
+		return lastErr
 	}
 
 	udpBudget := timeout
@@ -250,9 +256,9 @@ func (c *Client) Handshake(timeout time.Duration) error {
 		}
 		lastTlsErr = err
 	}
-	// Last resort: the stealth WebSocket tunnel. It rides ordinary HTTPS on 443 with a real
-	// certificate, which is the one shape of traffic almost nothing on earth blocks outright.
-	if wsEP := strings.TrimSpace(c.wsEndpoint); wsEP != "" {
+	// Last resort: the stealth WebSocket tunnel. If its hidden path is rejected, try the
+	// compatibility route on the same HTTPS host before giving up.
+	for _, wsEP := range wsFallbackCandidates(c.cfg.TLSEndpoint, c.wsEndpoint) {
 		saved := c.cfg.TLSEndpoint
 		c.cfg.TLSEndpoint = wsEP
 		err := c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, wsBudget)
@@ -267,6 +273,49 @@ func (c *Client) Handshake(timeout time.Duration) error {
 		lastTlsErr = udpErr
 	}
 	return lastTlsErr
+}
+
+// wsFallbackCandidates returns the advertised WS endpoint followed by the public compatibility
+// route for generated /ws/<secret> paths. The caller has already tried primary, and the
+// compatibility path is deliberately last so the secret route remains preferred.
+func wsFallbackCandidates(primary, advertised string) []string {
+	primary = strings.TrimSpace(primary)
+	seen := map[string]struct{}{}
+	if primary != "" {
+		seen[primary] = struct{}{}
+	}
+	out := make([]string, 0, 3)
+	add := func(endpoint string) {
+		endpoint = strings.TrimSpace(endpoint)
+		if endpoint == "" {
+			return
+		}
+		u, err := url.Parse(endpoint)
+		if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || u.Host == "" {
+			return
+		}
+		if _, exists := seen[endpoint]; exists {
+			return
+		}
+		seen[endpoint] = struct{}{}
+		out = append(out, endpoint)
+	}
+	add(advertised)
+	add(publicWSCompatibilityEndpoint(primary))
+	add(publicWSCompatibilityEndpoint(advertised))
+	return out
+}
+
+func publicWSCompatibilityEndpoint(endpoint string) string {
+	u, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || u.Host == "" || !strings.HasPrefix(u.Path, "/ws/") {
+		return ""
+	}
+	u.Path = "/api/tunnel/ws"
+	u.RawPath = ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
 }
 
 // SetWSEndpoint registers the stealth wss:// fallback advertised by the Control Plane.

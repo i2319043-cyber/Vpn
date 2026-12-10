@@ -35,6 +35,16 @@ func TestProfileUsesSecretWSPath(t *testing.T) {
 		t.Fatalf("update settings: %v", err)
 	}
 
+	// The live manifest must advertise the exact hidden route the Android client will probe.
+	manifest, err := st.BuildClientManifestForRequestHost(peer.SubscriptionToken, "demo.example.lhr.life", true)
+	if err != nil {
+		t.Fatalf("build manifest: %v", err)
+	}
+	wantManifestEndpoint := "wss://demo.example.lhr.life" + secret
+	if manifest.WSEndpoint != wantManifestEndpoint {
+		t.Fatalf("manifest ws_endpoint = %q, want %q", manifest.WSEndpoint, wantManifestEndpoint)
+	}
+
 	srv := NewServer(st, (*engine.Server)(nil), true)
 	h := srv.Handler()
 
