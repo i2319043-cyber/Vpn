@@ -10,10 +10,10 @@ android {
     defaultConfig {
         minSdk = 26
         targetSdk = 34
-        versionCode = 31
-        versionName = "2.10.1"
-        // CI-only test build; never advertised as the production release.
-        System.getenv("ASTRA_TEST_VERSION_CODE")?.toIntOrNull()?.let { versionCode = it }
+        versionCode = 38
+        versionName = "2.10.2"
+        // CI-only test builds may vary the displayed name, but must keep the production
+        // versionCode so a later official APK can always replace the test APK.
         System.getenv("ASTRA_TEST_VERSION_NAME")?.takeIf { it.isNotBlank() }?.let { versionName = it }
     }
 
