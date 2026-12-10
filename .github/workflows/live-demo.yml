@@ -103,6 +103,7 @@ jobs:
           # serveo's free plan fronts every request with an HTML warning page, which a phone
           # cannot get past automatically. It is never published as a demo mirror.
           HEALTHY_MIRRORS=()
+          declare -a PROBE_FAILURES=()
           pick_mirrors() {
             HEALTHY_MIRRORS=()
             local u
@@ -118,22 +119,27 @@ jobs:
           }
 
           write_live_json() {
-            local mirrors_json="[]" active="false" wss=""
+            local mirrors_json="[]" probe_diagnostics_json="[]" active="false" wss=""
             if [ ${#HEALTHY_MIRRORS[@]} -gt 0 ]; then
               mirrors_json=$(printf '%s\n' "${HEALTHY_MIRRORS[@]}" | jq -R . | jq -s 'unique')
               active="true"
               wss="wss://${LIVE_URL#https://}/api/tunnel/ws"
+            elif [ ${#PROBE_FAILURES[@]} -gt 0 ]; then
+              probe_diagnostics_json=$(printf '%s\n' "${PROBE_FAILURES[@]}" | jq -R . | jq -s .)
             fi
             jq -n \
               --argjson active "$active" \
               --arg url "$LIVE_URL" \
               --argjson mirrors "$mirrors_json" \
+              --argjson probe_diagnostics "$probe_diagnostics_json" \
               --arg wss "$wss" \
               --arg sub "$SUB_TOK" \
               --arg pass "admin" \
               --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
               '{
                 active: $active,
+                reason: (if $active then "" else "no mirror passed the runner-side HTTPS-over-VPN probe" end),
+                probe_diagnostics: $probe_diagnostics,
                 live_url: $url,
                 pinggy_url: "",
                 serveo_url: "",
@@ -287,28 +293,44 @@ jobs:
           # traffic flow. Use a separate short-lived peer and network namespace; never reuse
           # the user's peer because doing so would disconnect the user's VPN session.
           go build -o /tmp/astravpn-probe-client ./cmd/vpn-client
-          declare -A PROBE_RESULT=() PROBE_CHECKED_AT=()
+          declare -A PROBE_RESULT=() PROBE_CHECKED_AT=() PROBE_DETAIL=()
           filter_working_vpn_mirrors() {
-            local verified=() candidate now previous
+            local verified=() candidate now previous probe_log probe_detail probe_message
+            PROBE_FAILURES=()
             now=$(date +%s)
             for candidate in "${HEALTHY_MIRRORS[@]}"; do
               previous=${PROBE_CHECKED_AT[$candidate]:-0}
               if (( now - previous < 60 )); then
                 if [[ ${PROBE_RESULT[$candidate]:-failed} == passed ]]; then
                   verified+=("$candidate")
+                else
+                  PROBE_FAILURES+=("${PROBE_DETAIL[$candidate]:-$candidate: cached probe failure}")
                 fi
                 continue
               fi
+              probe_log=$(mktemp /tmp/astravpn-probe.XXXXXX)
               if sudo --preserve-env=ASTRA_PROBE_TOKEN bash scripts/probe-demo-tunnel.sh \
-                   "$candidate" /tmp/astravpn-probe-client; then
+                   "$candidate" /tmp/astravpn-probe-client 2>&1 | tee "$probe_log"; then
                 PROBE_RESULT[$candidate]=passed
                 PROBE_CHECKED_AT[$candidate]=$(date +%s)
+                PROBE_DETAIL[$candidate]=""
                 verified+=("$candidate")
               else
                 PROBE_RESULT[$candidate]=failed
                 PROBE_CHECKED_AT[$candidate]=$(date +%s)
-                echo "mirror skipped: HTTPS-over-VPN probe failed (may be tunnel, NAT, or destination blocking)"
+                probe_detail=$(grep -E '^(VPN handshake failed|VPN handshake timed out|VPN interface did not start|FAIL:|partial transfer summary|curl:|.*Handshake failed:)' "$probe_log" | tail -n 6 | tr '\r\n' '  ' | cut -c1-500 || true)
+                if [ -z "$probe_detail" ]; then
+                  probe_detail="probe failed; inspect the Actions job log"
+                fi
+                PROBE_DETAIL[$candidate]="${candidate#https://}: $probe_detail"
+                PROBE_FAILURES+=("${PROBE_DETAIL[$candidate]}")
+                probe_message=${PROBE_DETAIL[$candidate]//%/%25}
+                probe_message=${probe_message//$'\r'/%0D}
+                probe_message=${probe_message//$'\n'/%0A}
+                printf '::warning title=VPN HTTPS probe failed::%s\n' "$probe_message"
+                echo "mirror skipped: HTTPS-over-VPN probe failed"
               fi
+              rm -f "$probe_log"
             done
             HEALTHY_MIRRORS=("${verified[@]}")
             LIVE_URL="${HEALTHY_MIRRORS[0]:-}"
