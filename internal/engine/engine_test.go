@@ -401,6 +401,32 @@ func TestTLSCandidatesKeepsWSS(t *testing.T) {
 	}
 }
 
+func TestWSFallbackCandidatesTryCompatibilityPathAfterSecretPath(t *testing.T) {
+	secret := "wss://demo.example.com/ws/secret-token"
+	got := wsFallbackCandidates(secret, secret)
+	want := []string{"wss://demo.example.com/api/tunnel/ws"}
+	if len(got) != len(want) {
+		t.Fatalf("fallbacks = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("fallbacks[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestWSFallbackCandidatesDoesNotRewriteArbitraryPaths(t *testing.T) {
+	for _, endpoint := range []string{
+		"wss://demo.example.com/custom/secret",
+		"wss://demo.example.com/api/tunnel/ws",
+		"demo.example.com:8443",
+	} {
+		if got := wsFallbackCandidates(endpoint, ""); len(got) != 0 {
+			t.Errorf("fallbacks for %q = %v, want none", endpoint, got)
+		}
+	}
+}
+
 // TestTLSPeerIdentity: SNI and chain verification must follow the endpoint shape. A real DNS
 // name gets a verified handshake (so it looks exactly like browser HTTPS); a bare IP gets no
 // name and no verification, because there is no chain to check.

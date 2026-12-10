@@ -5,8 +5,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mobilecore.Mobilecore
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.URL
+import java.net.UnknownHostException
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.Locale
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+
+data class LiveDemoEndpoint(
+    val controlPlaneUrl: String,
+    val subscriptionToken: String,
+    val wssUpgradeVerified: Boolean,
+    /** Safe diagnostic only; the manifest's secret WebSocket path is never included. */
+    val wssDiagnostic: String = ""
+)
 
 data class VpnNodeItem(
     val id: String,
@@ -74,7 +96,15 @@ class SubscriptionRepository {
         val APP_VERSION_NAME: String = BuildConfig.VERSION_NAME
     }
 
-    suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+    private data class CandidateCheck(
+        val controlPlaneUrl: String,
+        val wssUpgradeVerified: Boolean,
+        val wssDiagnostic: String = ""
+    )
+
+    private class WssProbeException(val safeReason: String) : Exception(safeReason)
+
+    suspend fun discoverLiveCloudDemo(): Result<LiveDemoEndpoint> = withContext(Dispatchers.IO) {
         runCatching {
             // This mutable GitHub Release asset is replaced while Actions starts/restarts the
             // demo. A stable URL can leave the app polling a cached inactive/old payload, so
@@ -119,33 +149,242 @@ class SubscriptionRepository {
                 val clean = u.trim()
                 if (clean.isNotEmpty() && !clean.contains("console.serveo.net") && !candidates.contains(clean)) candidates.add(clean)
             }
-            // Prefer non-Cloudflare tunnels (lhr.life / pinggy.link / serveousercontent) over trycloudflare.com on RU mobile LTE
+            // Prefer non-Cloudflare tunnels (lhr.life / pinggy.link / serveousercontent) over trycloudflare.com on RU mobile LTE.
             val ordered = candidates.sortedBy { if (it.contains("trycloudflare.com")) 1 else 0 }
             val subTok = j.optString("demo_sub_token")
-
-            val reachable = ordered.firstOrNull { candidate ->
-                runCatching {
-                    val probe = (URL("$candidate/api/auth/status").openConnection() as HttpURLConnection).apply {
-                        setRequestProperty("Accept", "application/json")
-                        connectTimeout = 4500
-                        readTimeout = 4500
-                    }
-                    if (probe.responseCode != 200) return@runCatching false
-                    val body = probe.inputStream.bufferedReader().use { it.readText() }
-                    // Tunnel providers may answer 200 with an HTML interstitial page
-                    // ("Continue to Site"), so confirm we really reached an AstraVPN server.
-                    body.trimStart().startsWith("{") && JSONObject(body).has("authenticated")
-                }.getOrDefault(false)
-            }
-
-            if (reachable.isNullOrBlank()) {
-                throw IllegalStateException("Временный облачный демо-сервер сейчас недоступен в сети оператора")
-            }
             if (subTok.isBlank()) {
                 throw IllegalStateException("Данные облачного демо-сервера не полные")
             }
-            reachable to subTok
+
+            // An HTTPS API check alone can select a mirror that answers WebSocket requests with
+            // an ordinary HTTP 200 page. Probe the exact ws_endpoint from that mirror's manifest
+            // on this phone's current network, and prefer a mirror that completes RFC 6455's 101
+            // upgrade. Keep the first HTTPS-only mirror as a diagnostic result; do not mistake a
+            // WSS edge failure for an inactive server and dispatch another GitHub workflow.
+            var firstHttpReachable: CandidateCheck? = null
+            var verified: CandidateCheck? = null
+            for (candidate in ordered) {
+                val apiReachable = runCatching { isAstraApiReachable(candidate) }.getOrDefault(false)
+                if (!apiReachable) continue
+                val check = try {
+                    val secretEndpoint = fetchDiscoveryWssEndpoint(candidate, subTok)
+                    val secretFailure = runCatching {
+                        probeWebSocketUpgrade(secretEndpoint)
+                    }.exceptionOrNull()
+                    if (secretFailure == null) {
+                        CandidateCheck(candidate, wssUpgradeVerified = true)
+                    } else {
+                        // Older clients and some public edges still support the legacy route.
+                        // It is tried only after the per-install hidden path failed.
+                        val legacyEndpoint = secretEndpoint.resolve("/api/tunnel/ws")
+                        val legacyFailure = runCatching {
+                            probeWebSocketUpgrade(legacyEndpoint)
+                        }.exceptionOrNull()
+                        if (legacyFailure == null) {
+                            CandidateCheck(candidate, wssUpgradeVerified = true)
+                        } else {
+                            val failures = listOf(secretFailure, legacyFailure).map(::summarizeWssFailure)
+                            CandidateCheck(
+                                candidate,
+                                wssUpgradeVerified = false,
+                                wssDiagnostic = failures.firstOrNull { it.contains("HTTP ") }
+                                    ?: failures.first()
+                            )
+                        }
+                    }
+                } catch (error: Exception) {
+                    CandidateCheck(
+                        candidate,
+                        wssUpgradeVerified = false,
+                        wssDiagnostic = summarizeWssFailure(error)
+                    )
+                }
+                if (firstHttpReachable == null) firstHttpReachable = check
+                if (check.wssUpgradeVerified) {
+                    verified = check
+                    break
+                }
+            }
+
+            val selected = verified ?: firstHttpReachable
+                ?: throw IllegalStateException("Временный облачный демо-сервер сейчас недоступен в сети оператора")
+            LiveDemoEndpoint(
+                controlPlaneUrl = selected.controlPlaneUrl,
+                subscriptionToken = subTok,
+                wssUpgradeVerified = selected.wssUpgradeVerified,
+                wssDiagnostic = selected.wssDiagnostic
+            )
         }
+    }
+
+    private fun isAstraApiReachable(candidate: String): Boolean {
+        val probe = (URL("${candidate.trimEnd('/')}/api/auth/status").openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            useCaches = false
+            setRequestProperty("Accept", "application/json")
+            connectTimeout = 4500
+            readTimeout = 4500
+        }
+        return try {
+            if (probe.responseCode != 200) return false
+            val body = probe.inputStream.bufferedReader().use { it.readText() }
+            // Tunnel providers may answer 200 with an HTML interstitial page, so require
+            // the actual AstraVPN JSON response before treating a mirror as reachable.
+            body.trimStart().startsWith("{") && JSONObject(body).has("authenticated")
+        } finally {
+            probe.disconnect()
+        }
+    }
+
+    private fun fetchDiscoveryWssEndpoint(candidate: String, subToken: String): URI {
+        val encodedToken = java.net.URLEncoder.encode(subToken.trim(), "UTF-8")
+        val appVersion = java.net.URLEncoder.encode(APP_VERSION_NAME, "UTF-8")
+        val endpoint = URL(
+            "${candidate.trimEnd('/')}/api/client/v1/subscription/$encodedToken?app_version=$appVersion"
+        )
+        val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            useCaches = false
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0")
+            connectTimeout = 4500
+            readTimeout = 4500
+        }
+        val raw = try {
+            if (conn.responseCode !in 200..299) {
+                throw WssProbeException("subscription manifest HTTP ${conn.responseCode}")
+            }
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+        val root = JSONObject(raw)
+        if (!root.optBoolean("allowed", true)) {
+            throw WssProbeException("subscription is not allowed")
+        }
+        val advertised = root.optString("ws_endpoint").trim().takeIf { it.isNotBlank() }
+            ?: advertisedNodeWssEndpoint(root)
+            ?: throw WssProbeException("subscription did not advertise a WSS endpoint")
+        return validateDemoWssEndpoint(candidate, advertised)
+    }
+
+    private fun advertisedNodeWssEndpoint(manifest: JSONObject): String? {
+        val nodes = manifest.optJSONArray("nodes") ?: return null
+        val recommendedId = manifest.optString("recommended_node_id")
+        var fallback = ""
+        for (i in 0 until nodes.length()) {
+            val node = nodes.optJSONObject(i) ?: continue
+            val endpoint = node.optJSONObject("tunnel_config")?.optString("tls_endpoint").orEmpty().trim()
+            if (endpoint.isBlank()) continue
+            if (node.optString("id") == recommendedId) return endpoint
+            if (fallback.isBlank()) fallback = endpoint
+        }
+        return fallback.takeIf { it.isNotBlank() }
+    }
+
+    private fun validateDemoWssEndpoint(candidate: String, advertised: String): URI {
+        val mirror = runCatching { URI(candidate) }.getOrElse {
+            throw WssProbeException("invalid mirror URL")
+        }
+        val endpoint = runCatching { URI(advertised) }.getOrElse {
+            throw WssProbeException("invalid advertised WSS URL")
+        }
+        if (!mirror.scheme.equals("https", ignoreCase = true) || mirror.host.isNullOrBlank()) {
+            throw WssProbeException("mirror is not HTTPS")
+        }
+        if (!endpoint.scheme.equals("wss", ignoreCase = true) || endpoint.host.isNullOrBlank()) {
+            throw WssProbeException("manifest WSS endpoint is invalid")
+        }
+        if (!endpoint.host.equals(mirror.host, ignoreCase = true)) {
+            throw WssProbeException("manifest WSS host does not match mirror")
+        }
+        if (endpoint.port != -1 && endpoint.port != 443) {
+            throw WssProbeException("manifest WSS endpoint is not on HTTPS port 443")
+        }
+        if (endpoint.userInfo != null || endpoint.fragment != null || endpoint.rawPath.isNullOrBlank() || endpoint.rawPath == "/") {
+            throw WssProbeException("manifest WSS path is invalid")
+        }
+        return endpoint
+    }
+
+    /** Performs a verified, browser-shaped HTTP/1.1 WebSocket upgrade without sending VPN data. */
+    private fun probeWebSocketUpgrade(endpoint: URI) {
+        val host = endpoint.host ?: throw WssProbeException("WSS host is missing")
+        val port = endpoint.port.takeIf { it > 0 } ?: 443
+        val tcp = Socket()
+        var tls: SSLSocket? = null
+        try {
+            tcp.connect(InetSocketAddress(host, port), 4500)
+            val tlsSocket = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(tcp, host, port, true) as SSLSocket
+            tls = tlsSocket
+            tlsSocket.soTimeout = 4500
+            val sslParameters = tlsSocket.sslParameters
+            sslParameters.endpointIdentificationAlgorithm = "HTTPS"
+            tlsSocket.sslParameters = sslParameters
+            tlsSocket.startHandshake()
+
+            val keyBytes = ByteArray(16)
+            SecureRandom().nextBytes(keyBytes)
+            val key = Base64.getEncoder().encodeToString(keyBytes)
+            val requestTarget = endpoint.rawPath.ifBlank { "/" } + endpoint.rawQuery?.let { "?$it" }.orEmpty()
+            val authority = endpoint.rawAuthority ?: host
+            val request = buildString {
+                append("GET $requestTarget HTTP/1.1\r\n")
+                append("Host: $authority\r\n")
+                append("Connection: Upgrade\r\n")
+                append("Pragma: no-cache\r\n")
+                append("Cache-Control: no-cache\r\n")
+                append("User-Agent: Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36\r\n")
+                append("Upgrade: websocket\r\n")
+                append("Origin: https://$authority\r\n")
+                append("Sec-WebSocket-Version: 13\r\n")
+                append("Accept-Encoding: gzip, deflate, br\r\n")
+                append("Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7\r\n")
+                append("Sec-WebSocket-Key: $key\r\n")
+                append("Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n")
+                append("\r\n")
+            }
+            tlsSocket.outputStream.write(request.toByteArray(Charsets.US_ASCII))
+            tlsSocket.outputStream.flush()
+
+            val reader = BufferedReader(InputStreamReader(tlsSocket.inputStream, Charsets.US_ASCII))
+            val statusLine = reader.readLine() ?: throw WssProbeException("WSS Upgrade returned an empty response")
+            val statusCode = Regex("^HTTP/1\\.[01]\\s+(\\d{3})(?:\\s.*)?$")
+                .matchEntire(statusLine)?.groupValues?.getOrNull(1)
+                ?: throw WssProbeException("WSS Upgrade returned an invalid HTTP status")
+            if (statusCode != "101") {
+                throw WssProbeException("WSS Upgrade returned HTTP $statusCode")
+            }
+
+            val headers = mutableMapOf<String, String>()
+            while (true) {
+                val line = reader.readLine() ?: throw WssProbeException("WSS Upgrade headers ended early")
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) headers[line.substring(0, colon).trim().lowercase(Locale.ROOT)] = line.substring(colon + 1).trim()
+            }
+            val expectedAccept = Base64.getEncoder().encodeToString(
+                MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(Charsets.US_ASCII))
+            )
+            val connectionTokens = headers["connection"].orEmpty().split(',').map { it.trim() }
+            if (!headers["upgrade"].equals("websocket", ignoreCase = true) ||
+                connectionTokens.none { it.equals("upgrade", ignoreCase = true) } ||
+                headers["sec-websocket-accept"] != expectedAccept
+            ) {
+                throw WssProbeException("WSS server returned an incomplete WebSocket upgrade")
+            }
+        } finally {
+            runCatching { tls?.close() }
+            if (tls == null) runCatching { tcp.close() }
+        }
+    }
+
+    private fun summarizeWssFailure(error: Throwable): String = when (error) {
+        is WssProbeException -> error.safeReason
+        is SocketTimeoutException -> "WSS Upgrade timed out"
+        is UnknownHostException -> "WSS DNS lookup failed"
+        is SSLException -> "WSS TLS validation failed"
+        else -> "WSS endpoint is unavailable"
     }
 
     private fun normalizeUrl(controlPlaneUrl: String): String {

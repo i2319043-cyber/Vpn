@@ -63,6 +63,7 @@ import com.astravpn.client.data.GitHubClientIdRejected
 import com.astravpn.client.data.GithubDemoLauncher
 import com.astravpn.client.data.InAppApkUpdater
 import com.astravpn.client.data.InstalledAppLite
+import com.astravpn.client.data.LiveDemoEndpoint
 import com.astravpn.client.data.NodeLatencyProbe
 import com.astravpn.client.data.RuPreset
 import com.astravpn.client.data.SubscriptionExpiry
@@ -290,8 +291,10 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 prefs.cachedTrafficUsedBytes = loaded.trafficUsedBytes
                 prefs.cachedTrafficLimitBytes = loaded.trafficLimitBytes
                 prefs.cachedTrafficResetAt = loaded.trafficResetAt
-                // Stealth WS path: server-side is random per install, so refresh it every sync.
-                if (loaded.wsEndpoint.isNotBlank()) prefs.cachedWsEndpoint = loaded.wsEndpoint
+                // The per-install path can change with the server state. Always replace the
+                // cached endpoint, including clearing it when the new manifest has none; an old
+                // WSS route must never survive a server switch or a manifest refresh.
+                prefs.cachedWsEndpoint = loaded.wsEndpoint
                 // Keep the full manifest so the next cold start can render the server list
                 // before the network answers (and even when it never does).
                 repo.lastRawManifestJson.takeIf { it.isNotBlank() }?.let {
@@ -338,7 +341,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 prefs.cachedWsEndpoint = ""
                 statusBanner = "Проверяем GitHub-сервер…"
                 var lastDiscoveryError: String? = null
-                var found: Pair<String, String>? = null
+                var found: LiveDemoEndpoint? = null
                 repo.discoverLiveCloudDemo()
                     .onSuccess { found = it }
                     .onFailure { lastDiscoveryError = it.message ?: it.javaClass.simpleName }
@@ -376,12 +379,12 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         "GitHub принял запуск, но Lab не получил адрес сервера: $it"
                     } ?: "GitHub принял запуск, но сервер не появился за 8 минут. Повторно нажимать не нужно — проверьте Actions."
                 )
-                controlPlaneUrl = ready.first
-                subToken = ready.second
-                prefs.controlPlaneUrl = ready.first
-                prefs.subToken = ready.second
+                controlPlaneUrl = ready.controlPlaneUrl
+                subToken = ready.subscriptionToken
+                prefs.controlPlaneUrl = ready.controlPlaneUrl
+                prefs.subToken = ready.subscriptionToken
                 statusBanner = "Сервер готов. Загружаем подключение…"
-                syncSubscription(ready.first, ready.second)
+                syncSubscription(ready.controlPlaneUrl, ready.subscriptionToken)
                 // syncSubscription displays the underlying failure. Do not overwrite it with
                 // a generic message, otherwise network/HTTP failures are impossible to diagnose.
                 val node = selectedNode
@@ -390,6 +393,11 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     return
                 }
                 currentTab = BottomTab.TUNNEL
+                if (!ready.wssUpgradeVerified) {
+                    val detail = ready.wssDiagnostic.ifBlank { "нет ответа 101 Switching Protocols" }
+                    statusBanner = "HTTPS работает, но WSS Upgrade не прошёл: $detail. VPN не запущен; попробуйте переключить Wi-Fi/мобильную сеть."
+                    return
+                }
                 val permission = VpnService.prepare(context)
                 if (permission != null) vpnPermissionLauncher.launch(permission)
                 else startVpnService(context, node.astraUri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
