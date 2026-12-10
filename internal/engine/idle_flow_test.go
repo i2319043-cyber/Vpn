@@ -19,7 +19,7 @@ import (
 // synthetic IPv4/TCP flows share the same encrypted tunnel; after a keepalive-length idle
 // interval each can still deliver data in both directions.
 func TestIndependentTCPPacketsAfterTunnelIdle(t *testing.T) {
-	for _, mode := range []string{"udp", "tls"} {
+	for _, mode := range []string{"udp", "tls", "ws"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			st, err := store.Open(filepath.Join(t.TempDir(), "state.json"), "127.0.0.1:0", "test")
@@ -61,6 +61,31 @@ func TestIndependentTCPPacketsAfterTunnelIdle(t *testing.T) {
 			if mode == "tls" {
 				cfg.TLSEndpoint = srv.TLSAddr()
 			}
+			if mode == "ws" {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ln.Close()
+				go func() {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					buf := make([]byte, 2048)
+					if _, err := conn.Read(buf); err != nil {
+						conn.Close()
+						return
+					}
+					if _, err := conn.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")); err != nil {
+						conn.Close()
+						return
+					}
+					srv.ServeHijackedStream(conn)
+				}()
+				cfg.ServerEndpoint = "127.0.0.1:9"
+				cfg.TLSEndpoint = "ws://" + ln.Addr().String() + "/api/tunnel/ws"
+			}
 			clientTun := tun.NewVirtualTUN("client", vip.As4(), cfg.MTU, false)
 			receivedByClient := make(chan []byte, 8)
 			clientTun.SetPacketSink(func(p []byte) { receivedByClient <- p })
@@ -69,11 +94,15 @@ func TestIndependentTCPPacketsAfterTunnelIdle(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer cli.Close()
-			cli.SetTransportMode(mode)
+			transport := mode
+			if mode == "ws" {
+				transport = "tls"
+			}
+			cli.SetTransportMode(transport)
 			if err := cli.Handshake(5 * time.Second); err != nil {
 				t.Fatal(err)
 			}
-			if cli.ActiveTransport() != mode {
+			if cli.ActiveTransport() != transport {
 				t.Fatalf("transport = %q", cli.ActiveTransport())
 			}
 			if err := cli.StartForwarding(); err != nil {

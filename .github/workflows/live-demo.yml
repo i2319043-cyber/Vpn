@@ -59,8 +59,9 @@ jobs:
           touch /tmp/lhr.log /tmp/pinggy.log /tmp/serveo.log /tmp/cfd.log
 
           # A tunnel can be "up" and still be useless: serveo's free plan serves an HTML
-          # interstitial warning before the real site, which breaks every API client.
-          # Only publish mirrors that actually answer with the AstraVPN JSON.
+          # interstitial warning before the real site, which breaks every API client. This
+          # HTTP check is only the first gate; below, a separate peer sends real HTTPS traffic
+          # through the encrypted VPN path. Neither runner-side check proves phone connectivity.
           tunnel_healthy() {
             local url="$1"
             [ -z "$url" ] && return 1
@@ -255,6 +256,7 @@ jobs:
           if [ -z "$TOK" ]; then
             echo "::warning::local admin login failed; server settings were not updated"
           fi
+          export ASTRA_PROBE_TOKEN="$TOK"
 
           curl -fsS -X PUT http://127.0.0.1:8080/api/settings \
             -H "Authorization: Bearer $TOK" \
@@ -263,6 +265,45 @@ jobs:
 
           SUB_TOK=$(curl -fsS http://127.0.0.1:8080/api/peers \
             -H "Authorization: Bearer $TOK" | jq -r '.peers[0].subscription_token')
+
+          # An HTTP API response alone does not prove that encrypted packets and internet
+          # traffic flow. Use a separate short-lived peer and network namespace; never reuse
+          # the user's peer because doing so would disconnect the user's VPN session.
+          go build -o /tmp/astravpn-probe-client ./cmd/vpn-client
+          declare -A PROBE_RESULT=() PROBE_CHECKED_AT=()
+          filter_working_vpn_mirrors() {
+            local verified=() candidate now previous
+            now=$(date +%s)
+            for candidate in "${HEALTHY_MIRRORS[@]}"; do
+              previous=${PROBE_CHECKED_AT[$candidate]:-0}
+              if (( now - previous < 60 )); then
+                if [[ ${PROBE_RESULT[$candidate]:-failed} == passed ]]; then
+                  verified+=("$candidate")
+                fi
+                continue
+              fi
+              if sudo --preserve-env=ASTRA_PROBE_TOKEN bash scripts/probe-demo-tunnel.sh \
+                   "$candidate" /tmp/astravpn-probe-client; then
+                PROBE_RESULT[$candidate]=passed
+                PROBE_CHECKED_AT[$candidate]=$(date +%s)
+                verified+=("$candidate")
+              else
+                PROBE_RESULT[$candidate]=failed
+                PROBE_CHECKED_AT[$candidate]=$(date +%s)
+                echo "mirror skipped: HTTPS-over-VPN probe failed (may be tunnel, NAT, or destination blocking)"
+              fi
+            done
+            HEALTHY_MIRRORS=("${verified[@]}")
+            LIVE_URL="${HEALTHY_MIRRORS[0]:-}"
+          }
+          filter_working_vpn_mirrors
+          BACKUP_URL="${HEALTHY_MIRRORS[1]:-}"
+          if [ -z "$LIVE_URL" ]; then
+            echo "No mirror passed the runner-side HTTPS-over-VPN probe; marking the demo offline."
+            write_live_json
+            gh release upload latest-apk /tmp/live-demo-endpoint.json --clobber || true
+            exit 1
+          fi
 
           case "$LIVE_URL" in
             *console.*)
@@ -296,6 +337,7 @@ jobs:
 
             # A dead tunnel must stop being advertised: re-check every mirror on each pass.
             pick_mirrors
+            filter_working_vpn_mirrors
             BACKUP_URL="${HEALTHY_MIRRORS[1]:-}"
             IFACE_SIG="active=${#HEALTHY_MIRRORS[@]}|$(printf '%s,' "${HEALTHY_MIRRORS[@]}")"
             if [ "$IFACE_SIG" != "$LAST_PUBLISHED" ]; then

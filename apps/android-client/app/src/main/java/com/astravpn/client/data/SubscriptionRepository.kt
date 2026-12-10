@@ -76,14 +76,21 @@ class SubscriptionRepository {
 
     suspend fun discoverLiveCloudDemo(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
         runCatching {
-            val endpointUrl = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/live-demo-endpoint.json"
+            // This mutable GitHub Release asset is replaced while Actions starts/restarts the
+            // demo. A stable URL can leave the app polling a cached inactive/old payload, so
+            // bypass both HttpURLConnection and CDN caches on every discovery attempt.
+            val cacheBuster = System.currentTimeMillis()
+            val endpointUrl = "https://github.com/i2319043-cyber/Vpn/releases/download/latest-apk/live-demo-endpoint.json?nocache=$cacheBuster"
             var cur = endpointUrl
             var redirects = 0
             var conn: HttpURLConnection
             while (true) {
                 conn = (URL(cur).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
+                    useCaches = false
                     setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0")
+                    setRequestProperty("Pragma", "no-cache")
                     connectTimeout = 8000
                     readTimeout = 8000
                 }

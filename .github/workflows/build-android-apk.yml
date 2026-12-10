@@ -106,8 +106,8 @@ jobs:
       - name: Configure test build version
         if: ${{ inputs.test_only }}
         run: |
-          echo "ASTRA_TEST_VERSION_CODE=34" >> "$GITHUB_ENV"
-          echo "ASTRA_TEST_VERSION_NAME=2.10.4-test" >> "$GITHUB_ENV"
+          echo "ASTRA_TEST_VERSION_CODE=37" >> "$GITHUB_ENV"
+          echo "ASTRA_TEST_VERSION_NAME=2.10.7-test" >> "$GITHUB_ENV"
 
       - name: Assemble Signed Release APKs (Demo Lab + Commercial editions)
         working-directory: apps/android-client
@@ -194,11 +194,11 @@ jobs:
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: lab-test-2.10.4
+          tag_name: lab-test-2.10.7
           target_commitish: ${{ github.sha }}
-          name: "AstraVPN Lab 2.10.4 — test only"
+          name: "AstraVPN Lab 2.10.7 — test only"
           prerelease: true
-          body: "Test build for reconnect and fallback. Not a production release."
+          body: "Test build: bypasses cached GitHub demo endpoint responses and reports the last discovery error while the workflow starts. Does not run the live demo server."
           files: AstraVPN-Android.apk
           fail_on_unmatched_files: true
 
@@ -365,7 +365,9 @@ jobs:
           fail_on_unmatched_files: false
 
   live-demo-server:
-    if: ${{ !inputs.test_only }}
+    # Pushing code may build/publish APKs, but must never start the temporary VPN server.
+    # The Lab app dispatches .github/workflows/live-demo.yml explicitly after OAuth consent.
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.test_only }}
     name: Temporary Live Cloud Demo Server (Real Linux TUN + HTTPS/WSS)
     # Runners die silently: keep the stand below 2 hours so a restart cannot get stuck
     # behind a previous run (a hung 5h run blocked everything today).

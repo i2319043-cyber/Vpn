@@ -214,6 +214,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     var showSettings by remember { mutableStateOf(false) }
     var showLegalGlobal by remember { mutableStateOf(false) }
     var isSyncingSub by remember { mutableStateOf(false) }
+    var isWaitingForGithubServer by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var showBootSplash by remember { mutableStateOf(true) }
     // Real smartphone→node latency (ms) measured from this phone's LTE/Wi-Fi, not a server guess
@@ -336,7 +337,11 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 prefs.lastAstraUri = ""
                 prefs.cachedWsEndpoint = ""
                 statusBanner = "Проверяем GitHub-сервер…"
-                var found = repo.discoverLiveCloudDemo().getOrNull()
+                var lastDiscoveryError: String? = null
+                var found: Pair<String, String>? = null
+                repo.discoverLiveCloudDemo()
+                    .onSuccess { found = it }
+                    .onFailure { lastDiscoveryError = it.message ?: it.javaClass.simpleName }
                 if (found == null) {
                     if (githubLauncher.clientId.isBlank()) {
                         githubSetup = true
@@ -350,20 +355,40 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     githubUserCode = null
                     statusBanner = "Запускаем GitHub-сервер…"
                     githubLauncher.dispatch(token)
+                    isWaitingForGithubServer = true
+                    statusBanner = "GitHub принял запуск. Ожидаем публичный адрес…"
                     val deadline = android.os.SystemClock.elapsedRealtime() + 8 * 60 * 1000L
                     while (found == null && android.os.SystemClock.elapsedRealtime() < deadline) {
                         delay(10000)
-                        found = repo.discoverLiveCloudDemo().getOrNull()
+                        repo.discoverLiveCloudDemo()
+                            .onSuccess {
+                                found = it
+                                lastDiscoveryError = null
+                            }
+                            .onFailure { error ->
+                                lastDiscoveryError = error.message ?: error.javaClass.simpleName
+                            }
                     }
+                    isWaitingForGithubServer = false
                 }
-                val ready = found ?: throw IllegalStateException("Сервер не запустился за 8 минут. Попробуйте ещё раз")
+                val ready = found ?: throw IllegalStateException(
+                    lastDiscoveryError?.let {
+                        "GitHub принял запуск, но Lab не получил адрес сервера: $it"
+                    } ?: "GitHub принял запуск, но сервер не появился за 8 минут. Повторно нажимать не нужно — проверьте Actions."
+                )
                 controlPlaneUrl = ready.first
                 subToken = ready.second
                 prefs.controlPlaneUrl = ready.first
                 prefs.subToken = ready.second
                 statusBanner = "Сервер готов. Загружаем подключение…"
                 syncSubscription(ready.first, ready.second)
-                val node = selectedNode ?: throw IllegalStateException("Сервер готов, но подключение не получено")
+                // syncSubscription displays the underlying failure. Do not overwrite it with
+                // a generic message, otherwise network/HTTP failures are impossible to diagnose.
+                val node = selectedNode
+                if (node == null) {
+                    if (statusBanner.isNullOrBlank()) statusBanner = "Сервер ответил, но в подписке нет доступных узлов"
+                    return
+                }
                 currentTab = BottomTab.TUNNEL
                 val permission = VpnService.prepare(context)
                 if (permission != null) vpnPermissionLauncher.launch(permission)
@@ -384,6 +409,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             statusBanner = error.message ?: "Не удалось запустить GitHub-сервер"
         } finally {
             githubUserCode = null
+            isWaitingForGithubServer = false
             isSyncingSub = false
         }
     }
@@ -723,6 +749,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         hasKey = subToken.isNotBlank(),
                         selectedNode = selectedNode,
                         isSyncing = isSyncingSub,
+                        isWaitingForGithubServer = isWaitingForGithubServer,
                         pingResults = pingResults,
                         isPinging = isPinging,
                         onMeasurePing = { lastPingAt = System.currentTimeMillis() },
@@ -1160,6 +1187,7 @@ private fun TunnelDashboardTab(
     val isConnected = tunnelStats.state == "CONNECTED"
     val isConnecting = tunnelStats.state == "CONNECTING"
     val isError = tunnelStats.state == "ERROR"
+    val isStale = isConnected && tunnelStats.serverSilenceSec >= 25L
 
     val expiresAt = manifest?.expiresAt.orEmpty()
     val hasExpiry = SubscriptionExpiry.parse(expiresAt) != null
@@ -1253,8 +1281,8 @@ private fun TunnelDashboardTab(
         AnimatedContent(
             targetState = when {
                 isError -> "Ошибка соединения"
-                isConnected && selectedNode != null -> "Ваш IP скрыт"
-                isConnected -> "Соединение защищено"
+                isStale -> "Сервер не отвечает"
+                isConnected -> "Туннель подключён"
                 isConnecting -> "Устанавливаем туннель…"
                 else -> "VPN выключен"
             },
@@ -1329,8 +1357,9 @@ private fun TunnelDashboardTab(
         Spacer(modifier = Modifier.height(2.dp))
 
         CyberPowerOrb(
-            isConnected = isConnected,
+            isConnected = isConnected && !isStale,
             isConnecting = isConnecting,
+            isStale = isStale,
             transportLabel = when (transportMode) {
                 "tls" -> "ОБХОД БЛОКИРОВОК"
                 "udp" -> "БЫСТРЫЙ UDP"
@@ -1665,6 +1694,7 @@ private fun LocationsTab(
     hasKey: Boolean,
     selectedNode: VpnNodeItem?,
     isSyncing: Boolean,
+    isWaitingForGithubServer: Boolean,
     pingResults: Map<String, Int>,
     isPinging: Boolean,
     onMeasurePing: () -> Unit,
@@ -1751,8 +1781,11 @@ private fun LocationsTab(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = if (hasKey) {
-                        if (isSyncing) "Запрашиваем список у сервера…"
-                        else "Ключ сохранён, но сервер не ответил. Нажмите «Обновить» или проверьте связь."
+                        when {
+                            isWaitingForGithubServer -> "GitHub Actions запускает сервер. Список появится после проверки публичного туннеля…"
+                            isSyncing -> "Запрашиваем список у сервера…"
+                            else -> "Ключ сохранён, но сервер не ответил. Нажмите «Обновить» или проверьте связь."
+                        }
                     } else {
                         "Вставьте ключ доступа из Telegram-бота — список стран появится здесь же."
                     },
@@ -1787,7 +1820,11 @@ private fun LocationsTab(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            if (isSyncing) "Подключение…" else "Подключить",
+                            when {
+                                isWaitingForGithubServer -> "Запуск сервера…"
+                                isSyncing -> "Загрузка…"
+                                else -> "Подключить"
+                            },
                             color = Color(0xFF041019),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold,
