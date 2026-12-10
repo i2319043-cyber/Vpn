@@ -34,6 +34,20 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
+report_client_diagnostics() {
+  echo '--- probe client diagnostics ---' >&2
+  if [[ -s "$work/client.log" ]]; then
+    # The WSS URL contains a per-install secret path; keep it out of public Actions logs.
+    sed -E 's#(wss?://[^/[:space:]]+/)[^[:space:]]+#\1<redacted>#g' "$work/client.log" | tail -n 40 >&2 || true
+  else
+    echo 'client log is empty' >&2
+  fi
+  if [[ $netns_created == 1 ]]; then
+    ip -n "$ns" -o addr show >&2 || true
+    ip -n "$ns" route show table all >&2 || true
+    ip -n "$ns" -s link show dev astracheck >&2 || true
+  fi
+}
 outif=$(ip route show default | awk 'NR==1 {print $5}')
 [[ -n $outif ]] || { echo 'no default interface' >&2; exit 1; }
 # Resolve the public mirror outside the isolated namespace, then pin only that hostname in
@@ -114,22 +128,43 @@ iptables -I FORWARD 1 -i "$outif" -o "$hostif" -d 169.254.247.0/30 -m conntrack 
 ip netns exec "$ns" "$client" --config "$work/config.json" --tun astracheck >"$work/client.log" 2>&1 & proc=$!
 for _ in $(seq 1 30); do
   if [[ -f "$work/client.log" ]] && grep -q 'Tunnel established in' "$work/client.log" && ip -n "$ns" link show astracheck >/dev/null 2>&1; then break; fi
-  if ! kill -0 "$proc" 2>/dev/null; then echo 'VPN handshake failed' >&2; exit 1; fi
+  if ! kill -0 "$proc" 2>/dev/null; then
+    echo 'VPN handshake failed' >&2
+    report_client_diagnostics
+    exit 1
+  fi
   sleep 1
 done
-grep -q 'Tunnel established in' "$work/client.log" || { echo 'VPN handshake timed out' >&2; exit 1; }
-ip -n "$ns" link show astracheck >/dev/null 2>&1 || { echo 'VPN interface did not start' >&2; exit 1; }
+if ! grep -q 'Tunnel established in' "$work/client.log"; then
+  echo 'VPN handshake timed out' >&2
+  report_client_diagnostics
+  exit 1
+fi
+if ! ip -n "$ns" link show astracheck >/dev/null 2>&1; then
+  echo 'VPN interface did not start' >&2
+  report_client_diagnostics
+  exit 1
+fi
 # Pin one HTTPS destination to TUN; outer WSS traffic continues via the veth.
 target_ip=$(getent ahostsv4 github.com | awk 'NR==1 {print $1}')
 [[ $target_ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'DNS failed' >&2; exit 1; }
 ip -n "$ns" route add "$target_ip/32" dev astracheck
-if ! http_status=$(ip netns exec "$ns" curl -fsS --noproxy '*' --resolve "github.com:443:$target_ip" \
-     --connect-timeout 10 --max-time 25 -o /dev/null -w '%{http_code}' https://github.com/); then
-  echo 'FAIL: HTTPS request through isolated VPN tunnel failed' >&2
+if ! transfer_result=$(ip netns exec "$ns" curl -fsS --noproxy '*' --resolve "github.com:443:$target_ip" \
+     --connect-timeout 10 --max-time 25 -o /dev/null -w '%{http_code} %{size_download}' https://github.com/); then
+  echo 'FAIL: HTTPS request through isolated VPN tunnel did not complete' >&2
+  [[ -z $transfer_result ]] || echo "partial transfer summary (HTTP status, bytes): $transfer_result" >&2
+  report_client_diagnostics
   exit 1
 fi
-if [[ $http_status != 200 ]]; then
-  echo "FAIL: HTTPS request through isolated VPN tunnel returned HTTP $http_status" >&2
+read -r http_status downloaded_bytes <<<"$transfer_result"
+if [[ ! $http_status =~ ^[0-9]{3}$ || ! $downloaded_bytes =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+  echo "FAIL: HTTPS transfer returned malformed completion metrics: $transfer_result" >&2
+  report_client_diagnostics
   exit 1
 fi
-echo 'PASS: HTTP 200 returned through isolated VPN tunnel'
+if [[ $http_status != 200 ]] || ! awk -v bytes="$downloaded_bytes" 'BEGIN { exit !(bytes > 0) }'; then
+  echo "FAIL: HTTPS request returned HTTP $http_status with $downloaded_bytes body bytes" >&2
+  report_client_diagnostics
+  exit 1
+fi
+echo "PASS: complete HTTPS GET through isolated VPN tunnel: HTTP $http_status, $downloaded_bytes body bytes"

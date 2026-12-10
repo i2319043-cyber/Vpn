@@ -35,6 +35,23 @@ jobs:
           sudo iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o "$DEFAULT_IF" -j MASQUERADE
           sudo iptables -A FORWARD -s 10.8.0.0/24 -j ACCEPT
           sudo iptables -A FORWARD -d 10.8.0.0/24 -m state --state RELATED,ESTABLISHED -j ACCEPT
+          # Use the same conservative inner-TCP MSS as scripts/enable-nat.sh. The
+          # tunnel path can have a smaller effective MTU than the runner NIC; a WSS
+          # handshake or short response can succeed while a larger HTTPS response stalls.
+          # The full HTTPS probe below remains mandatory before publishing any mirror.
+          MSS_CLAMP=1240
+          sudo iptables -t mangle -C FORWARD -s 10.8.0.0/24 -p tcp --tcp-flags SYN,RST SYN \
+            -j TCPMSS --set-mss "$MSS_CLAMP" 2>/dev/null || \
+          sudo iptables -t mangle -A FORWARD -s 10.8.0.0/24 -p tcp --tcp-flags SYN,RST SYN \
+            -j TCPMSS --set-mss "$MSS_CLAMP"
+          sudo iptables -t mangle -C FORWARD -d 10.8.0.0/24 -p tcp --tcp-flags SYN,RST SYN \
+            -j TCPMSS --set-mss "$MSS_CLAMP" 2>/dev/null || \
+          sudo iptables -t mangle -A FORWARD -d 10.8.0.0/24 -p tcp --tcp-flags SYN,RST SYN \
+            -j TCPMSS --set-mss "$MSS_CLAMP"
+          sudo iptables -t mangle -C FORWARD -s 10.8.0.0/24 -p tcp --tcp-flags SYN,RST SYN \
+            -j TCPMSS --set-mss "$MSS_CLAMP"
+          sudo iptables -t mangle -C FORWARD -d 10.8.0.0/24 -p tcp --tcp-flags SYN,RST SYN \
+            -j TCPMSS --set-mss "$MSS_CLAMP"
 
       - name: Build & Launch Real AstraVPN Server (Kernel TUN + SQLite WAL)
         run: |
