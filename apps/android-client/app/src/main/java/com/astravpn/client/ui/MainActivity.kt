@@ -214,6 +214,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     var showSettings by remember { mutableStateOf(false) }
     var showLegalGlobal by remember { mutableStateOf(false) }
     var isSyncingSub by remember { mutableStateOf(false) }
+    var isWaitingForGithubServer by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var showBootSplash by remember { mutableStateOf(true) }
     // Real smartphone→node latency (ms) measured from this phone's LTE/Wi-Fi, not a server guess
@@ -336,7 +337,11 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 prefs.lastAstraUri = ""
                 prefs.cachedWsEndpoint = ""
                 statusBanner = "Проверяем GitHub-сервер…"
-                var found = repo.discoverLiveCloudDemo().getOrNull()
+                var lastDiscoveryError: String? = null
+                var found: Pair<String, String>? = null
+                repo.discoverLiveCloudDemo()
+                    .onSuccess { found = it }
+                    .onFailure { lastDiscoveryError = it.message ?: it.javaClass.simpleName }
                 if (found == null) {
                     if (githubLauncher.clientId.isBlank()) {
                         githubSetup = true
@@ -350,13 +355,27 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     githubUserCode = null
                     statusBanner = "Запускаем GitHub-сервер…"
                     githubLauncher.dispatch(token)
+                    isWaitingForGithubServer = true
+                    statusBanner = "GitHub принял запуск. Ожидаем публичный адрес…"
                     val deadline = android.os.SystemClock.elapsedRealtime() + 8 * 60 * 1000L
                     while (found == null && android.os.SystemClock.elapsedRealtime() < deadline) {
                         delay(10000)
-                        found = repo.discoverLiveCloudDemo().getOrNull()
+                        repo.discoverLiveCloudDemo()
+                            .onSuccess {
+                                found = it
+                                lastDiscoveryError = null
+                            }
+                            .onFailure { error ->
+                                lastDiscoveryError = error.message ?: error.javaClass.simpleName
+                            }
                     }
+                    isWaitingForGithubServer = false
                 }
-                val ready = found ?: throw IllegalStateException("Сервер не запустился за 8 минут. Попробуйте ещё раз")
+                val ready = found ?: throw IllegalStateException(
+                    lastDiscoveryError?.let {
+                        "GitHub принял запуск, но Lab не получил адрес сервера: $it"
+                    } ?: "GitHub принял запуск, но сервер не появился за 8 минут. Повторно нажимать не нужно — проверьте Actions."
+                )
                 controlPlaneUrl = ready.first
                 subToken = ready.second
                 prefs.controlPlaneUrl = ready.first
@@ -390,6 +409,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             statusBanner = error.message ?: "Не удалось запустить GitHub-сервер"
         } finally {
             githubUserCode = null
+            isWaitingForGithubServer = false
             isSyncingSub = false
         }
     }
@@ -729,6 +749,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         hasKey = subToken.isNotBlank(),
                         selectedNode = selectedNode,
                         isSyncing = isSyncingSub,
+                        isWaitingForGithubServer = isWaitingForGithubServer,
                         pingResults = pingResults,
                         isPinging = isPinging,
                         onMeasurePing = { lastPingAt = System.currentTimeMillis() },
@@ -1673,6 +1694,7 @@ private fun LocationsTab(
     hasKey: Boolean,
     selectedNode: VpnNodeItem?,
     isSyncing: Boolean,
+    isWaitingForGithubServer: Boolean,
     pingResults: Map<String, Int>,
     isPinging: Boolean,
     onMeasurePing: () -> Unit,
@@ -1759,8 +1781,11 @@ private fun LocationsTab(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = if (hasKey) {
-                        if (isSyncing) "Запрашиваем список у сервера…"
-                        else "Ключ сохранён, но сервер не ответил. Нажмите «Обновить» или проверьте связь."
+                        when {
+                            isWaitingForGithubServer -> "GitHub Actions запускает сервер. Список появится после проверки публичного туннеля…"
+                            isSyncing -> "Запрашиваем список у сервера…"
+                            else -> "Ключ сохранён, но сервер не ответил. Нажмите «Обновить» или проверьте связь."
+                        }
                     } else {
                         "Вставьте ключ доступа из Telegram-бота — список стран появится здесь же."
                     },
@@ -1795,7 +1820,11 @@ private fun LocationsTab(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            if (isSyncing) "Подключение…" else "Подключить",
+                            when {
+                                isWaitingForGithubServer -> "Запуск сервера…"
+                                isSyncing -> "Загрузка…"
+                                else -> "Подключить"
+                            },
                             color = Color(0xFF041019),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold,
