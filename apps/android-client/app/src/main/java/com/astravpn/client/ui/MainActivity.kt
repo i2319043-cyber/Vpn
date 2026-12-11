@@ -395,8 +395,14 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 currentTab = BottomTab.TUNNEL
                 if (!ready.wssUpgradeVerified) {
                     val detail = ready.wssDiagnostic.ifBlank { "нет ответа 101 Switching Protocols" }
-                    statusBanner = "HTTPS работает, но WSS Upgrade не прошёл: $detail. VPN не запущен; попробуйте переключить Wi-Fi/мобильную сеть."
-                    return
+                    if (!detail.equals("WSS Upgrade timed out", ignoreCase = true)) {
+                        statusBanner = "HTTPS работает, но WSS Upgrade не прошёл: $detail. VPN не запущен."
+                        return
+                    }
+                    // A short-lived discovery timeout is not proof that the VPN handshake will
+                    // fail: the Go client has its own 10-second WSS rung and retry ladder. Do not
+                    // block a potentially working LTE tunnel before giving that handshake a try.
+                    statusBanner = "Проверка WSS задержалась; пробуем полное рукопожатие VPN…"
                 }
                 val permission = VpnService.prepare(context)
                 if (permission != null) vpnPermissionLauncher.launch(permission)

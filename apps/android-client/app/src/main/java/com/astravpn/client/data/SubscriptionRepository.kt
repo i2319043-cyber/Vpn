@@ -94,6 +94,10 @@ class SubscriptionRepository {
 
         @JvmField
         val APP_VERSION_NAME: String = BuildConfig.VERSION_NAME
+
+        // Match the Go mobile client's 10-second WebSocket handshake rung. A shorter
+        // discovery probe can falsely veto a WSS route that the actual VPN can use on LTE.
+        private const val WSS_UPGRADE_PROBE_TIMEOUT_MS = 10_000
     }
 
     private data class CandidateCheck(
@@ -314,10 +318,10 @@ class SubscriptionRepository {
         val tcp = Socket()
         var tls: SSLSocket? = null
         try {
-            tcp.connect(InetSocketAddress(host, port), 4500)
+            tcp.connect(InetSocketAddress(host, port), WSS_UPGRADE_PROBE_TIMEOUT_MS)
             val tlsSocket = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(tcp, host, port, true) as SSLSocket
             tls = tlsSocket
-            tlsSocket.soTimeout = 4500
+            tlsSocket.soTimeout = WSS_UPGRADE_PROBE_TIMEOUT_MS
             val sslParameters = tlsSocket.sslParameters
             sslParameters.endpointIdentificationAlgorithm = "HTTPS"
             tlsSocket.sslParameters = sslParameters
