@@ -191,12 +191,12 @@ class SubscriptionRepository {
                         if (legacyFailure == null) {
                             CandidateCheck(candidate, wssUpgradeVerified = true)
                         } else {
-                            val failures = listOf(secretFailure, legacyFailure).map(::summarizeWssFailure)
+                            val mirrorHost = mirrorHostForDiagnostic(candidate)
                             CandidateCheck(
                                 candidate,
                                 wssUpgradeVerified = false,
-                                wssDiagnostic = failures.firstOrNull { it.contains("HTTP ") }
-                                    ?: failures.first()
+                                wssDiagnostic = "mirror $mirrorHost; manifest route: ${summarizeWssFailure(secretFailure)}; " +
+                                    "legacy /api/tunnel/ws route: ${summarizeWssFailure(legacyFailure)}"
                             )
                         }
                     }
@@ -204,7 +204,7 @@ class SubscriptionRepository {
                     CandidateCheck(
                         candidate,
                         wssUpgradeVerified = false,
-                        wssDiagnostic = summarizeWssFailure(error)
+                        wssDiagnostic = "mirror ${mirrorHostForDiagnostic(candidate)}; manifest route: ${summarizeWssFailure(error)}"
                     )
                 }
                 if (firstHttpReachable == null) firstHttpReachable = check
@@ -315,6 +315,43 @@ class SubscriptionRepository {
         return endpoint
     }
 
+    private fun mirrorHostForDiagnostic(candidate: String): String {
+        val host = runCatching { URI(candidate).host }.getOrNull().orEmpty()
+        val safe = host.filter { it.isLetterOrDigit() || it == '.' || it == '-' || it == ':' }.take(253)
+        return safe.ifBlank { "unknown" }
+    }
+
+    /** Reads only non-sensitive response headers; the request's random WSS path is never logged. */
+    private fun responseHeaderDiagnostics(reader: BufferedReader, socket: SSLSocket): String {
+        val previousTimeout = socket.soTimeout
+        val diagnostics = mutableMapOf<String, String>()
+        try {
+            // Keep a slow/malformed edge from turning an HTTP response into a long preflight stall.
+            socket.soTimeout = minOf(previousTimeout, 1_200)
+            var lines = 0
+            while (lines++ < 32) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon <= 0) continue
+                val name = line.substring(0, colon).trim().lowercase(Locale.ROOT)
+                if (name !in setOf("server", "content-type")) continue
+                val value = line.substring(colon + 1).trim()
+                    .filter { it.code in 0x20..0x7e }
+                    .take(120)
+                if (value.isNotBlank()) diagnostics[name] = value
+            }
+        } catch (_: Exception) {
+            // The HTTP status remains useful even if the edge stalls while sending headers.
+        } finally {
+            runCatching { socket.soTimeout = previousTimeout }
+        }
+        val details = listOf("server", "content-type").mapNotNull { name ->
+            diagnostics[name]?.let { "$name=$it" }
+        }
+        return if (details.isEmpty()) "" else " (${details.joinToString(", ")})"
+    }
+
     /** Performs a verified, browser-shaped HTTP/1.1 WebSocket upgrade without sending VPN data. */
     private fun probeWebSocketUpgrade(endpoint: URI) {
         val host = endpoint.host ?: throw WssProbeException("WSS host is missing")
@@ -330,8 +367,8 @@ class SubscriptionRepository {
             sslParameters.endpointIdentificationAlgorithm = "HTTPS"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 // The VPN engine explicitly offers HTTP/1.1 in its TLS ClientHello before
-                // sending the Upgrade request. Keep this probe identical: HTTP/2 cannot carry
-                // this HTTP/1.1 WebSocket handshake and some edges answer it with a plain 200.
+                // sending the Upgrade request. Keep protocol negotiation identical so the edge
+                // handles both preflight and the real VPN handshake as HTTP/1.1 WebSockets.
                 sslParameters.applicationProtocols = arrayOf(WSS_ALPN_PROTOCOL)
             }
             tlsSocket.sslParameters = sslParameters
@@ -367,7 +404,8 @@ class SubscriptionRepository {
                 .matchEntire(statusLine)?.groupValues?.getOrNull(1)
                 ?: throw WssProbeException("WSS Upgrade returned an invalid HTTP status")
             if (statusCode != "101") {
-                throw WssProbeException("WSS Upgrade returned HTTP $statusCode")
+                val responseDetails = responseHeaderDiagnostics(reader, tlsSocket)
+                throw WssProbeException("WSS Upgrade returned HTTP $statusCode$responseDetails")
             }
 
             val headers = mutableMapOf<String, String>()
