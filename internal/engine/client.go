@@ -60,9 +60,10 @@ type Client struct {
 	lastPongNs atomic.Int64
 
 	// deadCh fires exactly once when the tunnel is declared dead: the read loop hit an
-	// unrecoverable transport error, or no keepalive pong arrived within deadAfter.
-	// Android's VpnService watches IsDead() and rebuilds the whole tunnel, because a
-	// VPN that silently stops forwarding must never keep reporting "ЗАЩИЩЕНО".
+	// unrecoverable transport error, the server sent an authenticated disconnect, or no
+	// keepalive pong arrived within deadAfter. Android's VpnService watches IsDead()
+	// and rebuilds the tunnel, because a VPN that silently stops forwarding must
+	// never keep reporting "ЗАЩИЩЕНО".
 	deadCh    chan struct{}
 	deadOnce  sync.Once
 	deadAfter time.Duration
@@ -981,7 +982,10 @@ func (c *Client) processInboundWire(raw []byte) {
 	case protocol.PacketKeepalive:
 		return
 	case protocol.PacketDisconnect:
-		_ = c.Close()
+		// The server may revoke a session (for example, after expiry or quota enforcement).
+		// Do not call Close here: this runs inside udpReadLoop/tlsReadLoop, and Close waits
+		// for that same reader in c.wg, deadlocking it before Android can reconnect.
+		c.markDead()
 		return
 	case protocol.PacketData:
 		ipPkt, err := protocol.UnpackInnerPayload(plaintext)
@@ -1013,6 +1017,9 @@ func (c *Client) udpReadLoop() {
 			continue
 		}
 		c.processInboundWire(buf[:n])
+		if c.IsDead() {
+			return
+		}
 	}
 }
 
@@ -1034,6 +1041,9 @@ func (c *Client) tlsReadLoop() {
 			return
 		}
 		c.processInboundWire(buf[:n])
+		if c.IsDead() {
+			return
+		}
 	}
 }
 
