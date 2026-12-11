@@ -1,5 +1,6 @@
 package com.astravpn.client.data
 
+import android.os.Build
 import com.astravpn.client.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -95,8 +96,11 @@ class SubscriptionRepository {
         @JvmField
         val APP_VERSION_NAME: String = BuildConfig.VERSION_NAME
 
-        // Match the Go mobile client's 10-second WebSocket handshake rung. A shorter
-        // discovery probe can falsely veto a WSS route that the actual VPN can use on LTE.
+        // Match the Go mobile client's WebSocket handshake: HTTP/1.1 is required for the
+        // RFC 6455 Upgrade, and discovery must use the same ALPN rather than accidentally
+        // negotiating HTTP/2 and rejecting a route that the VPN client can use.
+        private const val WSS_ALPN_PROTOCOL = "http/1.1"
+        // Match the Go mobile client's 10-second WebSocket handshake rung.
         private const val WSS_UPGRADE_PROBE_TIMEOUT_MS = 10_000
     }
 
@@ -324,6 +328,12 @@ class SubscriptionRepository {
             tlsSocket.soTimeout = WSS_UPGRADE_PROBE_TIMEOUT_MS
             val sslParameters = tlsSocket.sslParameters
             sslParameters.endpointIdentificationAlgorithm = "HTTPS"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // The VPN engine explicitly offers HTTP/1.1 in its TLS ClientHello before
+                // sending the Upgrade request. Keep this probe identical: HTTP/2 cannot carry
+                // this HTTP/1.1 WebSocket handshake and some edges answer it with a plain 200.
+                sslParameters.applicationProtocols = arrayOf(WSS_ALPN_PROTOCOL)
+            }
             tlsSocket.sslParameters = sslParameters
             tlsSocket.startHandshake()
 

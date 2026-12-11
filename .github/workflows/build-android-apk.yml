@@ -109,7 +109,7 @@ jobs:
           # Never give a test APK a versionCode higher than the production APK: Android
           # would then reject the next official build as a downgrade on the same phone.
           # Keep the code aligned with production and distinguish test builds by versionName.
-          echo "ASTRA_TEST_VERSION_NAME=2.10.4-test" >> "$GITHUB_ENV"
+          echo "ASTRA_TEST_VERSION_NAME=2.10.5-test" >> "$GITHUB_ENV"
 
       - name: Assemble Signed Release APKs (Demo Lab + Commercial editions)
         working-directory: apps/android-client
@@ -196,11 +196,11 @@ jobs:
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: lab-test-2.10.4
+          tag_name: lab-test-2.10.5
           target_commitish: ${{ github.sha }}
-          name: "AstraVPN Lab 2.10.4 — test only"
+          name: "AstraVPN Lab 2.10.5 — test only"
           prerelease: true
-          body: "Test build: handles server-initiated tunnel disconnects without blocking the receive loop and retries the VPN session. Does not run the live demo server."
+          body: "Test build: explicitly negotiates HTTP/1.1 ALPN for WebSocket preflight, matching the VPN engine and avoiding false HTTP 200 rejections. Does not run the live demo server."
           files: AstraVPN-Android.apk
           fail_on_unmatched_files: true
 
@@ -209,10 +209,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.4 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.5 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=40]
+            [versionCode=41]
             [adminVersionCode=8]
+
+            ## 2.10.5 — WSS preflight согласован с VPN-движком
+            - Discovery теперь явно предлагает ALPN `http/1.1` для WebSocket Upgrade, как и Go-клиент.
+            - HTTP/2 больше не может дать ложный `HTTP 200` на HTTP/1.1 Upgrade и заблокировать запуск VPN.
 
             ## 2.10.4 — восстановление после серверного разрыва туннеля
             - Аутентифицированный серверный disconnect теперь помечает туннель как потерянный и запускает переподключение.
