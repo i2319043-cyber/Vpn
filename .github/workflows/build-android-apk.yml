@@ -376,9 +376,9 @@ jobs:
     # The Lab app dispatches .github/workflows/live-demo.yml explicitly after OAuth consent.
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.test_only }}
     name: Temporary Live Cloud Demo Server (Real Linux TUN + HTTPS/WSS)
-    # Runners die silently: keep the stand below 2 hours so a restart cannot get stuck
-    # behind a previous run (a hung 5h run blocked everything today).
-    timeout-minutes: 105
+    # The demo stays active for 105 minutes; leave startup and endpoint-cleanup headroom,
+    # while keeping a hard stop just below two hours if a runner hangs.
+    timeout-minutes: 119
     runs-on: ubuntu-latest
     concurrency:
       group: astravpn-live-demo-${{ github.ref }}
@@ -421,6 +421,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          cleanup_live_demo() {
+            local exit_code=$?
+            trap - EXIT INT TERM HUP
+            bash scripts/deactivate-live-demo-endpoint.sh || true
+            exit "$exit_code"
+          }
+          trap cleanup_live_demo EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          trap 'exit 129' HUP
+
           mkdir -p ~/.ssh
           ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519 -q
           touch /tmp/lhr.log /tmp/pinggy.log /tmp/serveo.log /tmp/cfd.log
@@ -491,6 +502,7 @@ jobs:
                 wss_endpoint: $wss,
                 demo_sub_token: $sub,
                 admin_password: $pass,
+                run_id: (env.GITHUB_RUN_ID // "unknown"),
                 started_at: $started
               }' > /tmp/live-demo-endpoint.json
           }
@@ -587,13 +599,14 @@ jobs:
             cat /tmp/cfd.log || true
             # The server itself starts fine but without a public tunnel nobody can reach it.
             # Publish that fact so the Lab builds can say "demo stand is off" instead of
-            # showing a stale address, then stop the job instead of burning 5.5 idle hours.
+            # showing a stale address, then stop instead of spending the demo window offline.
             jq -n --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{
               active: false,
               reason: "no public tunnel could be established from the GitHub runner",
               live_url: "", pinggy_url: "", serveo_url: "", backup_url: "",
               mirror_urls: [], wss_endpoint: "",
               demo_sub_token: "", admin_password: "",
+              run_id: (env.GITHUB_RUN_ID // "unknown"),
               started_at: $started
             }' > /tmp/live-demo-endpoint.json
             for r in $(seq 1 20); do
@@ -641,15 +654,21 @@ jobs:
 
           write_live_json
 
-          # Wait until release tag latest-apk exists, then upload live-demo-endpoint.json
+          # Do not start the 105-minute live window until the active endpoint is published.
+          ENDPOINT_PUBLISHED=false
           for r in $(seq 1 30); do
             if gh release upload latest-apk /tmp/live-demo-endpoint.json --clobber; then
+              ENDPOINT_PUBLISHED=true
               break
             fi
             sleep 10
           done
+          if [ "$ENDPOINT_PUBLISHED" != true ]; then
+            echo "::error::Could not publish the active live-demo endpoint."
+            exit 1
+          fi
 
-          END_TS=$(( $(date +%s) + 335 * 60 ))
+          END_TS=$(( $(date +%s) + 105 * 60 ))
           LAST_PUBLISHED=""
           while [ $(date +%s) -lt $END_TS ]; do
             NEW_LHR=$(tr -d '\r' < /tmp/lhr.log | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -oE 'https://[a-z0-9-]+\.lhr\.life' | grep -vE 'https://(admin|nokey|docs|www)\.' | tail -n 1 || true)
