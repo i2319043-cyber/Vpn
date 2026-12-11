@@ -329,23 +329,23 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
         telemetryJob = serviceScope.launch {
             var prevRx = mobileTunnel?.rxBytes ?: 0L
             var prevTx = mobileTunnel?.txBytes ?: 0L
-            while (isActive && mobileTunnel?.isConnected == true) {
+            while (isActive && !userRequestedStop) {
                 delay(1000)
                 val tun = mobileTunnel ?: break
+                val tunnelDead = tun.isDead
 
-                // Watchdog killed the native session (transport error or keepalive silence).
-                // Without this the UI kept a green "ЗАЩИЩЕНО" shield over a tunnel that had
-                // already stopped forwarding packets — the exact bug users hit after a
-                // carrier handover. Rebuild instead of lying.
-                if (tun.isDead) {
+                // Rebuild after either a latched transport failure/server disconnect or an
+                // unexpectedly cleared native session. Previously the loop condition exited
+                // silently when IsConnected became false, so no reconnect was ever scheduled.
+                if (tunnelDead || !tun.isConnected) {
+                    runCatching { tun.stop() }
+                    runCatching { vpnInterface?.close() }
+                    vpnInterface = null
                     _runtimeState.value = _runtimeState.value.copy(
                         state = "RECONNECTING",
                         detail = "Соединение потеряно — переподключение..."
                     )
                     updateNotification("Переподключение...")
-                    runCatching { tun.stop() }
-                    runCatching { vpnInterface?.close() }
-                    vpnInterface = null
                     // Rebuild from a fresh coroutine: this one is about to end, and a rebuild
                     // started inside it would be cancelled by the next startTelemetryLoop().
                     val shouldRebuild = !userRequestedStop && activeAstraUri.isNotEmpty()
