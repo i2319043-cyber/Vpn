@@ -109,7 +109,7 @@ jobs:
           # Never give a test APK a versionCode higher than the production APK: Android
           # would then reject the next official build as a downgrade on the same phone.
           # Keep the code aligned with production and distinguish test builds by versionName.
-          echo "ASTRA_TEST_VERSION_NAME=2.10.4-test" >> "$GITHUB_ENV"
+          echo "ASTRA_TEST_VERSION_NAME=2.10.8-test" >> "$GITHUB_ENV"
 
       - name: Assemble Signed Release APKs (Demo Lab + Commercial editions)
         working-directory: apps/android-client
@@ -196,11 +196,11 @@ jobs:
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: lab-test-2.10.4
+          tag_name: lab-test-2.10.8
           target_commitish: ${{ github.sha }}
-          name: "AstraVPN Lab 2.10.4 — test only"
+          name: "AstraVPN Lab 2.10.8 — test only"
           prerelease: true
-          body: "Test build: handles server-initiated tunnel disconnects without blocking the receive loop and retries the VPN session. Does not run the live demo server."
+          body: "Test build: adds a private, bounded on-device diagnostic journal for GitHub Device Flow and VPN/WSS stages. It redacts codes, credentials, subscription keys and secret WSS paths; export is user-triggered. Does not run the live demo server."
           files: AstraVPN-Android.apk
           fail_on_unmatched_files: true
 
@@ -209,10 +209,24 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.4 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.8 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=40]
+            [versionCode=44]
             [adminVersionCode=8]
+
+            ## 2.10.8 — Диагностика GitHub и VPN-подключения
+            - В настройках доступна отправка локального диагностического журнала: Device Flow, сохранение/повторное использование токена, запуск workflow и HTTP-ответы, WSS preflight, `preHandshake`, создание TUN, `activateTUN`, обрыв и reconnect.
+            - Журнал ограничен по размеру и не сохраняет коды авторизации, OAuth/подписочные токены, полный WSS URI или секретный WSS-путь; экспорт запускается только пользователем.
+
+            ## 2.10.7 — WSS через Pinggy Free и повторная авторизация
+            - WSS preflight и Go VPN-клиент добавляют `X-Pinggy-No-Splash: true` для `*.pinggy-free.link`, чтобы обойти возможную warning/interstitial-страницу вместо HTTP 101.
+            - OAuth-токен GitHub синхронно сохраняется перед запуском workflow; при HTTP 401 приложение сообщает, почему потребуется новый вход.
+
+            ## 2.10.6 — диагностика WSS на телефоне
+            - При HTTP-ответе вместо `101` приложение показывает хост зеркала, manifest/legacy маршрут и безопасные заголовки `Server`/`Content-Type`, не раскрывая секретный WSS path.
+
+            ## 2.10.5 — согласованный ALPN для WSS preflight
+            - Discovery явно предлагает ALPN `http/1.1` для WebSocket Upgrade, как и Go-клиент.
 
             ## 2.10.4 — восстановление после серверного разрыва туннеля
             - Аутентифицированный серверный disconnect теперь помечает туннель как потерянный и запускает переподключение.

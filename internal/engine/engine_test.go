@@ -401,6 +401,22 @@ func TestTLSCandidatesKeepsWSS(t *testing.T) {
 	}
 }
 
+func TestPinggyNoSplashHeader(t *testing.T) {
+	for _, tc := range []struct {
+		host string
+		want string
+	}{
+		{"ziusx-104-40-47-152.run.pinggy-free.link", "X-Pinggy-No-Splash: true\r\n"},
+		{"PINGGY-FREE.LINK", "X-Pinggy-No-Splash: true\r\n"},
+		{"demo.example.com", ""},
+		{"notpinggy-free.link.example.com", ""},
+	} {
+		if got := pinggyNoSplashHeader(tc.host); got != tc.want {
+			t.Errorf("pinggyNoSplashHeader(%q) = %q, want %q", tc.host, got, tc.want)
+		}
+	}
+}
+
 func TestWSFallbackCandidatesTryCompatibilityPathAfterSecretPath(t *testing.T) {
 	secret := "wss://demo.example.com/ws/secret-token"
 	got := wsFallbackCandidates(secret, secret)

@@ -60,6 +60,7 @@ import com.astravpn.client.BuildConfig
 import com.astravpn.client.data.AppUpdateMetadata
 import com.astravpn.client.data.ClientPreferences
 import com.astravpn.client.data.GitHubClientIdRejected
+import com.astravpn.client.data.DiagnosticLog
 import com.astravpn.client.data.GithubDemoLauncher
 import com.astravpn.client.data.InAppApkUpdater
 import com.astravpn.client.data.InstalledAppLite
@@ -163,7 +164,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { ClientPreferences(context) }
-    val repo = remember { SubscriptionRepository() }
+    val repo = remember { SubscriptionRepository(context.applicationContext) }
     val githubLauncher = remember { GithubDemoLauncher(context) }
     var githubLaunchJob by remember { mutableStateOf<Job?>(null) }
     var githubSetup by remember { mutableStateOf(false) }
@@ -224,6 +225,14 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     var lastPingAt by remember { mutableStateOf(0L) }
 
     LaunchedEffect(Unit) {
+        DiagnosticLog.record(
+            context,
+            "app.started",
+            "version" to BuildConfig.VERSION_NAME,
+            "version_code" to BuildConfig.VERSION_CODE,
+            "android_sdk" to Build.VERSION.SDK_INT,
+            "edition" to if (BuildConfig.IS_COMMERCIAL) "commercial" else "lab"
+        )
         delay(1750)
         showBootSplash = false
     }
@@ -255,8 +264,18 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     }
 
     suspend fun syncSubscription(url: String, tok: String, switchToTunnelTab: Boolean = false) {
-        if (tok.isBlank()) return
+        if (tok.isBlank()) {
+            DiagnosticLog.record(context, "subscription.sync.skipped", "reason" to "token_missing")
+            return
+        }
+        DiagnosticLog.record(
+            context,
+            "subscription.sync.started",
+            "host" to DiagnosticLog.host(url),
+            "token_present" to true
+        )
         if (tok.startsWith("astra://")) {
+            DiagnosticLog.record(context, "subscription.sync.completed", "source" to "direct_astra_uri")
             prefs.subToken = tok
             prefs.lastAstraUri = tok
             statusBanner = "Прямой ключ AstraURI сохранён"
@@ -264,6 +283,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             return
         }
         if (url.isBlank()) {
+            DiagnosticLog.record(context, "subscription.sync.failed", "reason" to "control_plane_url_missing")
             statusBanner = "Укажите адрес сервера (например http://IP:8080)"
             return
         }
@@ -271,6 +291,12 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         statusBanner = null
         repo.loadSubscription(url, tok, prefs.deviceId, prefs.deviceName)
             .onSuccess { loaded ->
+                DiagnosticLog.record(
+                    context,
+                    "subscription.sync.completed",
+                    "host" to DiagnosticLog.host(url),
+                    "node_count" to loaded.nodes.size
+                )
                 manifest = loaded
                 prefs.controlPlaneUrl = url
                 prefs.subToken = tok
@@ -304,6 +330,12 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 if (switchToTunnelTab) currentTab = BottomTab.TUNNEL
             }
             .onFailure { err ->
+                DiagnosticLog.record(
+                    context,
+                    "subscription.sync.failed",
+                    "host" to DiagnosticLog.host(url),
+                    "error_type" to err.javaClass.simpleName
+                )
                 statusBanner = "Ошибка подписки: ${err.message}"
             }
         isSyncingSub = false
@@ -312,6 +344,11 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { res ->
+        DiagnosticLog.record(
+            context,
+            "vpn.permission_result",
+            "granted" to (res.resultCode == Activity.RESULT_OK)
+        )
         if (res.resultCode == Activity.RESULT_OK) {
             val uri = selectedNode?.astraUri ?: subToken
             startVpnService(context, uri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
@@ -326,6 +363,9 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         }
         isSyncingSub = true
         statusBanner = null
+        if (target == "github") {
+            DiagnosticLog.record(context, "github.lab_server.start_requested")
+        }
         try {
             prefs.switchLabServer(target)
             labServer = target
@@ -345,13 +385,23 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 repo.discoverLiveCloudDemo()
                     .onSuccess { found = it }
                     .onFailure { lastDiscoveryError = it.message ?: it.javaClass.simpleName }
+                DiagnosticLog.record(
+                    context,
+                    "github.demo.initial_discovery_result",
+                    "endpoint_found" to (found != null),
+                    "wss_verified" to (found?.wssUpgradeVerified ?: false),
+                    "host" to DiagnosticLog.host(found?.controlPlaneUrl.orEmpty())
+                )
                 if (found == null) {
+                    DiagnosticLog.record(context, "github.device_flow.required", "reason" to "live_endpoint_unavailable")
                     if (githubLauncher.clientId.isBlank()) {
+                        DiagnosticLog.record(context, "github.device_flow.blocked", "reason" to "client_id_missing")
                         githubSetup = true
                         return
                     }
                     statusBanner = "Авторизация GitHub…"
                     val token = githubLauncher.token { code, _ ->
+                        DiagnosticLog.record(context, "github.device_code.displayed", "value_logged" to false)
                         githubUserCode = code
                         statusBanner = "Подтвердите вход в GitHub"
                     }
@@ -360,9 +410,12 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     githubLauncher.dispatch(token)
                     isWaitingForGithubServer = true
                     statusBanner = "GitHub принял запуск. Ожидаем публичный адрес…"
+                    DiagnosticLog.record(context, "github.demo.wait_started", "timeout_sec" to 480)
                     val deadline = android.os.SystemClock.elapsedRealtime() + 8 * 60 * 1000L
+                    var discoveryPoll = 0
                     while (found == null && android.os.SystemClock.elapsedRealtime() < deadline) {
                         delay(10000)
+                        discoveryPoll++
                         repo.discoverLiveCloudDemo()
                             .onSuccess {
                                 found = it
@@ -373,11 +426,33 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                             }
                     }
                     isWaitingForGithubServer = false
+                    if (found == null) {
+                        DiagnosticLog.record(
+                            context,
+                            "github.demo.wait_timeout",
+                            "discovery_polls" to discoveryPoll,
+                            "last_stage" to "public_endpoint_discovery"
+                        )
+                    } else {
+                        DiagnosticLog.record(
+                            context,
+                            "github.demo.endpoint_discovered",
+                            "discovery_polls" to discoveryPoll,
+                            "wss_verified" to found?.wssUpgradeVerified,
+                            "host" to DiagnosticLog.host(found?.controlPlaneUrl.orEmpty())
+                        )
+                    }
                 }
                 val ready = found ?: throw IllegalStateException(
                     lastDiscoveryError?.let {
                         "GitHub принял запуск, но Lab не получил адрес сервера: $it"
                     } ?: "GitHub принял запуск, но сервер не появился за 8 минут. Повторно нажимать не нужно — проверьте Actions."
+                )
+                DiagnosticLog.record(
+                    context,
+                    "github.demo.endpoint_selected",
+                    "host" to DiagnosticLog.host(ready.controlPlaneUrl),
+                    "wss_verified" to ready.wssUpgradeVerified
                 )
                 controlPlaneUrl = ready.controlPlaneUrl
                 subToken = ready.subscriptionToken
@@ -389,6 +464,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 // a generic message, otherwise network/HTTP failures are impossible to diagnose.
                 val node = selectedNode
                 if (node == null) {
+                    DiagnosticLog.record(context, "github.demo.subscription_missing_nodes")
                     if (statusBanner.isNullOrBlank()) statusBanner = "Сервер ответил, но в подписке нет доступных узлов"
                     return
                 }
@@ -416,10 +492,19 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: GitHubClientIdRejected) {
+            DiagnosticLog.record(context, "github.lab_server.failed", "error_type" to error.javaClass.simpleName)
             statusBanner = error.message
             githubClientId = githubLauncher.clientId
             githubSetup = true
         } catch (error: Exception) {
+            if (target == "github") {
+                DiagnosticLog.record(
+                    context,
+                    "github.lab_server.failed",
+                    "error_type" to error.javaClass.simpleName,
+                    "error_message" to error.message
+                )
+            }
             statusBanner = error.message ?: "Не удалось запустить GitHub-сервер"
         } finally {
             githubUserCode = null
@@ -932,6 +1017,10 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 else openExternalUrl(context, link)
             },
             onOpenLegal = { showLegalGlobal = true },
+            onShareDiagnostics = {
+                runCatching { DiagnosticLog.share(context) }
+                    .onFailure { statusBanner = "Не удалось открыть отправку журнала (${it.javaClass.simpleName})" }
+            },
             onLogout = {
                 updateSubToken("")
                 manifest = null
@@ -2377,6 +2466,15 @@ private fun startVpnService(
     // The stealth WebSocket endpoint comes from the signed manifest. Read it here so every
     // entry point (main button, node picker, auto-reconnect, quick tile) gets it for free.
     val wsEndpoint = runCatching { ClientPreferences(context).cachedWsEndpoint }.getOrDefault("")
+    DiagnosticLog.record(
+        context,
+        "vpn.service.start_requested",
+        "transport" to transportMode,
+        "kill_switch" to killSwitch,
+        "split_app_count" to excludedApps.size,
+        "ws_endpoint_configured" to wsEndpoint.isNotBlank(),
+        "ws_host" to if (wsEndpoint.isNotBlank()) DiagnosticLog.host(wsEndpoint) else "none"
+    )
     val intent = Intent(context, AstraVpnService::class.java).apply {
         action = AstraVpnService.ACTION_CONNECT
         putExtra(AstraVpnService.EXTRA_ASTRA_URI, astraUri)
@@ -2419,6 +2517,7 @@ private fun SettingsScreen(
     onOpenSupport: () -> Unit,
     onOpenRenew: () -> Unit,
     onOpenLegal: () -> Unit,
+    onShareDiagnostics: () -> Unit,
     onLogout: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2675,6 +2774,12 @@ private fun SettingsScreen(
                 title = "Документы",
                 subtitle = "Политика конфиденциальности и оферта",
                 onClick = onOpenLegal
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsNavRow(
+                title = "Отправить журнал диагностики",
+                subtitle = "Поделиться этапами входа и VPN-подключения; секреты исключаются",
+                onClick = onShareDiagnostics
             )
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedButton(
