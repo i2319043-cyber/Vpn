@@ -756,7 +756,8 @@ func resolveHostPortWithFallback(hostPort string, nativeResolve func(string) str
 // reaches AstraVPN's /ws/<secret> or legacy upgrade handler.
 func pinggyNoSplashHeader(host string) string {
 	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if host == "pinggy-free.link" || strings.HasSuffix(host, ".pinggy-free.link") {
+	if host == "pinggy-free.link" || strings.HasSuffix(host, ".pinggy-free.link") ||
+		host == "free.pinggy.net" || strings.HasSuffix(host, ".free.pinggy.net") {
 		return "X-Pinggy-No-Splash: true\r\n"
 	}
 	return ""

@@ -142,6 +142,11 @@ class ClientPreferences(context: Context) {
         get() = prefs.getString("cached_ws_endpoint", "") ?: ""
         set(value) = prefs.edit().putString("cached_ws_endpoint", value.trim()).apply()
 
+    /** Blocks all VPN start entry points when a GitHub mirror returned a hard WSS failure. */
+    var githubDemoWssBlocked: Boolean
+        get() = prefs.getBoolean("github_demo_wss_blocked", true)
+        set(value) = prefs.edit().putBoolean("github_demo_wss_blocked", value).apply()
+
     var killSwitch: Boolean
         get() = prefs.getBoolean("kill_switch", true)
         set(value) = prefs.edit().putBoolean("kill_switch", value).apply()

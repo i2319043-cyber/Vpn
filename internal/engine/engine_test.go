@@ -409,8 +409,11 @@ func TestPinggyNoSplashHeader(t *testing.T) {
 	}{
 		{"ziusx-104-40-47-152.run.pinggy-free.link", "X-Pinggy-No-Splash: true\r\n"},
 		{"PINGGY-FREE.LINK", "X-Pinggy-No-Splash: true\r\n"},
+		{"lovtx-135-232-208-178.free.pinggy.net", "X-Pinggy-No-Splash: true\r\n"},
+		{"free.pinggy.net", "X-Pinggy-No-Splash: true\r\n"},
 		{"demo.example.com", ""},
 		{"notpinggy-free.link.example.com", ""},
+		{"notfree.pinggy.net.example.com", ""},
 	} {
 		if got := pinggyNoSplashHeader(tc.host); got != tc.want {
 			t.Errorf("pinggyNoSplashHeader(%q) = %q, want %q", tc.host, got, tc.want)

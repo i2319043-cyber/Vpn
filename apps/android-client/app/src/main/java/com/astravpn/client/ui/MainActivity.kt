@@ -369,6 +369,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         try {
             prefs.switchLabServer(target)
             labServer = target
+            prefs.githubDemoWssBlocked = target == "github"
             controlPlaneUrl = prefs.controlPlaneUrl
             subToken = prefs.subToken
             manifest = null
@@ -448,6 +449,9 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         "GitHub принял запуск, но Lab не получил адрес сервера: $it"
                     } ?: "GitHub принял запуск, но сервер не появился за 8 минут. Повторно нажимать не нужно — проверьте Actions."
                 )
+                val wssTimedOut = !ready.wssUpgradeVerified &&
+                    ready.wssDiagnostic.contains("WSS Upgrade timed out", ignoreCase = true)
+                prefs.githubDemoWssBlocked = !ready.wssUpgradeVerified && !wssTimedOut
                 DiagnosticLog.record(
                     context,
                     "github.demo.endpoint_selected",
@@ -471,13 +475,17 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 currentTab = BottomTab.TUNNEL
                 if (!ready.wssUpgradeVerified) {
                     val detail = ready.wssDiagnostic.ifBlank { "нет ответа 101 Switching Protocols" }
-                    if (!detail.equals("WSS Upgrade timed out", ignoreCase = true)) {
+                    if (!detail.contains("WSS Upgrade timed out", ignoreCase = true)) {
+                        prefs.githubDemoWssBlocked = true
+                        selectedNode = null
+                        prefs.selectedNodeId = ""
+                        prefs.lastAstraUri = ""
                         statusBanner = "HTTPS работает, но WSS Upgrade не прошёл: $detail. VPN не запущен."
                         return
                     }
                     // A short-lived discovery timeout is not proof that the VPN handshake will
-                    // fail: the Go client has its own 10-second WSS rung and retry ladder. Do not
-                    // block a potentially working LTE tunnel before giving that handshake a try.
+                    // fail: the Go client has its own WSS rung. Allow one bounded handshake try.
+                    prefs.githubDemoWssBlocked = false
                     statusBanner = "Проверка WSS задержалась; пробуем полное рукопожатие VPN…"
                 }
                 val permission = VpnService.prepare(context)
@@ -588,6 +596,9 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             }
             runCatching { context.startService(stop) }
                 .onFailure { err -> statusBanner = "Ошибка остановки сервиса: ${err.message}" }
+        } else if (labServer == "github" && prefs.githubDemoWssBlocked) {
+            DiagnosticLog.record(context, "vpn.start.blocked", "reason" to "github_wss_preflight_failed")
+            statusBanner = "Зеркало GitHub не прошло WSS-проверку (нужен HTTP 101). VPN не запускаю."
         } else {
             // Honour whatever the user typed on the Profile tab, even if they never pressed
             // "Активировать" (previously the typed key was ignored unless activation ran).
@@ -2463,9 +2474,14 @@ private fun startVpnService(
     excludedApps: Set<String>,
     splitAllowlist: Boolean = false
 ) {
+    val clientPrefs = runCatching { ClientPreferences(context) }.getOrNull()
+    if (clientPrefs != null && clientPrefs.initLabServer() == "github" && clientPrefs.githubDemoWssBlocked) {
+        DiagnosticLog.record(context, "vpn.start.blocked", "reason" to "github_wss_preflight_failed")
+        return
+    }
     // The stealth WebSocket endpoint comes from the signed manifest. Read it here so every
     // entry point (main button, node picker, auto-reconnect, quick tile) gets it for free.
-    val wsEndpoint = runCatching { ClientPreferences(context).cachedWsEndpoint }.getOrDefault("")
+    val wsEndpoint = clientPrefs?.cachedWsEndpoint.orEmpty()
     DiagnosticLog.record(
         context,
         "vpn.service.start_requested",

@@ -109,7 +109,7 @@ jobs:
           # Never give a test APK a versionCode higher than the production APK: Android
           # would then reject the next official build as a downgrade on the same phone.
           # Keep the code aligned with production and distinguish test builds by versionName.
-          echo "ASTRA_TEST_VERSION_NAME=2.10.9-test" >> "$GITHUB_ENV"
+          echo "ASTRA_TEST_VERSION_NAME=2.10.10-test" >> "$GITHUB_ENV"
 
       - name: Assemble Signed Release APKs (Demo Lab + Commercial editions)
         working-directory: apps/android-client
@@ -196,11 +196,11 @@ jobs:
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: lab-test-2.10.9
+          tag_name: lab-test-2.10.10
           target_commitish: ${{ github.sha }}
-          name: "AstraVPN Lab 2.10.9 — test only"
+          name: "AstraVPN Lab 2.10.10 — test only"
           prerelease: true
-          body: "Test build: routes the Android VPN client's TCP/WSS dialing through the same native DNS resolver as the verified WSS preflight, and preserves the actual WebSocket response read error. Includes the private on-device diagnostic journal. Does not run the live demo server."
+          body: "Test build: adds the Pinggy free.pinggy.net domain to the no-splash WebSocket bypass and blocks VPN start when a GitHub mirror fails WSS Upgrade. Includes the private on-device diagnostic journal. Does not run the live demo server."
           files: AstraVPN-Android.apk
           fail_on_unmatched_files: true
 
@@ -209,14 +209,18 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.9 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.10 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=45]
+            [versionCode=46]
             [adminVersionCode=8]
 
-            ## 2.10.9 — исправление DNS и диагностики WSS
-            - Go-клиент VPN теперь сначала использует системный Android DNS для TCP/WSS-соединений, как и WSS preflight, чтобы избежать независимого выбора другого адреса временного зеркала.
-            - Ошибка чтения HTTP-ответа WSS больше не теряет исходную причину (например, EOF или timeout).
+            ## 2.10.10 — обход Pinggy Free и защита от заведомо нерабочего WSS
+            - WSS-проверка и Go-клиент отправляют `X-Pinggy-No-Splash: true` также на `*.free.pinggy.net`.
+            - Приложение не запускает VPN, если GitHub-зеркало явно ответило не `101 Switching Protocols`; повторные попытки не будут бесконечно ходить на HTTP 200.
+
+            ## 2.10.9 — DNS и диагностика WSS
+            - Go-клиент VPN использует системный Android DNS для TCP/WSS-соединений, как и WSS preflight.
+            - Ошибка чтения HTTP-ответа WSS сохраняет исходную причину (например, EOF или timeout).
 
             ## 2.10.8 — Диагностика GitHub и VPN-подключения
             - В настройках доступна отправка локального диагностического журнала: Device Flow, сохранение/повторное использование токена, запуск workflow и HTTP-ответы, WSS preflight, `preHandshake`, создание TUN, `activateTUN`, обрыв и reconnect.

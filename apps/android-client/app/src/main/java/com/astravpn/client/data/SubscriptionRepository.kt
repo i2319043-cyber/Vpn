@@ -414,7 +414,8 @@ class SubscriptionRepository(private val context: Context) {
 
     private fun isPinggyFreeHost(host: String): Boolean {
         val normalized = host.trimEnd('.').lowercase(Locale.ROOT)
-        return normalized == "pinggy-free.link" || normalized.endsWith(".pinggy-free.link")
+        return normalized == "pinggy-free.link" || normalized.endsWith(".pinggy-free.link") ||
+            normalized == "free.pinggy.net" || normalized.endsWith(".free.pinggy.net")
     }
 
     /** Reads only non-sensitive response headers; the request's random WSS path is never logged. */
