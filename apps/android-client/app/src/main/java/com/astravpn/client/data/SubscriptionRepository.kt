@@ -1,5 +1,6 @@
 package com.astravpn.client.data
 
+import android.content.Context
 import android.os.Build
 import com.astravpn.client.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +85,7 @@ data class SubscriptionManifest(
     val privacyUrl: String = ""
 )
 
-class SubscriptionRepository {
+class SubscriptionRepository(private val context: Context) {
 
     companion object {
         // Built from BuildConfig, NOT typed by hand: a hard-coded code here drifts from
@@ -113,6 +114,7 @@ class SubscriptionRepository {
     private class WssProbeException(val safeReason: String) : Exception(safeReason)
 
     suspend fun discoverLiveCloudDemo(): Result<LiveDemoEndpoint> = withContext(Dispatchers.IO) {
+        DiagnosticLog.record(context, "demo.discovery.started", "source" to "github_release_asset")
         runCatching {
             // This mutable GitHub Release asset is replaced while Actions starts/restarts the
             // demo. A stable URL can leave the app polling a cached inactive/old payload, so
@@ -138,11 +140,18 @@ class SubscriptionRepository {
                     redirects++
                 } else break
             }
+            DiagnosticLog.record(
+                context,
+                "demo.discovery.asset_http_result",
+                "http_status" to conn.responseCode,
+                "redirects" to redirects
+            )
             if (conn.responseCode != 200) {
                 throw IllegalStateException("Облачный демо-сервер сейчас перезапускается (HTTP ${conn.responseCode})")
             }
             val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             if (!j.optBoolean("active", true)) {
+                DiagnosticLog.record(context, "demo.discovery.asset_inactive")
                 throw IllegalStateException("Облачный демо-сервер сейчас выключен — попробуйте позже")
             }
             val candidates = mutableListOf<String>()
@@ -160,6 +169,12 @@ class SubscriptionRepository {
             // Prefer non-Cloudflare tunnels (lhr.life / pinggy.link / serveousercontent) over trycloudflare.com on RU mobile LTE.
             val ordered = candidates.sortedBy { if (it.contains("trycloudflare.com")) 1 else 0 }
             val subTok = j.optString("demo_sub_token")
+            DiagnosticLog.record(
+                context,
+                "demo.discovery.candidates_loaded",
+                "candidate_count" to ordered.size,
+                "subscription_token_present" to subTok.isNotBlank()
+            )
             if (subTok.isBlank()) {
                 throw IllegalStateException("Данные облачного демо-сервера не полные")
             }
@@ -171,13 +186,37 @@ class SubscriptionRepository {
             // WSS edge failure for an inactive server and dispatch another GitHub workflow.
             var firstHttpReachable: CandidateCheck? = null
             var verified: CandidateCheck? = null
-            for (candidate in ordered) {
-                val apiReachable = runCatching { isAstraApiReachable(candidate) }.getOrDefault(false)
+            for ((candidateIndex, candidate) in ordered.withIndex()) {
+                val candidateHost = mirrorHostForDiagnostic(candidate)
+                DiagnosticLog.record(
+                    context,
+                    "demo.discovery.candidate_started",
+                    "candidate" to (candidateIndex + 1),
+                    "host" to candidateHost
+                )
+                val apiProbe = runCatching { isAstraApiReachable(candidate) }
+                apiProbe.exceptionOrNull()?.let { error ->
+                    DiagnosticLog.record(
+                        context,
+                        "demo.discovery.api_probe_failed",
+                        "candidate" to (candidateIndex + 1),
+                        "host" to candidateHost,
+                        "error_type" to error.javaClass.simpleName
+                    )
+                }
+                val apiReachable = apiProbe.getOrDefault(false)
+                DiagnosticLog.record(
+                    context,
+                    "demo.discovery.api_probe_result",
+                    "candidate" to (candidateIndex + 1),
+                    "host" to candidateHost,
+                    "reachable" to apiReachable
+                )
                 if (!apiReachable) continue
                 val check = try {
                     val secretEndpoint = fetchDiscoveryWssEndpoint(candidate, subTok)
                     val secretFailure = runCatching {
-                        probeWebSocketUpgrade(secretEndpoint)
+                        probeWebSocketUpgrade(secretEndpoint, route = "manifest")
                     }.exceptionOrNull()
                     if (secretFailure == null) {
                         CandidateCheck(candidate, wssUpgradeVerified = true)
@@ -186,7 +225,7 @@ class SubscriptionRepository {
                         // It is tried only after the per-install hidden path failed.
                         val legacyEndpoint = secretEndpoint.resolve("/api/tunnel/ws")
                         val legacyFailure = runCatching {
-                            probeWebSocketUpgrade(legacyEndpoint)
+                            probeWebSocketUpgrade(legacyEndpoint, route = "legacy")
                         }.exceptionOrNull()
                         if (legacyFailure == null) {
                             CandidateCheck(candidate, wssUpgradeVerified = true)
@@ -207,6 +246,13 @@ class SubscriptionRepository {
                         wssDiagnostic = "mirror ${mirrorHostForDiagnostic(candidate)}; manifest route: ${summarizeWssFailure(error)}"
                     )
                 }
+                DiagnosticLog.record(
+                    context,
+                    "demo.discovery.candidate_result",
+                    "host" to candidateHost,
+                    "wss_verified" to check.wssUpgradeVerified,
+                    "wss_diagnostic" to check.wssDiagnostic
+                )
                 if (firstHttpReachable == null) firstHttpReachable = check
                 if (check.wssUpgradeVerified) {
                     verified = check
@@ -222,10 +268,26 @@ class SubscriptionRepository {
                 wssUpgradeVerified = selected.wssUpgradeVerified,
                 wssDiagnostic = selected.wssDiagnostic
             )
+        }.onSuccess { endpoint ->
+            DiagnosticLog.record(
+                context,
+                "demo.discovery.completed",
+                "host" to DiagnosticLog.host(endpoint.controlPlaneUrl),
+                "wss_verified" to endpoint.wssUpgradeVerified
+            )
+        }.onFailure { error ->
+            DiagnosticLog.record(
+                context,
+                "demo.discovery.failed",
+                "error_type" to error.javaClass.simpleName,
+                "error_message" to error.message
+            )
         }
     }
 
     private fun isAstraApiReachable(candidate: String): Boolean {
+        val host = DiagnosticLog.host(candidate)
+        DiagnosticLog.record(context, "demo.discovery.api_probe_started", "host" to host)
         val probe = (URL("${candidate.trimEnd('/')}/api/auth/status").openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true
             useCaches = false
@@ -234,17 +296,31 @@ class SubscriptionRepository {
             readTimeout = 4500
         }
         return try {
-            if (probe.responseCode != 200) return false
+            val status = probe.responseCode
+            if (status != 200) {
+                DiagnosticLog.record(context, "demo.discovery.api_probe_http_result", "host" to host, "http_status" to status)
+                return false
+            }
             val body = probe.inputStream.bufferedReader().use { it.readText() }
             // Tunnel providers may answer 200 with an HTML interstitial page, so require
             // the actual AstraVPN JSON response before treating a mirror as reachable.
-            body.trimStart().startsWith("{") && JSONObject(body).has("authenticated")
+            val validApiResponse = body.trimStart().startsWith("{") && JSONObject(body).has("authenticated")
+            DiagnosticLog.record(
+                context,
+                "demo.discovery.api_probe_http_result",
+                "host" to host,
+                "http_status" to status,
+                "valid_api_json" to validApiResponse
+            )
+            validApiResponse
         } finally {
             probe.disconnect()
         }
     }
 
     private fun fetchDiscoveryWssEndpoint(candidate: String, subToken: String): URI {
+        val host = DiagnosticLog.host(candidate)
+        DiagnosticLog.record(context, "demo.discovery.manifest_request_started", "host" to host)
         val encodedToken = java.net.URLEncoder.encode(subToken.trim(), "UTF-8")
         val appVersion = java.net.URLEncoder.encode(APP_VERSION_NAME, "UTF-8")
         val endpoint = URL(
@@ -259,8 +335,15 @@ class SubscriptionRepository {
             readTimeout = 4500
         }
         val raw = try {
-            if (conn.responseCode !in 200..299) {
-                throw WssProbeException("subscription manifest HTTP ${conn.responseCode}")
+            val status = conn.responseCode
+            DiagnosticLog.record(
+                context,
+                "demo.discovery.manifest_http_result",
+                "host" to host,
+                "http_status" to status
+            )
+            if (status !in 200..299) {
+                throw WssProbeException("subscription manifest HTTP $status")
             }
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
@@ -268,12 +351,20 @@ class SubscriptionRepository {
         }
         val root = JSONObject(raw)
         if (!root.optBoolean("allowed", true)) {
+            DiagnosticLog.record(context, "demo.discovery.manifest_rejected", "host" to host)
             throw WssProbeException("subscription is not allowed")
         }
         val advertised = root.optString("ws_endpoint").trim().takeIf { it.isNotBlank() }
             ?: advertisedNodeWssEndpoint(root)
             ?: throw WssProbeException("subscription did not advertise a WSS endpoint")
-        return validateDemoWssEndpoint(candidate, advertised)
+        val validated = validateDemoWssEndpoint(candidate, advertised)
+        DiagnosticLog.record(
+            context,
+            "demo.discovery.wss_endpoint_validated",
+            "host" to (validated.host ?: "unknown"),
+            "path_present" to !validated.rawPath.isNullOrBlank()
+        )
+        return validated
     }
 
     private fun advertisedNodeWssEndpoint(manifest: JSONObject): String? {
@@ -358,13 +449,17 @@ class SubscriptionRepository {
     }
 
     /** Performs a verified, browser-shaped HTTP/1.1 WebSocket upgrade without sending VPN data. */
-    private fun probeWebSocketUpgrade(endpoint: URI) {
+    private fun probeWebSocketUpgrade(endpoint: URI, route: String) {
         val host = endpoint.host ?: throw WssProbeException("WSS host is missing")
         val port = endpoint.port.takeIf { it > 0 } ?: 443
         val tcp = Socket()
         var tls: SSLSocket? = null
+        var stage = "tcp_connect"
+        DiagnosticLog.record(context, "demo.discovery.wss_probe_started", "host" to host, "route" to route)
         try {
             tcp.connect(InetSocketAddress(host, port), WSS_UPGRADE_PROBE_TIMEOUT_MS)
+            DiagnosticLog.record(context, "demo.discovery.wss_tcp_connected", "host" to host, "port" to port, "route" to route)
+            stage = "tls_handshake"
             val tlsSocket = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(tcp, host, port, true) as SSLSocket
             tls = tlsSocket
             tlsSocket.soTimeout = WSS_UPGRADE_PROBE_TIMEOUT_MS
@@ -378,7 +473,9 @@ class SubscriptionRepository {
             }
             tlsSocket.sslParameters = sslParameters
             tlsSocket.startHandshake()
+            DiagnosticLog.record(context, "demo.discovery.wss_tls_connected", "host" to host, "route" to route)
 
+            stage = "http_upgrade"
             val keyBytes = ByteArray(16)
             SecureRandom().nextBytes(keyBytes)
             val key = Base64.getEncoder().encodeToString(keyBytes)
@@ -409,6 +506,13 @@ class SubscriptionRepository {
             val statusCode = Regex("^HTTP/1\\.[01]\\s+(\\d{3})(?:\\s.*)?$")
                 .matchEntire(statusLine)?.groupValues?.getOrNull(1)
                 ?: throw WssProbeException("WSS Upgrade returned an invalid HTTP status")
+            DiagnosticLog.record(
+                context,
+                "demo.discovery.wss_http_result",
+                "host" to host,
+                "route" to route,
+                "http_status" to statusCode.toIntOrNull()
+            )
             if (statusCode != "101") {
                 val responseDetails = responseHeaderDiagnostics(reader, tlsSocket)
                 throw WssProbeException("WSS Upgrade returned HTTP $statusCode$responseDetails")
@@ -431,6 +535,24 @@ class SubscriptionRepository {
             ) {
                 throw WssProbeException("WSS server returned an incomplete WebSocket upgrade")
             }
+            DiagnosticLog.record(
+                context,
+                "demo.discovery.wss_probe_verified",
+                "host" to host,
+                "route" to route,
+                "http_status" to 101
+            )
+        } catch (error: Exception) {
+            DiagnosticLog.record(
+                context,
+                "demo.discovery.wss_probe_failed",
+                "host" to host,
+                "route" to route,
+                "stage" to stage,
+                "error_type" to error.javaClass.simpleName,
+                "reason" to summarizeWssFailure(error)
+            )
+            throw error
         } finally {
             runCatching { tls?.close() }
             if (tls == null) runCatching { tcp.close() }
@@ -467,6 +589,13 @@ class SubscriptionRepository {
         withContext(Dispatchers.IO) {
             runCatching {
                 val base = normalizeUrl(controlPlaneUrl).trimEnd('/')
+                DiagnosticLog.record(
+                    context,
+                    "subscription.manifest.request_started",
+                    "host" to DiagnosticLog.host(base),
+                    "token_present" to subToken.isNotBlank(),
+                    "device_id_present" to deviceId.isNotBlank()
+                )
                 val tok = java.net.URLEncoder.encode(subToken.trim(), "UTF-8")
                 val qp = buildList {
                     if (deviceId.isNotBlank()) {
@@ -485,6 +614,12 @@ class SubscriptionRepository {
                     readTimeout = 8000
                 }
                 val code = conn.responseCode
+                DiagnosticLog.record(
+                    context,
+                    "subscription.manifest.http_result",
+                    "host" to DiagnosticLog.host(base),
+                    "http_status" to code
+                )
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val rawJson = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 if (code !in 200..299) {
@@ -493,7 +628,21 @@ class SubscriptionRepository {
                     throw IllegalStateException(errMsg)
                 }
                 lastRawManifestJson = rawJson
-                parseManifestJson(rawJson)
+                val manifest = parseManifestJson(rawJson)
+                DiagnosticLog.record(
+                    context,
+                    "subscription.manifest.loaded",
+                    "node_count" to manifest.nodes.size,
+                    "allowed" to manifest.allowed
+                )
+                manifest
+            }.onFailure { error ->
+                DiagnosticLog.record(
+                    context,
+                    "subscription.manifest.failed",
+                    "host" to DiagnosticLog.host(controlPlaneUrl),
+                    "error_type" to error.javaClass.simpleName
+                )
             }
         }
 
