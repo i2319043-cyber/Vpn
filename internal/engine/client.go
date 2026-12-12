@@ -64,9 +64,10 @@ type Client struct {
 	// keepalive pong arrived within deadAfter. Android's VpnService watches IsDead()
 	// and rebuilds the tunnel, because a VPN that silently stops forwarding must
 	// never keep reporting "ЗАЩИЩЕНО".
-	deadCh    chan struct{}
-	deadOnce  sync.Once
-	deadAfter time.Duration
+	deadCh     chan struct{}
+	deadOnce   sync.Once
+	deadReason atomic.Uint32
+	deadAfter  time.Duration
 
 	// wsEndpoint is the stealth WebSocket tunnel advertised by the Control Plane: real domain,
 	// real certificate, random path. Used only when UDP and direct TLS both fail.
@@ -78,6 +79,14 @@ type Client struct {
 
 // ErrTunnelDead is reported by forwarding loops that gave up on a broken transport.
 var ErrTunnelDead = errors.New("tunnel transport is dead")
+
+const (
+	deadReasonNone uint32 = iota
+	deadReasonServerDisconnect
+	deadReasonTransportReadError
+	deadReasonSilenceTimeout
+	deadReasonKeepaliveWriteError
+)
 
 // keepaliveInterval is how often the client pings the server on an idle tunnel.
 //
@@ -598,7 +607,7 @@ func (c *Client) handshakeTLS(
 		}
 	}
 
-	dialTarget, err := resolveTCPDialTarget(tlsEP, c.resolveHost, timeout)
+	dialTarget, err := c.dialTargetForEndpoint(tlsEP, timeout)
 	if err != nil {
 		return fmt.Errorf("resolve TCP/TLS fallback host: %w", err)
 	}
@@ -697,6 +706,17 @@ func resolveTCPDialTarget(endpoint string, nativeResolve func(string) string, ti
 		return target, nil
 	}
 	return resolveHostPortWithFallback(target, nativeResolve, timeout)
+}
+
+// dialTargetForEndpoint temporarily restores the pre-2cc176a WSS hostname-dial behavior
+// for a controlled Android A/B test. Direct TLS keeps the native resolver path. If the
+// previous hostname-based WSS dial was stable, the public tunnel should survive the same
+// idle test with this mode; otherwise this test variant will fail at DNS/dial instead.
+func (c *Client) dialTargetForEndpoint(endpoint string, timeout time.Duration) (string, error) {
+	if strings.HasPrefix(endpoint, "wss://") || strings.HasPrefix(endpoint, "ws://") {
+		return dialTargetAddr(endpoint), nil
+	}
+	return resolveTCPDialTarget(endpoint, c.resolveHost, timeout)
 }
 
 // resolveHostPortWithFallback resolves host:port cleanly across Linux, Desktop, and Android CGO-disabled gomobile builds
@@ -1017,7 +1037,7 @@ func (c *Client) processInboundWire(raw []byte) {
 		// The server may revoke a session (for example, after expiry or quota enforcement).
 		// Do not call Close here: this runs inside udpReadLoop/tlsReadLoop, and Close waits
 		// for that same reader in c.wg, deadlocking it before Android can reconnect.
-		c.markDead()
+		c.markDead(deadReasonServerDisconnect)
 		return
 	case protocol.PacketData:
 		ipPkt, err := protocol.UnpackInnerPayload(plaintext)
@@ -1042,7 +1062,7 @@ func (c *Client) udpReadLoop() {
 			default:
 			}
 			if isPermanentTransportError(err) {
-				c.markDead()
+				c.markDead(deadReasonTransportReadError)
 				return
 			}
 			time.Sleep(10 * time.Millisecond)
@@ -1069,7 +1089,7 @@ func (c *Client) tlsReadLoop() {
 			// A TCP/TLS stream cannot be resumed once ReadFrame fails: the old code returned
 			// here and left Android showing "ЗАЩИЩЕНО" over a dead tunnel. Report it instead so
 			// the service can rebuild the session.
-			c.markDead()
+			c.markDead(deadReasonTransportReadError)
 			return
 		}
 		c.processInboundWire(buf[:n])
@@ -1091,11 +1111,28 @@ func isPermanentTransportError(err error) bool {
 	return false
 }
 
-// markDead latches the dead flag exactly once and wakes every watcher.
-func (c *Client) markDead() {
+// markDead latches the dead flag and first cause exactly once, then wakes every watcher.
+func (c *Client) markDead(reason uint32) {
 	c.deadOnce.Do(func() {
+		c.deadReason.Store(reason)
 		close(c.deadCh)
 	})
+}
+
+// DeadReason returns a stable diagnostic label for why the watchdog declared the tunnel dead.
+func (c *Client) DeadReason() string {
+	switch c.deadReason.Load() {
+	case deadReasonServerDisconnect:
+		return "server_disconnect"
+	case deadReasonTransportReadError:
+		return "transport_read_error"
+	case deadReasonSilenceTimeout:
+		return "watchdog_silence"
+	case deadReasonKeepaliveWriteError:
+		return "keepalive_write_error"
+	default:
+		return "none"
+	}
 }
 
 // IsDead reports whether the tunnel lost its transport and must be rebuilt.
@@ -1232,7 +1269,7 @@ func (c *Client) keepaliveLoop() {
 			// data frame also refreshes lastPongNs. Silence for deadAfter means the path died
 			// (carrier NAT timeout, cell handover, Wi-Fi switch) even though the socket is open.
 			if last := c.LastPong(); !last.IsZero() && time.Since(last) > c.deadAfter {
-				c.markDead()
+				c.markDead(deadReasonSilenceTimeout)
 				return
 			}
 			if err := c.sendControlPacket(protocol.PacketKeepalive); err != nil {
@@ -1241,7 +1278,7 @@ func (c *Client) keepaliveLoop() {
 					return
 				default:
 				}
-				c.markDead()
+				c.markDead(deadReasonKeepaliveWriteError)
 				return
 			}
 		}

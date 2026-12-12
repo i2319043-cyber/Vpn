@@ -307,7 +307,8 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 "vpn.preHandshake.started",
                 "requested_transport" to transportMode,
                 "ws_endpoint_configured" to wsForAttempt.isNotBlank(),
-                "ws_host" to if (wsForAttempt.isNotBlank()) DiagnosticLog.host(wsForAttempt) else "none"
+                "ws_host" to if (wsForAttempt.isNotBlank()) DiagnosticLog.host(wsForAttempt) else "none",
+                "wss_dial_strategy" to "legacy_hostname_ab"
             )
             tunEngine.preHandshake(astraUri, "", transportMode)
             DiagnosticLog.record(
@@ -469,7 +470,15 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                         "vpn.connection.lost",
                         "transport_dead" to tunnelDead,
                         "transport_connected" to tun.isConnected,
-                        "server_silence_sec" to runCatching { tun.secondsSinceServerFrame() }.getOrDefault(-1L)
+                        "dead_reason" to runCatching { tun.deadReason() }.getOrDefault("unknown"),
+                        "active_transport" to runCatching { tun.activeTransport() }.getOrDefault("unknown"),
+                        "server_silence_sec" to runCatching { tun.secondsSinceServerFrame() }.getOrDefault(-1L),
+                        // txBytes includes encrypted keepalives; rxBytes counts only server frames
+                        // that passed AEAD validation. Together they distinguish a client write
+                        // stall from an unanswered/unread server reply on the next device report.
+                        "client_tx_bytes" to tun.txBytes,
+                        "client_rx_bytes" to tun.rxBytes,
+                        "connection_uptime_sec" to runCatching { tun.uptimeSeconds() }.getOrDefault(-1L)
                     )
                     runCatching { tun.stop() }
                     runCatching { vpnInterface?.close() }

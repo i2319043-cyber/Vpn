@@ -333,6 +333,9 @@ func TestKeepaliveWatchdogMarksTunnelDead(t *testing.T) {
 	if !cli.IsDead() {
 		t.Fatal("IsDead() must report true after the watchdog fired")
 	}
+	if got := cli.DeadReason(); got != "watchdog_silence" {
+		t.Fatalf("DeadReason() = %q, want watchdog_silence", got)
+	}
 }
 
 // TestTLSReadLoopFailureMarksTunnelDead ensures a broken framed stream is reported instead of
@@ -353,6 +356,9 @@ func TestTLSReadLoopFailureMarksTunnelDead(t *testing.T) {
 	case <-cli.DeadCh():
 	case <-time.After(5 * time.Second):
 		t.Fatal("tlsReadLoop did not report a dead tunnel on a broken stream")
+	}
+	if got := cli.DeadReason(); got != "transport_read_error" {
+		t.Fatalf("DeadReason() = %q, want transport_read_error", got)
 	}
 }
 
@@ -472,20 +478,39 @@ func TestTLSPeerIdentity(t *testing.T) {
 	}
 }
 
-func TestResolveTCPDialTargetUsesNativeResolverForWSS(t *testing.T) {
-	var resolvedHost string
-	target, err := resolveTCPDialTarget("wss://mirror.example.test/ws/private", func(host string) string {
-		resolvedHost = host
+func TestWSSDialAUsesLegacyHostnameResolution(t *testing.T) {
+	resolverCalled := false
+	cli := &Client{resolveHost: func(string) string {
+		resolverCalled = true
 		return "192.0.2.17"
-	}, time.Second)
+	}}
+	target, err := cli.dialTargetForEndpoint("wss://mirror.example.test/ws/private", time.Second)
 	if err != nil {
-		t.Fatalf("resolve WSS dial target: %v", err)
+		t.Fatalf("get WSS dial target: %v", err)
 	}
-	if resolvedHost != "mirror.example.test" {
-		t.Fatalf("native resolver received host %q, want mirror.example.test", resolvedHost)
+	if resolverCalled {
+		t.Fatal("legacy WSS A/B path unexpectedly used the native resolver")
 	}
-	if target != "192.0.2.17:443" {
-		t.Fatalf("WSS dial target = %q, want 192.0.2.17:443", target)
+	if target != "mirror.example.test:443" {
+		t.Fatalf("WSS dial target = %q, want hostname mirror.example.test:443", target)
+	}
+}
+
+func TestDirectTLSDialStillUsesNativeResolver(t *testing.T) {
+	var resolvedHost string
+	cli := &Client{resolveHost: func(host string) string {
+		resolvedHost = host
+		return "192.0.2.18"
+	}}
+	target, err := cli.dialTargetForEndpoint("vpn.example.test:8443", time.Second)
+	if err != nil {
+		t.Fatalf("resolve direct TLS dial target: %v", err)
+	}
+	if resolvedHost != "vpn.example.test" {
+		t.Fatalf("native resolver received host %q, want vpn.example.test", resolvedHost)
+	}
+	if target != "192.0.2.18:8443" {
+		t.Fatalf("TLS dial target = %q, want 192.0.2.18:8443", target)
 	}
 }
 
