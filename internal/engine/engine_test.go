@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bufio"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -465,6 +466,47 @@ func TestTLSPeerIdentity(t *testing.T) {
 		if sni != c.wantSNI || verify != c.wantVerify {
 			t.Errorf("tlsPeerIdentity(%q) = (%q,%v), want (%q,%v)", c.ep, sni, verify, c.wantSNI, c.wantVerify)
 		}
+	}
+}
+
+func TestResolveTCPDialTargetUsesNativeResolverForWSS(t *testing.T) {
+	var resolvedHost string
+	target, err := resolveTCPDialTarget("wss://mirror.example.test/ws/private", func(host string) string {
+		resolvedHost = host
+		return "192.0.2.17"
+	}, time.Second)
+	if err != nil {
+		t.Fatalf("resolve WSS dial target: %v", err)
+	}
+	if resolvedHost != "mirror.example.test" {
+		t.Fatalf("native resolver received host %q, want mirror.example.test", resolvedHost)
+	}
+	if target != "192.0.2.17:443" {
+		t.Fatalf("WSS dial target = %q, want 192.0.2.17:443", target)
+	}
+}
+
+func TestPerformWSUpgradeReportsStatusReadError(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	defer clientConn.Close()
+
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		defer serverConn.Close()
+		reader := bufio.NewReader(serverConn)
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil || line == "\r\n" {
+				return
+			}
+		}
+	}()
+
+	_, err := performWSUpgrade(clientConn, "ws://mirror.example.test/ws/private", time.Second)
+	<-serverDone
+	if err == nil || !strings.Contains(err.Error(), "read WSS upgrade response: EOF") {
+		t.Fatalf("upgrade error = %v, want underlying EOF to be preserved", err)
 	}
 }
 

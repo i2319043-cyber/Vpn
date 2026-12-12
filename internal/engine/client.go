@@ -598,7 +598,11 @@ func (c *Client) handshakeTLS(
 		}
 	}
 
-	rawTCP, err := dialer.Dial("tcp", dialTargetAddr(tlsEP))
+	dialTarget, err := resolveTCPDialTarget(tlsEP, c.resolveHost, timeout)
+	if err != nil {
+		return fmt.Errorf("resolve TCP/TLS fallback host: %w", err)
+	}
+	rawTCP, err := dialer.Dial("tcp", dialTarget)
 	if err != nil {
 		return fmt.Errorf("dial TCP/TLS fallback %s: %w", tlsEP, err)
 	}
@@ -675,12 +679,24 @@ func dialTargetAddr(ep string) string {
 				return u.Host
 			}
 			if u.Scheme == "wss" {
-				return u.Hostname() + ":443"
+				return net.JoinHostPort(u.Hostname(), "443")
 			}
-			return u.Hostname() + ":80"
+			return net.JoinHostPort(u.Hostname(), "80")
 		}
 	}
 	return ep
+}
+
+// resolveTCPDialTarget resolves the TCP address used for a TLS/WSS dial through the
+// platform-native resolver when one is available. Android's Java preflight uses the
+// carrier's DNS configuration; the Go WSS dial must use that same answer rather than
+// independently resolving a temporary mirror to a different edge address.
+func resolveTCPDialTarget(endpoint string, nativeResolve func(string) string, timeout time.Duration) (string, error) {
+	target := dialTargetAddr(endpoint)
+	if nativeResolve == nil {
+		return target, nil
+	}
+	return resolveHostPortWithFallback(target, nativeResolve, timeout)
 }
 
 // resolveHostPortWithFallback resolves host:port cleanly across Linux, Desktop, and Android CGO-disabled gomobile builds
@@ -816,7 +832,10 @@ func performWSUpgrade(rawTCP net.Conn, rawURL string, timeout time.Duration) (ne
 
 	br := bufio.NewReader(conn)
 	statusLine, err := br.ReadString('\n')
-	if err != nil || !strings.Contains(statusLine, "101") {
+	if err != nil {
+		return nil, fmt.Errorf("read WSS upgrade response: %w", err)
+	}
+	if !strings.Contains(statusLine, "101") {
 		return nil, fmt.Errorf("WSS upgrade rejected: %s", strings.TrimSpace(statusLine))
 	}
 	for {
