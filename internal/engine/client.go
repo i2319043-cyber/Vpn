@@ -58,6 +58,7 @@ type Client struct {
 	rxBytes    atomic.Uint64
 	txBytes    atomic.Uint64
 	lastPongNs atomic.Int64
+	wsConn     *wsBinaryConn
 
 	// deadCh fires exactly once when the tunnel is declared dead: the read loop hit an
 	// unrecoverable transport error, the server sent an authenticated disconnect, or no
@@ -677,6 +678,7 @@ func (c *Client) handshakeTLS(
 
 	_ = streamConn.SetDeadline(time.Time{})
 	c.tlsStream = fc
+	c.wsConn, _ = streamConn.(*wsBinaryConn)
 	c.activeTransport = "tls"
 	return nil
 }
@@ -1271,6 +1273,21 @@ func (c *Client) keepaliveLoop() {
 			if last := c.LastPong(); !last.IsZero() && time.Since(last) > c.deadAfter {
 				c.markDead(deadReasonSilenceTimeout)
 				return
+			}
+			// Keep the outer WebSocket hop active too. The encrypted VPN keepalive below is a
+			// binary message inside WebSocket; the control ping is a separate protocol layer.
+			if c.wsConn != nil {
+				var pingPayload [8]byte
+				binary.BigEndian.PutUint64(pingPayload[:], uint64(time.Now().UnixNano()))
+				if err := c.wsConn.SendPing(pingPayload[:]); err != nil {
+					select {
+					case <-c.stopCh:
+						return
+					default:
+					}
+					c.markDead(deadReasonKeepaliveWriteError)
+					return
+				}
 			}
 			if err := c.sendControlPacket(protocol.PacketKeepalive); err != nil {
 				select {

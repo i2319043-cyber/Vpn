@@ -15,10 +15,10 @@ import (
 // so strict WebSocket proxies (localhost.run, Pinggy, Cloudflare, Nginx) forward frames cleanly!
 type wsBinaryConn struct {
 	net.Conn
-	r         io.Reader
-	isClient  bool
-	writeMu   sync.Mutex
-	leftover  []byte
+	r        io.Reader
+	isClient bool
+	writeMu  sync.Mutex
+	leftover []byte
 }
 
 func newWSBinaryConn(conn net.Conn, reader io.Reader, isClient bool) net.Conn {
@@ -75,10 +75,66 @@ func (w *wsBinaryConn) Write(payload []byte) (int, error) {
 	}
 
 	_ = w.Conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if _, err := w.Conn.Write(hdr); err != nil {
+	if err := writeWSBytes(w.Conn, hdr); err != nil {
 		return 0, err
 	}
 	return length, nil
+}
+
+// SendPing writes an RFC 6455 control ping. This keeps liveness traffic at the WebSocket
+// layer, separately from encrypted AstraVPN binary frames.
+func (w *wsBinaryConn) SendPing(data []byte) error {
+	return w.writeControlFrame(0x09, data)
+}
+
+func (w *wsBinaryConn) sendPong(data []byte) error {
+	return w.writeControlFrame(0x0A, data)
+}
+
+func (w *wsBinaryConn) writeControlFrame(opcode byte, data []byte) error {
+	if len(data) > 125 {
+		return errors.New("websocket control frame exceeds 125 bytes")
+	}
+	if opcode != 0x09 && opcode != 0x0A {
+		return errors.New("invalid websocket control opcode")
+	}
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+
+	maskBit := byte(0)
+	if w.isClient {
+		maskBit = 0x80
+	}
+	frame := []byte{0x80 | opcode, maskBit | byte(len(data))}
+	if w.isClient {
+		var mask [4]byte
+		if _, err := rand.Read(mask[:]); err != nil {
+			return err
+		}
+		frame = append(frame, mask[:]...)
+		for i := range data {
+			frame = append(frame, data[i]^mask[i&3])
+		}
+	} else {
+		frame = append(frame, data...)
+	}
+
+	_ = w.Conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return writeWSBytes(w.Conn, frame)
+}
+
+func writeWSBytes(conn net.Conn, data []byte) error {
+	for len(data) > 0 {
+		n, err := conn.Write(data)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrNoProgress
+		}
+		data = data[n:]
+	}
+	return nil
 }
 
 func (w *wsBinaryConn) Read(p []byte) (int, error) {
@@ -147,31 +203,13 @@ func (w *wsBinaryConn) Read(p []byte) (int, error) {
 		case 0x08: // Close frame
 			return 0, io.EOF
 		case 0x09: // Ping -> reply Pong
-			w.sendPong(frameData)
+			if err := w.sendPong(frameData); err != nil {
+				return 0, err
+			}
 		case 0x0A: // Pong -> ignore
 			continue
 		default:
 			continue
 		}
-	}
-}
-
-func (w *wsBinaryConn) sendPong(data []byte) {
-	if len(data) > 125 {
-		data = data[:125]
-	}
-	w.writeMu.Lock()
-	defer w.writeMu.Unlock()
-	if w.isClient {
-		var mask [4]byte
-		_, _ = rand.Read(mask[:])
-		hdr := []byte{0x8A, 0x80 | byte(len(data)), mask[0], mask[1], mask[2], mask[3]}
-		for i := range data {
-			hdr = append(hdr, data[i]^mask[i&3])
-		}
-		_, _ = w.Conn.Write(hdr)
-	} else {
-		hdr := append([]byte{0x8A, byte(len(data))}, data...)
-		_, _ = w.Conn.Write(hdr)
 	}
 }

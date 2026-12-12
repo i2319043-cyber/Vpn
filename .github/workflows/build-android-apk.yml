@@ -113,7 +113,7 @@ jobs:
           # Never give a test APK a versionCode higher than the production APK: Android
           # would then reject the next official build as a downgrade on the same phone.
           # Keep the code aligned with production and distinguish test builds by versionName.
-          echo "ASTRA_TEST_VERSION_NAME=2.10.10-test" >> "$GITHUB_ENV"
+          echo "ASTRA_TEST_VERSION_NAME=2.10.11-test" >> "$GITHUB_ENV"
 
       - name: Assemble Signed Release APKs (Demo Lab + Commercial editions)
         working-directory: apps/android-client
@@ -200,11 +200,11 @@ jobs:
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: lab-test-2.10.10
+          tag_name: lab-test-2.10.11
           target_commitish: ${{ github.sha }}
-          name: "AstraVPN Lab 2.10.10 — test only"
+          name: "AstraVPN Lab 2.10.11 — test only"
           prerelease: true
-          body: "Test build: adds the Pinggy free.pinggy.net domain to the no-splash WebSocket bypass and blocks VPN start when a GitHub mirror fails WSS Upgrade. Includes the private on-device diagnostic journal. Does not run the live demo server."
+          body: "Test build: sends periodic RFC 6455 WebSocket control pings alongside encrypted VPN keepalives, and verifies idle WSS traffic past the watchdog window. Includes the private on-device diagnostic journal. Does not run the live demo server."
           files: AstraVPN-Android.apk
           fail_on_unmatched_files: true
 

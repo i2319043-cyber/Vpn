@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,11 +18,29 @@ import (
 	"github.com/i2319043-cyber/Vpn/internal/tun"
 )
 
+// webSocketPingObserverConn records the first byte of each WebSocket frame header seen by the
+// server side of the WSS test. serveTLSClient reads every frame header as a two-byte read.
+type webSocketPingObserverConn struct {
+	net.Conn
+	pings chan<- struct{}
+}
+
+func (c *webSocketPingObserverConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && len(p) == 2 && p[0]&0x0f == 0x09 {
+		select {
+		case c.pings <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
 // This is a packet-forwarding test, not a TCP stack or browser simulation. Two distinct
 // synthetic IPv4/TCP flows share the same encrypted tunnel; after a keepalive-length idle
 // interval each can still deliver data in both directions.
 func TestIndependentTCPPacketsAfterTunnelIdle(t *testing.T) {
-	for _, mode := range []string{"udp", "tls", "ws"} {
+	for _, mode := range []string{"udp", "tls", "ws", "wss"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			st, err := store.Open(filepath.Join(t.TempDir(), "state.json"), "127.0.0.1:0", "test")
@@ -61,6 +82,37 @@ func TestIndependentTCPPacketsAfterTunnelIdle(t *testing.T) {
 			if mode == "tls" {
 				cfg.TLSEndpoint = srv.TLSAddr()
 			}
+			var observedWSPing chan struct{}
+			if mode == "wss" {
+				observedWSPing = make(chan struct{}, 1)
+				proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					hijacker, ok := w.(http.Hijacker)
+					if !ok {
+						t.Error("TLS test server does not support HTTP hijacking")
+						return
+					}
+					conn, rw, err := hijacker.Hijack()
+					if err != nil {
+						t.Errorf("hijack WSS connection: %v", err)
+						return
+					}
+					if _, err := rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"); err != nil {
+						conn.Close()
+						t.Errorf("write WSS upgrade: %v", err)
+						return
+					}
+					if err := rw.Flush(); err != nil {
+						conn.Close()
+						t.Errorf("flush WSS upgrade: %v", err)
+						return
+					}
+					observed := &webSocketPingObserverConn{Conn: conn, pings: observedWSPing}
+					srv.ServeHijackedStream(observed)
+				}))
+				defer proxy.Close()
+				cfg.ServerEndpoint = "127.0.0.1:9"
+				cfg.TLSEndpoint = "wss://" + strings.TrimPrefix(proxy.URL, "https://") + "/api/tunnel/ws"
+			}
 			if mode == "ws" {
 				ln, err := net.Listen("tcp", "127.0.0.1:0")
 				if err != nil {
@@ -95,7 +147,7 @@ func TestIndependentTCPPacketsAfterTunnelIdle(t *testing.T) {
 			}
 			defer cli.Close()
 			transport := mode
-			if mode == "ws" {
+			if mode == "ws" || mode == "wss" {
 				transport = "tls"
 			}
 			cli.SetTransportMode(transport)
@@ -154,12 +206,33 @@ func TestIndependentTCPPacketsAfterTunnelIdle(t *testing.T) {
 				}
 			}
 			send(vip.As4(), remoteA, 40001, 443, "flow-A-before-idle")
+			// The watchdog fires on its next 10-second tick after 30 seconds of silence.
+			// Let the WSS case cross that window so we prove the server answered idle
+			// keepalives; sending another data packet first would refresh LastPong and hide a
+			// broken keepalive response path (the exact failure seen in the Android journal).
 			idle := 11 * time.Second
+			if mode == "ws" || mode == "wss" {
+				idle = 35 * time.Second
+			}
 			if n, err := strconv.Atoi(os.Getenv("ASTRAVPN_IDLE_TEST_SECONDS")); err == nil && n >= 11 && n <= 600 {
 				idle = time.Duration(n) * time.Second
 			}
 			t.Logf("idle duration: %v", idle)
-			time.Sleep(idle) // crosses the chosen keepalive/session idle thresholds
+			time.Sleep(idle)
+			if cli.IsDead() {
+				t.Fatal("tunnel was declared dead during idle keepalives")
+			}
+			if mode == "wss" {
+				select {
+				case <-observedWSPing:
+				default:
+					t.Fatal("client did not send a WebSocket control ping while idle")
+				}
+			}
+			lastPong := cli.LastPong()
+			if lastPong.IsZero() || time.Since(lastPong) > 2*keepaliveInterval {
+				t.Fatalf("no authenticated server frame during idle: last frame %v ago", time.Since(lastPong))
+			}
 			send(vip.As4(), remoteB, 40002, 443, "flow-B-after-idle")
 			send(vip.As4(), remoteA, 40001, 443, "flow-A-resumed")
 			if cli.IsDead() {
