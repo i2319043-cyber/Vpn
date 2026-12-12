@@ -321,6 +321,11 @@ class SubscriptionRepository {
         return safe.ifBlank { "unknown" }
     }
 
+    private fun isPinggyFreeHost(host: String): Boolean {
+        val normalized = host.trimEnd('.').lowercase(Locale.ROOT)
+        return normalized == "pinggy-free.link" || normalized.endsWith(".pinggy-free.link")
+    }
+
     /** Reads only non-sensitive response headers; the request's random WSS path is never logged. */
     private fun responseHeaderDiagnostics(reader: BufferedReader, socket: SSLSocket): String {
         val previousTimeout = socket.soTimeout
@@ -382,6 +387,7 @@ class SubscriptionRepository {
             val request = buildString {
                 append("GET $requestTarget HTTP/1.1\r\n")
                 append("Host: $authority\r\n")
+                if (isPinggyFreeHost(host)) append("X-Pinggy-No-Splash: true\r\n")
                 append("Connection: Upgrade\r\n")
                 append("Pragma: no-cache\r\n")
                 append("Cache-Control: no-cache\r\n")

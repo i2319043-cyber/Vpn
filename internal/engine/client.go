@@ -735,6 +735,17 @@ func resolveHostPortWithFallback(hostPort string, nativeResolve func(string) str
 	return net.JoinHostPort(ips[0].IP.String(), port), nil
 }
 
+// pinggyNoSplashHeader asks Pinggy Free to skip its HTML warning/interstitial page.
+// That edge response can otherwise appear as ordinary HTTP 200 before the request
+// reaches AstraVPN's /ws/<secret> or legacy upgrade handler.
+func pinggyNoSplashHeader(host string) string {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "pinggy-free.link" || strings.HasSuffix(host, ".pinggy-free.link") {
+		return "X-Pinggy-No-Splash: true\r\n"
+	}
+	return ""
+}
+
 func performWSUpgrade(rawTCP net.Conn, rawURL string, timeout time.Duration) (net.Conn, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -795,8 +806,9 @@ func performWSUpgrade(rawTCP net.Conn, rawURL string, timeout time.Duration) (ne
 			"Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7\r\n"+
 			"Sec-WebSocket-Key: %s\r\n"+
 			"Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n"+
+			"%s"+
 			"\r\n",
-		path, u.Host, origin, wsKey,
+		path, u.Host, origin, wsKey, pinggyNoSplashHeader(u.Hostname()),
 	)
 	if _, err := conn.Write([]byte(reqStr)); err != nil {
 		return nil, err

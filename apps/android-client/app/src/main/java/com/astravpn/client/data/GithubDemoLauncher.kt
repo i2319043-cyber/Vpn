@@ -96,7 +96,13 @@ class GithubDemoLauncher(context: Context) {
             }
             val access = result.optString("access_token")
             if (access.isNotBlank()) {
-                encrypted.edit().putString("token", access).apply()
+                // Do not dispatch a workflow until the reusable credential is durably saved.
+                // apply() updates memory immediately but can be lost if Android kills the app
+                // right after the first Device Flow completes.
+                val saved = withContext(Dispatchers.IO) {
+                    encrypted.edit().putString("token", access).commit()
+                }
+                if (!saved) throw IllegalStateException("Не удалось сохранить авторизацию GitHub на устройстве")
                 return access
             }
             when (result.optString("error")) {
@@ -117,7 +123,10 @@ class GithubDemoLauncher(context: Context) {
         } catch (e: IOException) {
             throw IllegalStateException("Нет ответа GitHub при запуске сервера (${e.javaClass.simpleName}). Запуск мог быть принят; проверьте Actions перед повтором.", e)
         }
-        if (status == 401) encrypted.edit().remove("token").apply()
+        if (status == 401) {
+            encrypted.edit().remove("token").commit()
+            throw IllegalStateException("GitHub отклонил сохранённую авторизацию (HTTP 401). Повторный код нужен из-за отозванного или недействительного токена.")
+        }
         if (status != 204) throw IllegalStateException("GitHub не запустил сервер (HTTP $status). Проверьте права GitHub и доступность workflow")
     }
 }
