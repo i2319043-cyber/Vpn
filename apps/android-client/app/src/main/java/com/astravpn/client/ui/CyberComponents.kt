@@ -1345,6 +1345,8 @@ private fun dicePipPositions(value: Int): List<Pair<Float, Float>> {
     // Keep the canonical 1–6 layouts inset from rounded panel edges so every ring
     // remains fully visible on its own face instead of colliding with a cube seam.
     val offset = 0.24f
+    // Keep the two rings on face 2 closer together while preserving the diagonal.
+    val twoPipOffset = offset * 0.75f
     val upperLeft = -offset to offset
     val upperRight = offset to offset
     val lowerLeft = -offset to -offset
@@ -1354,7 +1356,7 @@ private fun dicePipPositions(value: Int): List<Pair<Float, Float>> {
         1 -> listOf(center)
         // Mirror the 2-pip diagonal so, on the visible adjacent faces, 2 and 3
         // read in different directions instead of forming parallel rows.
-        2 -> listOf(upperRight, lowerLeft)
+        2 -> listOf(twoPipOffset to twoPipOffset, -twoPipOffset to -twoPipOffset)
         3 -> listOf(upperLeft, center, lowerRight)
         4 -> listOf(upperLeft, upperRight, lowerLeft, lowerRight)
         5 -> listOf(upperLeft, upperRight, center, lowerLeft, lowerRight)

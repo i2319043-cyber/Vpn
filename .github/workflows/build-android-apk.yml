@@ -292,13 +292,13 @@ jobs:
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: pro-preview-2.10.18
+          tag_name: pro-preview-2.10.19
           target_commitish: ${{ github.sha }}
-          name: "AstraVPN Pro 2.10.18 — visual preview"
+          name: "AstraVPN Pro 2.10.19 — visual preview"
           prerelease: true
           body: |
             Test-only APK for visual review; not the current production release.
-            [versionCode=54]
+            [versionCode=55]
           files: AstraVPN-Commercial.apk
           fail_on_unmatched_files: true
 
@@ -307,10 +307,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.18 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.19 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=54]
+            [versionCode=55]
             [adminVersionCode=8]
+
+            ## 2.10.19 — уменьшен промежуток между кольцами на грани «2»
+            - Два кольца расположены ближе друг к другу; диагональная ориентация грани сохранена.
 
             ## 2.10.18 — восстановлено открытие настроек
             - Экран настроек больше не заменяет контейнер приложения: полноэкранное меню отображается поверх него с непрозрачным фоном.
