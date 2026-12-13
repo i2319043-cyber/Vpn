@@ -292,13 +292,13 @@ jobs:
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: pro-preview-2.10.14
+          tag_name: pro-preview-2.10.15
           target_commitish: ${{ github.sha }}
-          name: "AstraVPN Pro 2.10.14 — visual preview"
+          name: "AstraVPN Pro 2.10.15 — visual preview"
           prerelease: true
           body: |
             Test-only APK for visual review; not the current production release.
-            [versionCode=50]
+            [versionCode=51]
           files: AstraVPN-Commercial.apk
           fail_on_unmatched_files: true
 
@@ -307,12 +307,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.14 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.15 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=50]
+            [versionCode=51]
             [adminVersionCode=8]
 
-            ## 2.10.14 — кубик AstraVPN Pro
+            ## 2.10.15 — обновление кубика AstraVPN Pro
+            - Повышен versionCode до 51, чтобы устройства на версии 50 увидели обновление.
             - Кубик стал на 30% компактнее, при этом область нажатия осталась прежней.
             - Точки на гранях упорядочены и не перекрываются соседними панелями.
             - До подключения кубик ярко-циановый, после — заметно зелёный; подтверждение под кубиком скрывается через 3 секунды.
