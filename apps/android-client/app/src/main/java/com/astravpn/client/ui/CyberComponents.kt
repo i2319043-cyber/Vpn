@@ -763,6 +763,7 @@ fun AstraShieldMark(
 // ---------------------------------------------------------------------------
 // The power orb: layered glass sphere with real depth, press feedback and radar
 // ---------------------------------------------------------------------------
+private const val PRO_DIE_VISUAL_SCALE = 0.70f
 private val ProIdleAccent = Color(0xFF20DFFF)
 private val ProConnectedAccent = Color(0xFF48F276)
 
@@ -958,8 +959,15 @@ fun CyberPowerOrb(
         }
 
         if (BuildConfig.IS_COMMERCIAL) {
-            // The glass die is the full Pro button face, not a small icon inside the old orb.
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            // Keep the glass die as the Pro control, with a deliberate margin around it.
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = PRO_DIE_VISUAL_SCALE,
+                        scaleY = PRO_DIE_VISUAL_SCALE
+                    )
+            ) {
                 val pose = interpolateDiceOrientation(
                     diceFrom.value,
                     diceTo.value,
@@ -1427,9 +1435,8 @@ private fun DrawScope.drawCyberDice(
         focalLength = 3.4f
     )
     val center = Offset(size.width / 2f, size.height / 2f)
-    // Keep the 250 dp hit target, but let the visible die occupy about three
-    // quarters of it at rest so it has breathing room from neighboring cards.
-    // Its own glass and edge strokes provide the glow—no circular orb sits behind it.
+    // Projection geometry is independent from the 250 dp hit target; the caller
+    // applies the requested 70% visual scale to the completed die.
     val modelScale = size.minDimension * 0.58f
 
     val faces = classicDiceSurfaces.mapNotNull { surface ->
