@@ -88,8 +88,7 @@ class MainActivity : ComponentActivity() {
         incomingDeepLink.value = intent?.data?.toString()
         requestNotificationPermissionIfNeeded()
         setContent {
-            // Deeper, less saturated surfaces than the old palette: glass cards now carry
-            // the depth, so the raw Material surfaces sit further back.
+            // Keep Material surfaces deep and neutral; opaque app panels provide clear text contrast.
             val cyberScheme = darkColorScheme(
                 primary = CyberCyan,
                 secondary = CyberEmeraldBright,
@@ -655,7 +654,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         )
     }
 
-    Box(
+    if (!showSettings) Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(CyberBgTop, CyberBgBottom)))
@@ -663,14 +662,14 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         Scaffold(
             containerColor = Color.Transparent,
             bottomBar = {
-            CyberBottomNavBar(
-                currentTab = currentTab,
-                locationsCount = manifest?.nodes?.size ?: 0,
-                hasSubscription = manifest != null || subToken.startsWith("astra://"),
-                onSelectTab = { currentTab = it }
-            )
-        }
-    ) { innerPadding ->
+                CyberBottomNavBar(
+                    currentTab = currentTab,
+                    locationsCount = manifest?.nodes?.size ?: 0,
+                    hasSubscription = manifest != null || subToken.startsWith("astra://"),
+                    onSelectTab = { currentTab = it }
+                )
+            }
+        ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1041,7 +1040,6 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 statusBanner = "Ключ удалён — вставьте новый в Настройках"
             }
         )
-        return
     }
 
     if (showSplitDialog) {
@@ -1332,7 +1330,7 @@ private fun TunnelDashboardTab(
 
         if (needsOnboarding) {
             Spacer(modifier = Modifier.height(14.dp))
-            GlassCard(
+            PanelCard(
                 modifier = Modifier.fillMaxWidth(),
                 highlightBorder = CyberCyan.copy(alpha = 0.45f),
                 contentPadding = 16.dp
@@ -1497,7 +1495,7 @@ private fun TunnelDashboardTab(
 
         // Subscription lifecycle card (expiry / renew / support) — commercial customers only
         if (expired || expiringSoon) {
-            GlassCard(
+            PanelCard(
                 modifier = Modifier.fillMaxWidth(),
                 highlightBorder = if (expired) Color(0x66F87171) else Color(0x66FBBF24),
                 contentPadding = 14.dp
@@ -1579,11 +1577,11 @@ private fun TunnelDashboardTab(
         }
 
         // Selected server card (tap → Locations)
-        GlassCard(
+        PanelCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .pressable(scaleDown = 0.98f, haptic = false, onClick = onOpenLocations),
-            highlightBorder = if (isConnected) Color(0x5534D399) else CyberGlassBorder,
+            highlightBorder = if (isConnected) CyberEmeraldBright else CyberPanelBorder,
             contentPadding = 13.dp
         ) {
             Row(
@@ -1597,7 +1595,7 @@ private fun TunnelDashboardTab(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0x14FFFFFF))
+                            .background(Color(0xFF111A2E))
                             .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(12.dp))
                     ) {
                         Text(
@@ -1880,9 +1878,9 @@ private fun LocationsTab(
 
         if (labServer != null) {
             for ((id, title) in listOf("main" to "Основной сервер AstraVPN", "github" to "GitHub демо-сервер")) {
-                GlassCard(
+                PanelCard(
                     modifier = Modifier.fillMaxWidth().clickable(enabled = !isSyncing) { onSelectLabServer(id) },
-                    highlightBorder = if (labServer == id) CyberCyan else CyberGlassBorder
+                    highlightBorder = if (labServer == id) CyberCyan else CyberPanelBorder
                 ) {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(title, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -1898,7 +1896,7 @@ private fun LocationsTab(
             // Distinguish three genuinely different situations. Showing "подписка не подключена"
             // while a valid key was already stored made the app look broken: the tunnel was up
             // and the server list simply had not been fetched yet.
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
+            PanelCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = if (hasKey) "Список серверов не загружен" else "Подписка ещё не подключена",
                     color = Color.White,
@@ -1992,11 +1990,11 @@ private fun LocationsTab(
                         ping <= 100 -> CyberCyan
                         else -> Color(0xFFFBBF24)
                     }
-                    GlassCard(
+                    PanelCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onSelectNode(node) },
-                        highlightBorder = if (isSelected) CyberCyan else CyberGlassBorder
+                        highlightBorder = if (isSelected) CyberCyan else CyberPanelBorder
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2147,7 +2145,7 @@ private fun ProfileAndSettingsTab(
 
 
         // One-field customer login: key from the bot, or QR, or manual server
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
+        PanelCard(modifier = Modifier.fillMaxWidth()) {
             Text("Вход по ключу доступа", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             Spacer(modifier = Modifier.height(4.dp))
             Text(
@@ -2277,12 +2275,12 @@ private fun ProfileAndSettingsTab(
 
         // Settings moved to its own screen (gear in the top bar) so the switches, transport
         // picker and key fields live in one place instead of being split across tabs.
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
+        PanelCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0x14FFFFFF))
+                    .background(Color(0xFF111A2E))
                     .clickable(onClick = onOpenSettings)
                     .padding(12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2373,7 +2371,7 @@ private fun CyberBottomNavBar(
                 spotColor = CyberCyan.copy(alpha = 0.45f)
             )
             .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-            .background(Brush.verticalGradient(listOf(Color(0xF20C1628), Color(0xFA070C18))))
+            .background(Brush.verticalGradient(listOf(Color(0xFF0C1628), Color(0xFF070C18))))
             .drawWithContent {
                 drawContent()
                 // hairline highlight along the top edge
@@ -2555,6 +2553,7 @@ private fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(CyberBgTop, CyberBgBottom)))
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -2577,7 +2576,7 @@ private fun SettingsScreen(
         }
 
         SettingsSectionTitle("СОЕДИНЕНИЕ")
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
+        PanelCard(modifier = Modifier.fillMaxWidth()) {
             Text("Режим транспорта", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
                 "«Авто»: UDP → TLS → WebSocket, если сеть режет предыдущий канал (до ~17 с)",
@@ -2600,7 +2599,7 @@ private fun SettingsScreen(
                             .clip(RoundedCornerShape(11.dp))
                             .background(
                                 if (active) Brush.horizontalGradient(listOf(Color(0xFF0E7490), Color(0xFF0284C7)))
-                                else Brush.horizontalGradient(listOf(Color(0x14FFFFFF), Color(0x14FFFFFF)))
+                                else Brush.horizontalGradient(listOf(Color(0xFF111A2E), Color(0xFF111A2E)))
                             )
                             .pressable(scaleDown = 0.95f, onClick = { onChangeTransport(mode) })
                             .padding(vertical = 9.dp)
@@ -2620,7 +2619,7 @@ private fun SettingsScreen(
             }
         }
 
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
+        PanelCard(modifier = Modifier.fillMaxWidth()) {
             SettingsSwitchRow(
                 title = "Kill Switch и автореконнект",
                 subtitle = "Защита от утечки IP и переключение Wi-Fi ↔ LTE",
@@ -2647,7 +2646,7 @@ private fun SettingsScreen(
         )
 
         SettingsSectionTitle("ПОДПИСКА")
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
+        PanelCard(modifier = Modifier.fillMaxWidth()) {
             Text("Ключ доступа", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
                 "Ключ приходит от Telegram-бота вместе со ссылкой на подключение",
@@ -2738,7 +2737,7 @@ private fun SettingsScreen(
         }
 
         SettingsSectionTitle("СЕРВЕР")
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
+        PanelCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2786,7 +2785,7 @@ private fun SettingsScreen(
         }
 
         SettingsSectionTitle("ПОМОЩЬ")
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
+        PanelCard(modifier = Modifier.fillMaxWidth()) {
             SettingsNavRow(
                 title = "Поддержка",
                 subtitle = "Написать нам в Telegram",
@@ -2889,7 +2888,7 @@ private fun SettingsNavRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0x14FFFFFF))
+            .background(Color(0xFF111A2E))
             .clickable(onClick = onClick)
             .padding(12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,

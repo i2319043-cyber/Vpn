@@ -271,10 +271,10 @@ fun SplitTunnelingDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (checked) Color(0x2206B6D4) else Color(0xFF111A2E))
+                                    .background(if (checked) Color(0xFF123747) else Color(0xFF111A2E))
                                     .border(
                                         width = 1.dp,
-                                        color = if (checked) Color(0x6622D3EE) else Color(0x2294A3B8),
+                                        color = if (checked) Color(0xFF22D3EE) else Color(0xFF334155),
                                         shape = RoundedCornerShape(12.dp)
                                     )
                                     .clickable { onTogglePackage(app.packageName) }

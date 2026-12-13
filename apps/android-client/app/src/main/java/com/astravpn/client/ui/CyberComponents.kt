@@ -86,20 +86,18 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 
 // ---------------------------------------------------------------------------
-// Cyber-Premium OLED palette (2026 refresh: deeper glass, softer neon, amber/graphite)
+// High-contrast OLED palette: opaque panels keep menu text clear over the backdrop
 // ---------------------------------------------------------------------------
 val CyberBgTop = Color(0xFF050811)
 val CyberBgBottom = Color(0xFF081226)
-val CyberGlassFill = Color(0xCC0D162B)
-val CyberGlassBorder = Color(0x3838BDF8)
+val CyberPanelSurface = Color(0xFF0D1728)
+val CyberPanelBorder = Color(0xFF26364E)
 val CyberCyan = Color(0xFF22D3EE)
 val CyberBlue = Color(0xFF3B82F6)
 val CyberEmerald = Color(0xFF10B981)
 val CyberEmeraldBright = Color(0xFF34D399)
 val CyberTextMuted = Color(0xFF94A3B8)
 val CyberTextDim = Color(0xFF64748B)
-val CyberSurfaceTop = Color(0xF0142038)
-val CyberSurfaceBottom = Color(0xF00A1120)
 val CyberSurfaceRaised = Color(0xFF16233E)
 val CyberSurfaceSunken = Color(0xFF0B1425)
 val CyberAmber = Color(0xFFFBBF24)
@@ -186,60 +184,22 @@ fun Modifier.pressable(
 }
 
 // ---------------------------------------------------------------------------
-// Glass card with real elevation, bevel highlight and top specular sheen
+// Opaque panel: no translucency or specular overlay behind menu text
 // ---------------------------------------------------------------------------
 @Composable
-fun GlassCard(
+fun PanelCard(
     modifier: Modifier = Modifier,
-    highlightBorder: Color = CyberGlassBorder,
-    cornerRadius: Dp = 22.dp,
-    glow: Boolean = true,
+    highlightBorder: Color = CyberPanelBorder,
+    cornerRadius: Dp = 18.dp,
     contentPadding: Dp = 16.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     Column(
         modifier = modifier
-            .shadow(
-                elevation = if (glow) 14.dp else 0.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = highlightBorder.copy(alpha = 0.45f),
-                spotColor = highlightBorder.copy(alpha = 0.70f)
-            )
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(CyberSurfaceTop, CyberSurfaceBottom)))
-            .drawWithContent {
-                drawContent()
-                // Top specular sheen — reads as a sheet of glass catching the light
-                val sheen = size.height * 0.42f
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.06f), Color.Transparent),
-                        startY = 0f,
-                        endY = sheen
-                    ),
-                    size = Size(size.width, sheen)
-                )
-                // Inner bevel hairline at the very top edge
-                drawLine(
-                    color = Color.White.copy(alpha = 0.16f),
-                    start = Offset(size.width * 0.06f, 1.dp.toPx()),
-                    end = Offset(size.width * 0.94f, 1.dp.toPx()),
-                    strokeWidth = 1.dp.toPx()
-                )
-            }
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.22f),
-                        highlightBorder,
-                        highlightBorder.copy(alpha = 0.30f)
-                    )
-                ),
-                shape = shape
-            )
+            .background(CyberPanelSurface)
+            .border(width = 1.dp, color = highlightBorder, shape = shape)
             .padding(contentPadding),
         content = content
     )
@@ -402,7 +362,7 @@ fun TrafficQuotaCard(
         label = "quotaBar"
     )
 
-    GlassCard(
+    PanelCard(
         modifier = modifier,
         highlightBorder = accent.copy(alpha = 0.30f),
         contentPadding = 13.dp
@@ -570,7 +530,7 @@ fun SpeedTile(
     samples: List<Long>,
     modifier: Modifier = Modifier
 ) {
-    GlassCard(
+    PanelCard(
         modifier = modifier,
         highlightBorder = accent.copy(alpha = 0.30f),
         contentPadding = 13.dp
@@ -634,7 +594,7 @@ fun SessionSummaryCard(
     txBytes: Long,
     modifier: Modifier = Modifier
 ) {
-    GlassCard(modifier = modifier, contentPadding = 14.dp) {
+    PanelCard(modifier = modifier, contentPadding = 14.dp) {
         SectionLabel("За эту сессию")
         Spacer(modifier = Modifier.height(9.dp))
         Row(
@@ -1727,7 +1687,7 @@ fun SubscriptionOverviewCard(
         label = "overviewTrafficBar"
     )
 
-    GlassCard(
+    PanelCard(
         modifier = modifier,
         highlightBorder = if (expired || trafficCritical) Color(0x66F87171) else Color(0x334CD9C0),
         contentPadding = 14.dp
@@ -1969,7 +1929,7 @@ fun CustomerFactsCard(
         else -> CyberEmeraldBright
     }
 
-    GlassCard(modifier = modifier) {
+    PanelCard(modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1996,7 +1956,7 @@ fun CustomerFactsCard(
                 color = CyberTextDim,
                 fontSize = 12.sp
             )
-            return@GlassCard
+            return@PanelCard
         }
 
         FactRow(label = "Тариф", value = manifest.planName.ifBlank { planName.ifBlank { "—" } },
