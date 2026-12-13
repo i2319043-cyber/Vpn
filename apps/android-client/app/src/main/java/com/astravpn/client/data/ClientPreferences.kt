@@ -18,7 +18,7 @@ class ClientPreferences(context: Context) {
         "control_plane_url", "sub_token", "selected_node_id", "last_astra_uri",
         "cached_manifest_json", "cached_ws_endpoint", "cached_plan_name", "cached_plan_is_trial",
         "cached_traffic_used", "cached_traffic_limit", "cached_traffic_reset", "last_sync_at",
-        "support_telegram"
+        "favorite_node_ids", "support_telegram"
     )
 
     fun initLabServer(): String {
@@ -48,6 +48,7 @@ class ClientPreferences(context: Context) {
                 is Long -> edit.putLong(key, value)
                 is Int -> edit.putInt(key, value)
                 is Float -> edit.putFloat(key, value)
+                is Set<*> -> edit.putStringSet(key, value.filterIsInstance<String>().toSet())
                 else -> edit.remove(key)
             }
         }
@@ -125,6 +126,16 @@ class ClientPreferences(context: Context) {
     var selectedNodeId: String
         get() = prefs.getString("selected_node_id", "") ?: ""
         set(value) = prefs.edit().putString("selected_node_id", value).apply()
+
+    /** Persistent server favorites, scoped to the active Lab profile when applicable. */
+    var favoriteNodeIds: Set<String>
+        get() = prefs.getStringSet("favorite_node_ids", emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs.edit().putStringSet("favorite_node_ids", HashSet(value)).apply()
+
+    /** Disables the decorative cube tumble without delaying the immediate VPN action. */
+    var diceAnimationEnabled: Boolean
+        get() = prefs.getBoolean("dice_animation_enabled", true)
+        set(value) = prefs.edit().putBoolean("dice_animation_enabled", value).apply()
 
     var lastAstraUri: String
         get() = prefs.getString("last_astra_uri", "") ?: ""

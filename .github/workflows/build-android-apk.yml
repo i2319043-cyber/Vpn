@@ -292,13 +292,13 @@ jobs:
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: pro-preview-2.10.19
+          tag_name: pro-preview-2.10.20
           target_commitish: ${{ github.sha }}
-          name: "AstraVPN Pro 2.10.19 — visual preview"
+          name: "AstraVPN Pro 2.10.20 — visual preview"
           prerelease: true
           body: |
             Test-only APK for visual review; not the current production release.
-            [versionCode=55]
+            [versionCode=56]
           files: AstraVPN-Commercial.apk
           fail_on_unmatched_files: true
 
@@ -307,10 +307,17 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.19 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.20 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=55]
+            [versionCode=56]
             [adminVersionCode=8]
+
+            ## 2.10.20 — диагностика, выбор серверов и удобные настройки
+            - Добавлена проверка интернета, сервера управления, подписки и выбранной локации с короткими рекомендациями без вывода ключа.
+            - Можно отмечать серверы избранными, показывать только избранные и быстро выбрать локацию с лучшим текущим пингом; последний выбор сохраняется.
+            - В настройках можно отключить вращение кубика; VPN по нажатию запускается сразу.
+            - Появилась карточка версии приложения с проверкой и установкой обновления.
+            - Добавлен поиск по группам настроек.
 
             ## 2.10.19 — уменьшен промежуток между кольцами на грани «2»
             - Два кольца расположены ближе друг к другу; диагональная ориентация грани сохранена.

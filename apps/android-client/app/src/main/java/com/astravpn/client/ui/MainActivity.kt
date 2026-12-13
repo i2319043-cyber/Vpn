@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -78,6 +80,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : ComponentActivity() {
 
@@ -152,6 +156,40 @@ private fun readClipboardText(context: Context): String {
     return clip.getItemAt(0).coerceToText(context)?.toString().orEmpty().trim()
 }
 
+private fun networkDiagnosticsText(context: Context): String {
+    val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return "состояние сети недоступно"
+    val network = manager.activeNetwork ?: return "сеть не подключена"
+    val capabilities = manager.getNetworkCapabilities(network) ?: return "нет ответа от сети"
+    if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+        return "сеть подключена без доступа к интернету"
+    }
+    return if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+        "интернет доступен"
+    } else {
+        "сеть есть, доступ в интернет не подтверждён"
+    }
+}
+
+private fun probeHttpStatus(url: String): Int {
+    if (url.isBlank()) return -1
+    var connection: HttpURLConnection? = null
+    return try {
+        val opened = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 4_000
+            readTimeout = 4_000
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+        }
+        connection = opened
+        opened.responseCode
+    } catch (_: Exception) {
+        -1
+    } finally {
+        connection?.disconnect()
+    }
+}
+
 private enum class BottomTab(val title: String, val icon: AstraIconKind) {
     TUNNEL("Туннель", AstraIconKind.BOLT),
     LOCATIONS("Локации", AstraIconKind.GLOBE),
@@ -178,6 +216,8 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     // successful sync silently reverted the server address / access key the user typed).
     var controlPlaneUrl by remember { mutableStateOf(prefs.controlPlaneUrl) }
     var subToken by remember { mutableStateOf(prefs.subToken) }
+    var favoriteNodeIds by remember { mutableStateOf(prefs.favoriteNodeIds) }
+    var diceAnimationEnabled by remember { mutableStateOf(prefs.diceAnimationEnabled) }
 
     fun updateControlPlaneUrl(value: String) {
         controlPlaneUrl = value
@@ -206,10 +246,22 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     // Whatever list the tunnel should use right now, given the active split policy.
     fun activeSplitApps(): Set<String> = if (splitOnlySelected) allowedApps else excludedApps
 
+    fun toggleFavoriteNode(nodeId: String) {
+        favoriteNodeIds = favoriteNodeIds.toMutableSet().apply {
+            if (!add(nodeId)) remove(nodeId)
+        }
+        prefs.favoriteNodeIds = favoriteNodeIds
+    }
+
     var manifest by remember { mutableStateOf<SubscriptionManifest?>(null) }
     var selectedNode by remember { mutableStateOf<VpnNodeItem?>(null) }
     var availableUpdate by remember { mutableStateOf<AppUpdateMetadata?>(null) }
     var updateProgressPct by remember { mutableStateOf<Int?>(null) }
+    var updateCheckStatus by remember {
+        mutableStateOf(if (BuildConfig.IS_COMMERCIAL && subToken.isBlank()) "Активируйте подписку для проверки" else "Проверка ещё не запускалась")
+    }
+    var connectionDiagnosticsRunning by remember { mutableStateOf(false) }
+    var connectionDiagnosticsReport by remember { mutableStateOf("Нажмите «Проверить соединение», чтобы запустить тест.") }
     var installedApps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
     var showSplitDialog by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -277,12 +329,14 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             DiagnosticLog.record(context, "subscription.sync.completed", "source" to "direct_astra_uri")
             prefs.subToken = tok
             prefs.lastAstraUri = tok
+            updateCheckStatus = "Для обновлений подключите ключ подписки к серверу"
             statusBanner = "Прямой ключ AstraURI сохранён"
             if (switchToTunnelTab) currentTab = BottomTab.TUNNEL
             return
         }
         if (url.isBlank()) {
             DiagnosticLog.record(context, "subscription.sync.failed", "reason" to "control_plane_url_missing")
+            updateCheckStatus = "Укажите адрес сервера в настройках"
             statusBanner = "Укажите адрес сервера (например http://IP:8080)"
             return
         }
@@ -311,6 +365,11 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 if (loaded.supportUrl.isNotBlank()) prefs.supportTelegram = loaded.supportUrl
                 else if (loaded.botRenewUrl.isNotBlank()) prefs.supportTelegram = loaded.botRenewUrl
                 availableUpdate = InAppApkUpdater.checkUpdateAvailable(loaded.appUpdate, url)
+                updateCheckStatus = if (availableUpdate != null) {
+                    "Доступна версия ${availableUpdate?.latestVersionName}"
+                } else {
+                    "Новых обновлений нет"
+                }
                 prefs.cachedPlanName = loaded.planName
                 prefs.cachedPlanIsTrial = loaded.planIsTrial
                 prefs.cachedTrafficUsedBytes = loaded.trafficUsedBytes
@@ -336,8 +395,154 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     "error_type" to err.javaClass.simpleName
                 )
                 statusBanner = "Ошибка подписки: ${err.message}"
+                updateCheckStatus = "Проверка не удалась: ${friendlyTunnelError(err.message.orEmpty())}"
             }
         isSyncingSub = false
+    }
+
+    fun startConnectionDiagnostics() {
+        if (connectionDiagnosticsRunning) return
+        connectionDiagnosticsRunning = true
+        connectionDiagnosticsReport = "Проверяем сеть, сервер, подписку и локацию…"
+        scope.launch {
+            try {
+                val lines = mutableListOf<String>()
+                val networkText = withContext(Dispatchers.IO) { networkDiagnosticsText(context) }
+                val internetOk = networkText == "интернет доступен"
+                lines += "Интернет: $networkText"
+
+                val updateEndpoint = InAppApkUpdater.resolveSelfHostedUrl(
+                    controlPlaneUrl,
+                    "/api/client/v1/app-update"
+                )
+                val apiCode = withContext(Dispatchers.IO) { probeHttpStatus(updateEndpoint) }
+                lines += if (apiCode in 200..299) {
+                    "Сервер управления: отвечает (HTTP $apiCode)"
+                } else {
+                    "Сервер управления: нет ответа${if (apiCode > 0) " (HTTP $apiCode)" else ""}"
+                }
+
+                var checkedManifest: SubscriptionManifest? = null
+                when {
+                    subToken.isBlank() -> lines += "Подписка: ключ ещё не активирован"
+                    subToken.startsWith("astra://") -> lines += "Подписка: прямой ключ, проверка панели пропущена"
+                    controlPlaneUrl.isBlank() -> lines += "Подписка: не проверена — не указан сервер"
+                    else -> {
+                        val result = repo.loadSubscription(
+                            controlPlaneUrl,
+                            subToken,
+                            prefs.deviceId,
+                            prefs.deviceName
+                        )
+                        checkedManifest = result.getOrNull()
+                        if (checkedManifest != null) {
+                            lines += "Подписка: работает, локаций ${checkedManifest?.nodes?.size ?: 0}"
+                        } else {
+                            val error = result.exceptionOrNull()
+                            lines += "Подписка: ${error?.let { friendlyTunnelError(it.message.orEmpty()) } ?: "не удалось проверить"}"
+                        }
+                    }
+                }
+
+                val candidateNode = checkedManifest?.nodes?.firstOrNull { it.id == prefs.selectedNodeId }
+                    ?: checkedManifest?.nodes?.firstOrNull { it.id == checkedManifest?.recommendedNodeId }
+                    ?: selectedNode
+                var nodePing = -1
+                if (candidateNode != null) {
+                    nodePing = withContext(Dispatchers.IO) {
+                        val udpPing = NodeLatencyProbe.tcpPing(candidateNode.udpEndpoint)
+                        if (udpPing > 0) udpPing else NodeLatencyProbe.httpPing(candidateNode.tlsEndpoint)
+                    }
+                    lines += if (nodePing > 0) {
+                        "Локация ${candidateNode.name}: отвечает, $nodePing мс"
+                    } else {
+                        "Локация ${candidateNode.name}: не отвечает на проверку"
+                    }
+                } else {
+                    lines += "Локация: ещё не выбрана"
+                }
+
+                lines += when (tunnelStats.state.uppercase()) {
+                    "CONNECTED" -> if (tunnelStats.serverSilenceSec >= 25L) {
+                        "VPN: подключён, но сервер давно не отвечает"
+                    } else {
+                        "VPN: подключён"
+                    }
+                    "CONNECTING" -> "VPN: выполняется подключение"
+                    "ERROR" -> "VPN: ${friendlyTunnelError(tunnelStats.detail)}"
+                    else -> "VPN: выключен"
+                }
+
+                val advice = when {
+                    !internetOk && apiCode !in 200..299 -> "Совет: проверьте Wi‑Fi или мобильную сеть."
+                    apiCode !in 200..299 -> "Совет: проверьте адрес и доступность сервера управления."
+                    subToken.isBlank() -> "Совет: активируйте ключ доступа из Telegram."
+                    candidateNode != null && nodePing <= 0 -> "Совет: попробуйте другую локацию или повторите проверку позже."
+                    tunnelStats.state == "ERROR" -> "Совет: переподключитесь; если ошибка повторится, отправьте журнал диагностики."
+                    else -> "Критичных проблем при проверке не обнаружено."
+                }
+                lines += advice
+                connectionDiagnosticsReport = lines.joinToString("\n")
+                DiagnosticLog.record(
+                    context,
+                    "connection.diagnostics.completed",
+                    "internet_ok" to internetOk,
+                    "control_plane_ok" to (apiCode in 200..299),
+                    "subscription_ok" to (checkedManifest != null),
+                    "node_reachable" to (nodePing > 0),
+                    "tunnel_state" to tunnelStats.state
+                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                connectionDiagnosticsReport = "Не удалось завершить проверку. Проверьте сеть и повторите попытку."
+                DiagnosticLog.record(
+                    context,
+                    "connection.diagnostics.failed",
+                    "error_type" to error.javaClass.simpleName
+                )
+            } finally {
+                connectionDiagnosticsRunning = false
+            }
+        }
+    }
+
+    fun checkForUpdatesNow() {
+        if (isSyncingSub) return
+        if (subToken.isNotBlank() && !subToken.startsWith("astra://")) {
+            updateCheckStatus = "Проверяем версию на сервере…"
+            scope.launch { syncSubscription(controlPlaneUrl, subToken) }
+        } else if (!BuildConfig.IS_COMMERCIAL) {
+            updateCheckStatus = "Проверяем GitHub Releases…"
+            scope.launch {
+                val found = InAppApkUpdater.checkUpdateAvailable(null, controlPlaneUrl)
+                availableUpdate = found
+                updateCheckStatus = if (found != null) {
+                    "Доступна версия ${found.latestVersionName}"
+                } else {
+                    "Обновление не найдено или GitHub временно недоступен"
+                }
+            }
+        } else {
+            updateCheckStatus = "Активируйте подписку, чтобы проверить обновление на сервере"
+            statusBanner = updateCheckStatus
+        }
+    }
+
+    fun installAvailableUpdate(update: AppUpdateMetadata) {
+        if (updateProgressPct != null) return
+        updateProgressPct = 1
+        scope.launch {
+            InAppApkUpdater.downloadAndInstallApk(context, update.apkDownloadUrl) { pct ->
+                updateProgressPct = pct
+            }.onSuccess {
+                updateCheckStatus = "APK скачан — подтвердите установку в Android"
+            }.onFailure { err ->
+                statusBanner = "Ошибка автообновления: ${err.message}"
+                updateCheckStatus = "Не удалось скачать обновление"
+            }
+            updateProgressPct = null
+        }
     }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
@@ -367,6 +572,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         }
         try {
             prefs.switchLabServer(target)
+            favoriteNodeIds = prefs.favoriteNodeIds
             labServer = target
             prefs.githubDemoWssBlocked = target == "github"
             controlPlaneUrl = prefs.controlPlaneUrl
@@ -541,7 +747,13 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             }
             syncSubscription(controlPlaneUrl, subToken, switchToTunnelTab = false)
         } else {
-            availableUpdate = InAppApkUpdater.checkUpdateAvailable(null, prefs.controlPlaneUrl)
+            val found = InAppApkUpdater.checkUpdateAvailable(null, prefs.controlPlaneUrl)
+            availableUpdate = found
+            updateCheckStatus = when {
+                found != null -> "Доступна версия ${found.latestVersionName}"
+                BuildConfig.IS_COMMERCIAL -> "Активируйте подписку для проверки обновлений"
+                else -> "Обновлений не найдено или GitHub временно недоступен"
+            }
         }
     }
 
@@ -724,17 +936,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         }
                         Button(
                             enabled = updateProgressPct == null,
-                            onClick = {
-                                updateProgressPct = 1
-                                scope.launch {
-                                    InAppApkUpdater.downloadAndInstallApk(context, upd.apkDownloadUrl) { pct ->
-                                        updateProgressPct = pct
-                                    }.onFailure { err ->
-                                        statusBanner = "Ошибка автообновления: ${err.message}"
-                                    }
-                                    updateProgressPct = null
-                                }
-                            },
+                            onClick = { installAvailableUpdate(upd) },
                             colors = ButtonDefaults.buttonColors(containerColor = CyberCyan),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
@@ -788,6 +990,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                             }
                         },
                         transportMode = transportMode,
+                        diceAnimationEnabled = diceAnimationEnabled,
                         rxHistory = rxHistory,
                         txHistory = txHistory,
                         quotaUsedBytes = quotaUsedBytes,
@@ -857,6 +1060,8 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         manifest = manifest,
                         hasKey = subToken.isNotBlank(),
                         selectedNode = selectedNode,
+                        favoriteNodeIds = favoriteNodeIds,
+                        onToggleFavorite = ::toggleFavoriteNode,
                         isSyncing = isSyncingSub,
                         isWaitingForGithubServer = isWaitingForGithubServer,
                         pingResults = pingResults,
@@ -963,12 +1168,25 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             subToken = subToken,
             currentDeviceName = prefs.deviceName,
             manifest = manifest,
+            availableUpdate = availableUpdate,
+            updateProgressPct = updateProgressPct,
+            updateCheckStatus = updateCheckStatus,
+            connectionDiagnosticsRunning = connectionDiagnosticsRunning,
+            connectionDiagnosticsReport = connectionDiagnosticsReport,
+            diceAnimationEnabled = diceAnimationEnabled,
             killSwitchEnabled = killSwitchEnabled,
             autoStartEnabled = autoStartOnBoot,
             excludedAppsCount = activeSplitApps().size,
             transportMode = transportMode,
             isSyncing = isSyncingSub,
             onClose = { showSettings = false },
+            onRunConnectionDiagnostics = ::startConnectionDiagnostics,
+            onCheckForUpdates = ::checkForUpdatesNow,
+            onInstallUpdate = { availableUpdate?.let(::installAvailableUpdate) },
+            onToggleDiceAnimation = { enabled ->
+                diceAnimationEnabled = enabled
+                prefs.diceAnimationEnabled = enabled
+            },
             onUrlChange = ::updateControlPlaneUrl,
             onTokenChange = ::updateSubToken,
             onScanQr = {
@@ -1279,6 +1497,7 @@ private fun TunnelDashboardTab(
     onOpenRenew: () -> Unit,
     onOpenSupport: () -> Unit,
     transportMode: String,
+    diceAnimationEnabled: Boolean,
     rxHistory: List<Long>,
     txHistory: List<Long>,
     quotaUsedBytes: Long,
@@ -1482,6 +1701,7 @@ private fun TunnelDashboardTab(
             isConnecting = isConnecting,
             isStale = isStale,
             transportLabel = transportLabel,
+            diceAnimationEnabled = diceAnimationEnabled,
             onClick = onTogglePower
         )
         if (BuildConfig.IS_COMMERCIAL) {
@@ -1818,6 +2038,8 @@ private fun LocationsTab(
     manifest: SubscriptionManifest?,
     hasKey: Boolean,
     selectedNode: VpnNodeItem?,
+    favoriteNodeIds: Set<String>,
+    onToggleFavorite: (String) -> Unit,
     isSyncing: Boolean,
     isWaitingForGithubServer: Boolean,
     pingResults: Map<String, Int>,
@@ -1829,6 +2051,7 @@ private fun LocationsTab(
     onQuickConnect: (String) -> Unit
 ) {
     var quickKey by remember { mutableStateOf("") }
+    var favoritesOnly by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1892,6 +2115,14 @@ private fun LocationsTab(
         }
 
         val nodes = manifest?.nodes.orEmpty()
+        val favoriteCount = nodes.count { it.id in favoriteNodeIds }
+        val visibleNodes = if (favoritesOnly) nodes.filter { it.id in favoriteNodeIds } else nodes
+        val fastestNode = visibleNodes.minByOrNull { pingResults[it.id] ?: it.latencyMs }
+        val orderedNodes = visibleNodes
+            .sortedWith(
+                compareBy<VpnNodeItem> { if (it.id in favoriteNodeIds) 0 else 1 }
+                    .thenBy { pingResults[it.id] ?: it.latencyMs }
+            )
         if (nodes.isEmpty()) {
             // Distinguish three genuinely different situations. Showing "подписка не подключена"
             // while a valid key was already stored made the app look broken: the tunnel was up
@@ -1974,15 +2205,58 @@ private fun LocationsTab(
                 }
             }
         } else if (labServer == null || nodes.size > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Start,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { favoritesOnly = false }) {
+                    Text(
+                        "Все (${nodes.size})",
+                        color = if (favoritesOnly) CyberTextMuted else CyberCyan,
+                        fontWeight = if (favoritesOnly) FontWeight.Medium else FontWeight.Bold
+                    )
+                }
+                TextButton(onClick = { favoritesOnly = true }, enabled = favoriteCount > 0) {
+                    Text(
+                        "Избранные ($favoriteCount)",
+                        color = if (favoritesOnly) CyberCyan else CyberTextMuted,
+                        fontWeight = if (favoritesOnly) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+            fastestNode?.let { node ->
+                TextButton(
+                    onClick = { onSelectNode(node) },
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 2.dp)
+                ) {
+                    Text(
+                        "Выбрать быстрый сервер: ${node.name} · ${pingResults[node.id] ?: node.latencyMs} мс",
+                        color = CyberEmeraldBright,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             if (labServer != null) {
                 Text("Локации выбранного сервера", color = CyberTextMuted, fontSize = 12.sp)
                 Spacer(modifier = Modifier.height(8.dp))
             }
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(nodes, key = { it.id }) { node ->
+            if (favoritesOnly && orderedNodes.isEmpty()) {
+                PanelCard(modifier = Modifier.fillMaxWidth()) {
+                    Text("Пока нет избранных серверов", color = Color.White, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("Отметьте сервер звёздочкой, чтобы он появился здесь.", color = CyberTextMuted, fontSize = 12.sp)
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(orderedNodes, key = { it.id }) { node ->
                     val isSelected = selectedNode?.id == node.id
                     val ping = pingResults[node.id] ?: node.latencyMs
                     val pingColor = when {
@@ -2042,6 +2316,14 @@ private fun LocationsTab(
                                         maxLines = 1,
                                         softWrap = false
                                     )
+                                    node.id == fastestNode?.id -> Text(
+                                        "Самый быстрый",
+                                        color = CyberEmeraldBright,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                     node.id == manifest?.recommendedNodeId -> Text(
                                         "Рекомендуем",
                                         color = CyberEmeraldBright,
@@ -2052,7 +2334,19 @@ private fun LocationsTab(
                                     )
                                 }
                             }
+                            val isFavorite = node.id in favoriteNodeIds
+                            IconButton(
+                                onClick = { onToggleFavorite(node.id) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Text(
+                                    if (isFavorite) "★" else "☆",
+                                    color = if (isFavorite) CyberAmber else CyberTextMuted,
+                                    fontSize = 21.sp
+                                )
+                            }
                         }
+                    }
                     }
                 }
             }
@@ -2526,12 +2820,22 @@ private fun SettingsScreen(
     subToken: String,
     currentDeviceName: String,
     manifest: SubscriptionManifest?,
+    availableUpdate: AppUpdateMetadata?,
+    updateProgressPct: Int?,
+    updateCheckStatus: String,
+    connectionDiagnosticsRunning: Boolean,
+    connectionDiagnosticsReport: String,
+    diceAnimationEnabled: Boolean,
     killSwitchEnabled: Boolean,
     autoStartEnabled: Boolean,
     excludedAppsCount: Int,
     transportMode: String,
     isSyncing: Boolean,
     onClose: () -> Unit,
+    onRunConnectionDiagnostics: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onToggleDiceAnimation: (Boolean) -> Unit,
     onUrlChange: (String) -> Unit,
     onTokenChange: (String) -> Unit,
     onScanQr: () -> Unit,
@@ -2549,6 +2853,37 @@ private fun SettingsScreen(
 ) {
     val context = LocalContext.current
     var showManualServer by remember { mutableStateOf(controlPlaneUrl.isNotBlank()) }
+    var settingsSearch by remember { mutableStateOf("") }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
+
+    fun matchesSettingsSection(vararg terms: String): Boolean {
+        val query = settingsSearch.trim()
+        return query.isBlank() || terms.any { it.contains(query, ignoreCase = true) }
+    }
+
+    val showConnectionSection = matchesSettingsSection(
+        "Соединение", "vpn", "впн", "режим транспорта", "авто", "udp", "tls", "kill switch", "автозапуск"
+    )
+    val showRoutingSection = matchesSettingsSection(
+        "Маршрутизация", "обход блокировок", "раздельный туннель", "приложения", "банки"
+    )
+    val showSubscriptionSection = matchesSettingsSection(
+        "Подписка", "ключ доступа", "активировать", "устройства", "qr-код", "тариф"
+    )
+    val showServerSection = matchesSettingsSection(
+        "Сервер", "адрес сервера", "ручной ввод", "устройство", "локация"
+    )
+    val showMotionSection = BuildConfig.IS_COMMERCIAL && matchesSettingsSection(
+        "Вид и движение", "анимация", "кубик", "вращение", "движение"
+    )
+    val showUpdateSection = matchesSettingsSection(
+        "Обновление", "обновить", "проверить версию", "версия", "apk", "скачать", "установлена", "актуальная"
+    )
+    val showHelpSection = matchesSettingsSection(
+        "Помощь", "диагностика", "проверить соединение", "поддержка", "продлить", "документы", "журнал", "выйти"
+    )
+    val hasMatchingSection = showConnectionSection || showRoutingSection || showSubscriptionSection ||
+        showServerSection || showMotionSection || showUpdateSection || showHelpSection
 
     Column(
         modifier = Modifier
@@ -2575,7 +2910,24 @@ private fun SettingsScreen(
             }
         }
 
-        SettingsSectionTitle("СОЕДИНЕНИЕ")
+        OutlinedTextField(
+            value = settingsSearch,
+            onValueChange = { settingsSearch = it },
+            label = { Text("Поиск по настройкам", fontSize = 12.sp) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (settingsSearch.isNotBlank() && !hasMatchingSection) {
+            PanelCard(modifier = Modifier.fillMaxWidth()) {
+                Text("Ничего не найдено", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("Попробуйте: сервер, ключ, обновление или диагностика.", color = CyberTextMuted, fontSize = 12.sp)
+            }
+        }
+
+        if (showConnectionSection) {
+            SettingsSectionTitle("СОЕДИНЕНИЕ")
         PanelCard(modifier = Modifier.fillMaxWidth()) {
             Text("Режим транспорта", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
@@ -2637,7 +2989,10 @@ private fun SettingsScreen(
             )
         }
 
-        SettingsSectionTitle("МАРШРУТИЗАЦИЯ")
+        }
+
+        if (showRoutingSection) {
+            SettingsSectionTitle("МАРШРУТИЗАЦИЯ")
         SettingsNavRow(
             title = "Обход блокировок",
             subtitle = "Банки, Госуслуги, такси и маркетплейсы — напрямую",
@@ -2645,7 +3000,10 @@ private fun SettingsScreen(
             onClick = onOpenSplitApps
         )
 
-        SettingsSectionTitle("ПОДПИСКА")
+        }
+
+        if (showSubscriptionSection) {
+            SettingsSectionTitle("ПОДПИСКА")
         PanelCard(modifier = Modifier.fillMaxWidth()) {
             Text("Ключ доступа", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
@@ -2736,7 +3094,76 @@ private fun SettingsScreen(
             }
         }
 
-        SettingsSectionTitle("СЕРВЕР")
+        }
+
+        if (showUpdateSection) {
+            SettingsSectionTitle("ОБНОВЛЕНИЕ")
+                PanelCard(modifier = Modifier.fillMaxWidth()) {
+                    Text("Обновление приложения", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "Установлена версия ${BuildConfig.VERSION_NAME} · код ${BuildConfig.VERSION_CODE}",
+                        color = CyberTextMuted,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        availableUpdate?.let { "Доступна ${it.latestVersionName} · код ${it.latestVersionCode}" }
+                            ?: updateCheckStatus,
+                        color = if (availableUpdate != null) CyberEmeraldBright else CyberTextMuted,
+                        fontSize = 12.sp
+                    )
+                    if (updateProgressPct != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = ((updateProgressPct ?: 0) / 100f).coerceIn(0f, 1f),
+                            modifier = Modifier.fillMaxWidth(),
+                            color = CyberCyan,
+                            trackColor = CyberPanelSurface
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = onCheckForUpdates,
+                            enabled = !isSyncing && updateProgressPct == null,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (isSyncing) "Проверяем…" else "Проверить", color = CyberCyan, fontSize = 12.sp)
+                        }
+                        if (availableUpdate != null) {
+                            Button(
+                                onClick = onInstallUpdate,
+                                enabled = updateProgressPct == null,
+                                colors = ButtonDefaults.buttonColors(containerColor = CyberCyan),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    if (updateProgressPct != null) "${updateProgressPct}%" else "Обновить",
+                                    color = Color(0xFF041019),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+        if (showMotionSection) {
+            SettingsSectionTitle("ВИД И ДВИЖЕНИЕ")
+            PanelCard(modifier = Modifier.fillMaxWidth()) {
+                SettingsSwitchRow(
+                    title = "Анимация кубика",
+                    subtitle = "Вращение выключается, VPN по нажатию включается сразу",
+                    checked = diceAnimationEnabled,
+                    accent = CyberCyan,
+                    onChange = onToggleDiceAnimation
+                )
+            }
+        }
+
+        if (showServerSection) {
+            SettingsSectionTitle("СЕРВЕР")
         PanelCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -2783,47 +3210,79 @@ private fun SettingsScreen(
                 overflow = TextOverflow.Ellipsis
             )
         }
+        }
 
-        SettingsSectionTitle("ПОМОЩЬ")
-        PanelCard(modifier = Modifier.fillMaxWidth()) {
-            SettingsNavRow(
-                title = "Поддержка",
-                subtitle = "Написать нам в Telegram",
-                onClick = onOpenSupport
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            SettingsNavRow(
-                title = "Продлить подписку",
-                subtitle = "Оплата и смена тарифа",
-                onClick = onOpenRenew
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            SettingsNavRow(
-                title = "Документы",
-                subtitle = "Политика конфиденциальности и оферта",
-                onClick = onOpenLegal
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            SettingsNavRow(
-                title = "Отправить журнал диагностики",
-                subtitle = "Поделиться этапами входа и VPN-подключения; секреты исключаются",
-                onClick = onShareDiagnostics
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = onLogout,
-                shape = RoundedCornerShape(13.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    "Выйти из аккаунта",
-                    color = Color(0xFFFCA5A5),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    softWrap = false
+        if (showHelpSection) {
+            SettingsSectionTitle("ПОМОЩЬ")
+            PanelCard(modifier = Modifier.fillMaxWidth()) {
+                SettingsNavRow(
+                    title = "Проверить соединение",
+                    subtitle = "Интернет, сервер, подписка и выбранная локация",
+                    value = if (connectionDiagnosticsRunning) "Проверка…" else "Запустить",
+                    onClick = {
+                        showDiagnosticsDialog = true
+                        onRunConnectionDiagnostics()
+                    }
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsNavRow(
+                    title = "Поддержка",
+                    subtitle = "Написать нам в Telegram",
+                    onClick = onOpenSupport
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsNavRow(
+                    title = "Продлить подписку",
+                    subtitle = "Оплата и смена тарифа",
+                    onClick = onOpenRenew
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsNavRow(
+                    title = "Документы",
+                    subtitle = "Политика конфиденциальности и оферта",
+                    onClick = onOpenLegal
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsNavRow(
+                    title = "Отправить журнал диагностики",
+                    subtitle = "Поделиться этапами входа и VPN-подключения; секреты исключаются",
+                    onClick = onShareDiagnostics
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onLogout,
+                    shape = RoundedCornerShape(13.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "Выйти из аккаунта",
+                        color = Color(0xFFFCA5A5),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
+        }
+
+        if (showDiagnosticsDialog) {
+            AlertDialog(
+                onDismissRequest = { showDiagnosticsDialog = false },
+                title = { Text(if (connectionDiagnosticsRunning) "Проверка соединения…" else "Результат диагностики") },
+                text = {
+                    Text(
+                        if (connectionDiagnosticsRunning) "Проверяем интернет, сервер и локацию…\n\n$connectionDiagnosticsReport"
+                        else connectionDiagnosticsReport,
+                        color = CyberTextMuted
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { showDiagnosticsDialog = false }) {
+                        Text("Закрыть", color = CyberCyan)
+                    }
+                }
+            )
         }
 
         Spacer(modifier = Modifier.height(20.dp))

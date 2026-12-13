@@ -733,6 +733,7 @@ fun CyberPowerOrb(
     isConnecting: Boolean,
     transportLabel: String,
     isStale: Boolean = false,
+    diceAnimationEnabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val infinite = rememberInfiniteTransition(label = "orb")
@@ -784,6 +785,18 @@ fun CyberPowerOrb(
 
     // Read progress in composition so every animation frame invalidates the die's Canvas.
     val currentDiceProgress = diceRollProgress.value
+    LaunchedEffect(diceAnimationEnabled) {
+        if (!diceAnimationEnabled) {
+            val settledPose = interpolateDiceOrientation(
+                diceFrom.value,
+                diceTo.value,
+                diceRollProgress.value
+            )
+            diceFrom.value = settledPose
+            diceTo.value = settledPose
+            diceRollProgress.snapTo(1f)
+        }
+    }
 
     // Pro moves from electric cyan to a clearly green protected state. Keep Lab's
     // original cyan/emerald palette exactly as before.
@@ -808,7 +821,7 @@ fun CyberPowerOrb(
         modifier = Modifier
             .size(250.dp)
             .pressable(scaleDown = 0.93f) {
-                if (BuildConfig.IS_COMMERCIAL) {
+                if (BuildConfig.IS_COMMERCIAL && diceAnimationEnabled) {
                     val currentPose = interpolateDiceOrientation(
                         diceFrom.value,
                         diceTo.value,
