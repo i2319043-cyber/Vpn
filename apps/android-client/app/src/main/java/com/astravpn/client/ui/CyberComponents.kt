@@ -1264,8 +1264,21 @@ private fun dicePolygon(points: List<Offset>, cornerRadius: Float = 0f): Path = 
     moveTo(starts.first().x, starts.first().y)
     points.indices.forEach { index ->
         val vertex = points[index]
+        val roundedStart = starts[index]
         val roundedEnd = ends[index]
-        quadraticTo(vertex.x, vertex.y, roundedEnd.x, roundedEnd.y)
+        val control1 = Offset(
+            roundedStart.x + (vertex.x - roundedStart.x) * (2f / 3f),
+            roundedStart.y + (vertex.y - roundedStart.y) * (2f / 3f)
+        )
+        val control2 = Offset(
+            roundedEnd.x + (vertex.x - roundedEnd.x) * (2f / 3f),
+            roundedEnd.y + (vertex.y - roundedEnd.y) * (2f / 3f)
+        )
+        cubicTo(
+            control1.x, control1.y,
+            control2.x, control2.y,
+            roundedEnd.x, roundedEnd.y
+        )
         val nextStart = starts[(index + 1) % points.size]
         lineTo(nextStart.x, nextStart.y)
     }
