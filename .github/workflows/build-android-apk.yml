@@ -71,7 +71,32 @@ jobs:
 
       - name: Run Android unit tests
         working-directory: apps/android-client
-        run: gradle :app:testDemoReleaseUnitTest --no-daemon --stacktrace
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          gradle :app:testDemoReleaseUnitTest --no-daemon --stacktrace > /tmp/android-unit-tests.log 2>&1
+          status=$?
+          tail -n 60 /tmp/android-unit-tests.log
+          if [ "$status" -eq 0 ]; then
+            exit 0
+          fi
+
+          ERRORS=$(grep -E "^e: |^error: |Unresolved reference|Execution failed for task|What went wrong|AssertionError|FAILED" \
+            /tmp/android-unit-tests.log | tail -n 50)
+          if [ -z "$ERRORS" ]; then
+            ERRORS=$(tail -n 80 /tmp/android-unit-tests.log)
+          fi
+          {
+            echo '### Android unit-test/build failure'
+            echo
+            echo '```text'
+            printf '%s\n' "$ERRORS"
+            echo '```'
+          } > /tmp/android-unit-tests-comment.md
+          gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
+            -f body="$(cat /tmp/android-unit-tests-comment.md)" > /dev/null 2>&1 || true
+          exit "$status"
 
       - name: Restore or Generate Persistent Release Signing Keystore
         run: |
