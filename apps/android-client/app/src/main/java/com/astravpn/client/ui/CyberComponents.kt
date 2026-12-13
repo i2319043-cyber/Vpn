@@ -868,6 +868,10 @@ fun CyberPowerOrb(
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            // The Pro control is the die itself. Do not draw the old circular HUD
+            // underneath its translucent glass faces; that orb was visible through it.
+            if (BuildConfig.IS_COMMERCIAL) return@Canvas
+
             val center = Offset(size.width / 2f, size.height / 2f)
             val baseRadius = size.minDimension * 0.30f
 
@@ -1375,9 +1379,9 @@ private fun DrawScope.drawCyberDice(
 ) {
     if (size.width <= 0f || size.height <= 0f) return
 
-    // The slightly off-axis camera keeps two neighbouring facets visible even when
-    // the randomly selected face settles at the front of the die.
-    val cameraPosition = DiceVector3(0.76f, 0.64f, 3.2f)
+    // A stronger three-quarter angle gives the die a clearly visible top and side,
+    // matching the rounded glass-cube reference instead of reading as a flat panel.
+    val cameraPosition = DiceVector3(1.8f, 1.5f, 3.0f)
     val forward = DiceVector3(-cameraPosition.x, -cameraPosition.y, -cameraPosition.z).normalized()
     val right = forward.cross(DiceVector3(0f, 1f, 0f)).normalized()
     val camera = DiceCamera(
@@ -1388,19 +1392,10 @@ private fun DrawScope.drawCyberDice(
         focalLength = 3.4f
     )
     val center = Offset(size.width / 2f, size.height / 2f)
-    // The projected die nearly fills the 250 dp Pro control instead of sitting
-    // as a small symbol inside a separate orb.
-    val modelScale = size.minDimension * 0.72f
-    val haloRadius = size.minDimension * 0.54f
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(accent.copy(alpha = 0.15f), Color.Transparent),
-            center = center,
-            radius = haloRadius
-        ),
-        radius = haloRadius,
-        center = center
-    )
+    // Keep the 250 dp hit target, but let the visible die occupy about three
+    // quarters of it at rest so it has breathing room from neighboring cards.
+    // Its own glass and edge strokes provide the glow—no circular orb sits behind it.
+    val modelScale = size.minDimension * 0.58f
 
     val faces = classicDiceSurfaces.mapNotNull { surface ->
         val worldNormal = rotateDiceVector(surface.normal, rotationX, rotationY, rotationZ)
@@ -1436,7 +1431,7 @@ private fun DrawScope.drawCyberDice(
     }.sortedByDescending { it.depth }
 
     val lightDirection = DiceVector3(-0.42f, 0.72f, 1f).normalized()
-    val pipRadiusBase = size.minDimension * 0.037f
+    val pipRadiusBase = size.minDimension * 0.055f
     val neonEdgeColors = listOf(
         Color(0xFF50F2FF),
         Color(0xFF8F7BFF),
@@ -1445,8 +1440,14 @@ private fun DrawScope.drawCyberDice(
     )
 
     faces.forEach { face ->
-        val outerPath = dicePolygon(face.outerPoints)
-        val innerPath = dicePolygon(face.innerPoints, cornerRadius = 4.dp.toPx())
+        val outerPath = dicePolygon(
+            face.outerPoints,
+            cornerRadius = size.minDimension * 0.055f
+        )
+        val innerPath = dicePolygon(
+            face.innerPoints,
+            cornerRadius = size.minDimension * 0.06f
+        )
         val illumination = ((face.normal.dot(lightDirection) + 1f) / 2f).coerceIn(0f, 1f)
         // Every face shares one dominant glow; the iridescent outline supplies
         // the restrained cyan-violet-pink accents from the visual reference.
@@ -1476,24 +1477,24 @@ private fun DrawScope.drawCyberDice(
         )
         drawPath(
             path = outerPath,
-            color = faceNeon.copy(alpha = 0.16f),
-            style = Stroke(width = 4.0.dp.toPx(), join = StrokeJoin.Round)
+            color = faceNeon.copy(alpha = 0.24f),
+            style = Stroke(width = 6.dp.toPx(), join = StrokeJoin.Round)
         )
         drawPath(
             path = outerPath,
             brush = edgeBrush,
-            style = Stroke(width = 1.35.dp.toPx(), join = StrokeJoin.Round)
+            style = Stroke(width = 1.8.dp.toPx(), join = StrokeJoin.Round)
         )
         drawPath(
             path = innerPath,
-            color = Color.White.copy(alpha = 0.18f),
-            style = Stroke(width = 0.65.dp.toPx(), join = StrokeJoin.Round)
+            color = Color.White.copy(alpha = 0.30f),
+            style = Stroke(width = 0.9.dp.toPx(), join = StrokeJoin.Round)
         )
         drawLine(
-            color = Color.White.copy(alpha = 0.34f),
+            color = Color.White.copy(alpha = 0.44f),
             start = face.innerPoints[2],
             end = face.innerPoints[3],
-            strokeWidth = 0.7.dp.toPx(),
+            strokeWidth = 0.9.dp.toPx(),
             cap = StrokeCap.Round
         )
 
@@ -1502,7 +1503,7 @@ private fun DrawScope.drawCyberDice(
             val world = rotateDiceVector(local, rotationX, rotationY, rotationZ)
             val pip = projectDicePoint(world, camera, center, modelScale)
             val radius = (pipRadiusBase * camera.focalLength / pip.depth)
-                .coerceIn(2.dp.toPx(), 3.8.dp.toPx())
+                .coerceIn(5.dp.toPx(), 10.dp.toPx())
             val pipNeon = accent
             val ringRadius = radius * 0.88f
             drawCircle(
@@ -1518,13 +1519,13 @@ private fun DrawScope.drawCyberDice(
                 color = pipNeon.copy(alpha = 0.96f),
                 radius = ringRadius,
                 center = pip.position,
-                style = Stroke(width = 1.15.dp.toPx())
+                style = Stroke(width = 1.45.dp.toPx())
             )
             drawCircle(
                 color = Color.White.copy(alpha = 0.68f),
                 radius = ringRadius * 0.76f,
                 center = pip.position,
-                style = Stroke(width = 0.45.dp.toPx())
+                style = Stroke(width = 0.6.dp.toPx())
             )
         }
     }
