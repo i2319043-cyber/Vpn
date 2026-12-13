@@ -288,6 +288,20 @@ jobs:
           files: AstraVPN-Android.apk
           fail_on_unmatched_files: true
 
+      - name: Publish Pro preview APK separately
+        if: ${{ inputs.test_only }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: pro-preview-2.10.14
+          target_commitish: ${{ github.sha }}
+          name: "AstraVPN Pro 2.10.14 — visual preview"
+          prerelease: true
+          body: |
+            Test-only APK for visual review; not the current production release.
+            [versionCode=50]
+          files: AstraVPN-Commercial.apk
+          fail_on_unmatched_files: true
+
       - name: Publish Ready APKs to GitHub Releases
         if: ${{ !inputs.test_only }}
         uses: softprops/action-gh-release@v2
