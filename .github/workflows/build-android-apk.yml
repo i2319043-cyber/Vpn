@@ -173,6 +173,60 @@ jobs:
           ls -lh ../../AstraVPN-Commercial.apk ../../AstraVPN-Admin-Commercial.apk \
                  ../../AstraVPN-Android.apk ../../AstraVPN-Admin.apk
 
+      - name: Verify Commercial APK can update the published Pro build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS="$SDK_ROOT/build-tools/34.0.0"
+          AAPT="$BUILD_TOOLS/aapt"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          OLD_DIR="$RUNNER_TEMP/previous-commercial"
+          mkdir -p "$OLD_DIR"
+
+          # Compare against the currently distributed Pro APK before replacing latest-apk.
+          # This catches package-id, downgrade, and signing-key mistakes before release upload.
+          gh release download latest-apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "AstraVPN-Commercial.apk" \
+            --dir "$OLD_DIR"
+          OLD_APK="$OLD_DIR/AstraVPN-Commercial.apk"
+          NEW_APK="AstraVPN-Commercial.apk"
+
+          apk_package() {
+            "$AAPT" dump badging "$1" | awk -F"'" 'NR == 1 { print $2 }'
+          }
+          apk_version_code() {
+            "$AAPT" dump badging "$1" | awk -F"'" 'NR == 1 { print $4 }'
+          }
+          apk_signers() {
+            "$APKSIGNER" verify --print-certs "$1" \
+              | awk -F': ' '/Signer #[0-9]+ certificate SHA-256 digest:/ { print $NF }' \
+              | tr -d ':' | tr '[:upper:]' '[:lower:]' | sort
+          }
+
+          OLD_PACKAGE="$(apk_package "$OLD_APK")"
+          NEW_PACKAGE="$(apk_package "$NEW_APK")"
+          OLD_CODE="$(apk_version_code "$OLD_APK")"
+          NEW_CODE="$(apk_version_code "$NEW_APK")"
+          OLD_SIGNERS="$(apk_signers "$OLD_APK")"
+          NEW_SIGNERS="$(apk_signers "$NEW_APK")"
+
+          if [[ "$OLD_PACKAGE" != "com.astravpn.pro" || "$NEW_PACKAGE" != "$OLD_PACKAGE" ]]; then
+            echo "::error::Commercial package mismatch: existing=$OLD_PACKAGE new=$NEW_PACKAGE"
+            exit 1
+          fi
+          if [[ -z "$OLD_CODE" || -z "$NEW_CODE" || "$NEW_CODE" -le "$OLD_CODE" ]]; then
+            echo "::error::Commercial versionCode must increase: existing=$OLD_CODE new=$NEW_CODE"
+            exit 1
+          fi
+          if [[ -z "$OLD_SIGNERS" || "$OLD_SIGNERS" != "$NEW_SIGNERS" ]]; then
+            echo "::error::Commercial signing certificate differs from the published Pro APK"
+            exit 1
+          fi
+          echo "Compatible Pro update verified: package=$NEW_PACKAGE versionCode=$NEW_CODE; signing certificate matches."
+
       - name: Verify package ids, labels and Lab launcher icons of all 4 APKs
         run: |
           set -o pipefail
@@ -213,10 +267,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.10 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.11 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=46]
+            [versionCode=47]
             [adminVersionCode=8]
+
+            ## 2.10.11 — анимированный кубик в кнопке AstraVPN Pro
+            - Центральный символ кнопки подключения заменён на объёмный кубик с классическими гранями 1–6.
+            - При нажатии кубик прокручивается и случайно останавливается; действие подключения или отключения VPN запускается сразу и не ждёт анимацию.
 
             ## 2.10.10 — обход Pinggy Free и защита от заведомо нерабочего WSS
             - WSS-проверка и Go-клиент отправляют `X-Pinggy-No-Splash: true` также на `*.free.pinggy.net`.

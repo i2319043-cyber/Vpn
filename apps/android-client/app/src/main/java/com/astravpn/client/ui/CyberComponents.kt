@@ -1,5 +1,6 @@
 package com.astravpn.client.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -36,7 +37,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -61,12 +65,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.astravpn.client.BuildConfig
 import com.astravpn.client.data.SubscriptionExpiry
 import com.astravpn.client.data.SubscriptionManifest
 import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
 
 // ---------------------------------------------------------------------------
 // Cyber-Premium OLED palette (2026 refresh: deeper glass, softer neon, amber/graphite)
@@ -793,6 +804,32 @@ fun CyberPowerOrb(
         label = "breathe"
     )
 
+    // The selected face is also the final orientation of the die. The VPN action remains
+    // synchronous with the tap; this animation is purely decorative and never gates it.
+    val selectedDiceFace = remember { mutableIntStateOf(1) }
+    val diceRollRequest = remember { mutableIntStateOf(0) }
+    val diceRotationX = remember { Animatable(0f) }
+    val diceRotationY = remember { Animatable(0f) }
+    val diceRotationZ = remember { Animatable(0f) }
+    val random = remember { Random.Default }
+
+    LaunchedEffect(diceRollRequest.intValue) {
+        if (diceRollRequest.intValue == 0) return@LaunchedEffect
+
+        val restingPose = diceOrientationForFace(selectedDiceFace.intValue)
+        val durationMillis = 1_150 + random.nextInt(251)
+        val targetX = nextDiceAngle(restingPose.x, diceRotationX.value, 2 + random.nextInt(2))
+        val targetY = nextDiceAngle(restingPose.y, diceRotationY.value, 2 + random.nextInt(2))
+        val targetZ = nextDiceAngle(restingPose.z, diceRotationZ.value, 1 + random.nextInt(2))
+        val animation = tween<Float>(durationMillis, easing = FastOutSlowInEasing)
+
+        coroutineScope {
+            launch { diceRotationX.animateTo(targetX, animationSpec = animation) }
+            launch { diceRotationY.animateTo(targetY, animationSpec = animation) }
+            launch { diceRotationZ.animateTo(targetZ, animationSpec = animation) }
+        }
+    }
+
     val primaryGlow = if (isConnected) CyberEmeraldBright else CyberCyan
     val secondaryGlow = if (isConnected) CyberEmerald else CyberBlue
     val sphereSpot = if (isConnected) Color(0xFFB9F6DA) else Color(0xFFB6F1FB)
@@ -804,7 +841,13 @@ fun CyberPowerOrb(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(250.dp)
-            .pressable(scaleDown = 0.93f, onClick = onClick)
+            .pressable(scaleDown = 0.93f) {
+                if (BuildConfig.IS_COMMERCIAL) {
+                    selectedDiceFace.intValue = random.nextInt(1, 7)
+                    diceRollRequest.intValue += 1
+                }
+                onClick()
+            }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
@@ -962,43 +1005,54 @@ fun CyberPowerOrb(
                 }
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Canvas(modifier = Modifier.size(38.dp)) {
-                    val stroke = 3.4.dp.toPx()
-                    val r = size.minDimension * 0.36f
-                    val c = Offset(size.width / 2f, size.height / 2f + 2.dp.toPx())
-                    // Soft shadow under the glyph for extra depth
-                    drawArc(
-                        color = Color.Black.copy(alpha = 0.22f),
-                        startAngle = -55f,
-                        sweepAngle = 290f,
-                        useCenter = false,
-                        topLeft = Offset(c.x - r, c.y - r + 1.5.dp.toPx()),
-                        size = Size(r * 2f, r * 2f),
-                        style = Stroke(width = stroke, cap = StrokeCap.Round)
-                    )
-                    drawArc(
-                        color = Color.White,
-                        startAngle = -55f,
-                        sweepAngle = 290f,
-                        useCenter = false,
-                        topLeft = Offset(c.x - r, c.y - r),
-                        size = Size(r * 2f, r * 2f),
-                        style = Stroke(width = stroke, cap = StrokeCap.Round)
-                    )
-                    drawLine(
-                        color = Color.Black.copy(alpha = 0.22f),
-                        start = Offset(c.x, c.y - r - 3.dp.toPx() + 1.5.dp.toPx()),
-                        end = Offset(c.x, c.y - 1.dp.toPx() + 1.5.dp.toPx()),
-                        strokeWidth = stroke,
-                        cap = StrokeCap.Round
-                    )
-                    drawLine(
-                        color = Color.White,
-                        start = Offset(c.x, c.y - r - 3.dp.toPx()),
-                        end = Offset(c.x, c.y - 1.dp.toPx()),
-                        strokeWidth = stroke,
-                        cap = StrokeCap.Round
-                    )
+                if (BuildConfig.IS_COMMERCIAL) {
+                    Canvas(modifier = Modifier.size(68.dp)) {
+                        drawCyberDice(
+                            rotationX = diceRotationX.value,
+                            rotationY = diceRotationY.value,
+                            rotationZ = diceRotationZ.value,
+                            accent = primaryGlow
+                        )
+                    }
+                } else {
+                    // Keep the Lab/test edition's existing power glyph unchanged.
+                    Canvas(modifier = Modifier.size(38.dp)) {
+                        val stroke = 3.4.dp.toPx()
+                        val r = size.minDimension * 0.36f
+                        val c = Offset(size.width / 2f, size.height / 2f + 2.dp.toPx())
+                        drawArc(
+                            color = Color.Black.copy(alpha = 0.22f),
+                            startAngle = -55f,
+                            sweepAngle = 290f,
+                            useCenter = false,
+                            topLeft = Offset(c.x - r, c.y - r + 1.5.dp.toPx()),
+                            size = Size(r * 2f, r * 2f),
+                            style = Stroke(width = stroke, cap = StrokeCap.Round)
+                        )
+                        drawArc(
+                            color = Color.White,
+                            startAngle = -55f,
+                            sweepAngle = 290f,
+                            useCenter = false,
+                            topLeft = Offset(c.x - r, c.y - r),
+                            size = Size(r * 2f, r * 2f),
+                            style = Stroke(width = stroke, cap = StrokeCap.Round)
+                        )
+                        drawLine(
+                            color = Color.Black.copy(alpha = 0.22f),
+                            start = Offset(c.x, c.y - r - 3.dp.toPx() + 1.5.dp.toPx()),
+                            end = Offset(c.x, c.y - 1.dp.toPx() + 1.5.dp.toPx()),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = Color.White,
+                            start = Offset(c.x, c.y - r - 3.dp.toPx()),
+                            end = Offset(c.x, c.y - 1.dp.toPx()),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(7.dp))
                 Text(
@@ -1025,6 +1079,288 @@ fun CyberPowerOrb(
                     softWrap = false
                 )
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Classic 3D die used by the connection orb. Opposite faces follow the standard
+// 1–6 / 2–5 / 3–4 pairing; the pips are drawn on actual projected cube surfaces.
+// ---------------------------------------------------------------------------
+private data class DiceOrientation(val x: Float, val y: Float, val z: Float)
+
+private fun diceOrientationForFace(face: Int): DiceOrientation = when (face) {
+    2 -> DiceOrientation(x = 0f, y = -90f, z = 0f) // right face toward the camera
+    3 -> DiceOrientation(x = 90f, y = 0f, z = 0f)  // top face toward the camera
+    4 -> DiceOrientation(x = -90f, y = 0f, z = 0f) // bottom face toward the camera
+    5 -> DiceOrientation(x = 0f, y = 90f, z = 0f) // left face toward the camera
+    6 -> DiceOrientation(x = 180f, y = 0f, z = 0f) // back face toward the camera
+    else -> DiceOrientation(x = 0f, y = 0f, z = 0f) // face one starts in front
+}
+
+private fun nextDiceAngle(finalAngle: Float, currentAngle: Float, extraTurns: Int): Float {
+    val firstEquivalentTurn = ceil((currentAngle - finalAngle) / 360f).toInt()
+    return finalAngle + (firstEquivalentTurn + extraTurns) * 360f
+}
+
+private data class DiceVector3(val x: Float, val y: Float, val z: Float) {
+    operator fun plus(other: DiceVector3) = DiceVector3(x + other.x, y + other.y, z + other.z)
+    operator fun minus(other: DiceVector3) = DiceVector3(x - other.x, y - other.y, z - other.z)
+    operator fun times(scale: Float) = DiceVector3(x * scale, y * scale, z * scale)
+
+    fun dot(other: DiceVector3): Float = x * other.x + y * other.y + z * other.z
+
+    fun cross(other: DiceVector3) = DiceVector3(
+        y * other.z - z * other.y,
+        z * other.x - x * other.z,
+        x * other.y - y * other.x
+    )
+
+    fun normalized(): DiceVector3 {
+        val length = sqrt(x * x + y * y + z * z).coerceAtLeast(0.0001f)
+        return this * (1f / length)
+    }
+}
+
+private data class DiceFaceSurface(
+    val value: Int,
+    val normal: DiceVector3,
+    val right: DiceVector3,
+    val up: DiceVector3
+)
+
+private val classicDiceSurfaces = listOf(
+    DiceFaceSurface(1, DiceVector3(0f, 0f, 1f), DiceVector3(1f, 0f, 0f), DiceVector3(0f, 1f, 0f)),
+    DiceFaceSurface(2, DiceVector3(1f, 0f, 0f), DiceVector3(0f, 0f, -1f), DiceVector3(0f, 1f, 0f)),
+    DiceFaceSurface(3, DiceVector3(0f, 1f, 0f), DiceVector3(1f, 0f, 0f), DiceVector3(0f, 0f, -1f)),
+    DiceFaceSurface(4, DiceVector3(0f, -1f, 0f), DiceVector3(1f, 0f, 0f), DiceVector3(0f, 0f, 1f)),
+    DiceFaceSurface(5, DiceVector3(-1f, 0f, 0f), DiceVector3(0f, 0f, 1f), DiceVector3(0f, 1f, 0f)),
+    DiceFaceSurface(6, DiceVector3(0f, 0f, -1f), DiceVector3(-1f, 0f, 0f), DiceVector3(0f, 1f, 0f))
+)
+
+private data class DiceCamera(
+    val position: DiceVector3,
+    val forward: DiceVector3,
+    val right: DiceVector3,
+    val up: DiceVector3,
+    val focalLength: Float
+)
+
+private data class ProjectedDicePoint(val position: Offset, val depth: Float)
+
+private data class RenderedDiceFace(
+    val surface: DiceFaceSurface,
+    val normal: DiceVector3,
+    val depth: Float,
+    val outerPoints: List<Offset>,
+    val innerPoints: List<Offset>
+)
+
+private fun rotateDiceVector(
+    vector: DiceVector3,
+    rotationX: Float,
+    rotationY: Float,
+    rotationZ: Float
+): DiceVector3 {
+    val zRadians = Math.toRadians(rotationZ.toDouble())
+    val xAfterZ = vector.x * cos(zRadians).toFloat() - vector.y * sin(zRadians).toFloat()
+    val yAfterZ = vector.x * sin(zRadians).toFloat() + vector.y * cos(zRadians).toFloat()
+
+    val xRadians = Math.toRadians(rotationX.toDouble())
+    val yAfterX = yAfterZ * cos(xRadians).toFloat() - vector.z * sin(xRadians).toFloat()
+    val zAfterX = yAfterZ * sin(xRadians).toFloat() + vector.z * cos(xRadians).toFloat()
+
+    val yRadians = Math.toRadians(rotationY.toDouble())
+    return DiceVector3(
+        x = xAfterZ * cos(yRadians).toFloat() + zAfterX * sin(yRadians).toFloat(),
+        y = yAfterX,
+        z = -xAfterZ * sin(yRadians).toFloat() + zAfterX * cos(yRadians).toFloat()
+    )
+}
+
+private fun pointOnDiceFace(
+    surface: DiceFaceSurface,
+    x: Float,
+    y: Float,
+    normalOffset: Float
+): DiceVector3 = surface.normal * normalOffset + surface.right * x + surface.up * y
+
+private fun projectDicePoint(
+    point: DiceVector3,
+    camera: DiceCamera,
+    screenCenter: Offset,
+    modelScale: Float
+): ProjectedDicePoint {
+    val fromCamera = point - camera.position
+    val depth = fromCamera.dot(camera.forward).coerceAtLeast(0.05f)
+    val perspectiveScale = modelScale * camera.focalLength / depth
+    return ProjectedDicePoint(
+        position = Offset(
+            x = screenCenter.x + fromCamera.dot(camera.right) * perspectiveScale,
+            y = screenCenter.y - fromCamera.dot(camera.up) * perspectiveScale
+        ),
+        depth = depth
+    )
+}
+
+private fun dicePolygon(points: List<Offset>): Path = Path().apply {
+    if (points.isEmpty()) return@apply
+    moveTo(points.first().x, points.first().y)
+    for (index in 1 until points.size) lineTo(points[index].x, points[index].y)
+    close()
+}
+
+private fun dicePipPositions(value: Int): List<Pair<Float, Float>> {
+    val offset = 0.285f
+    val upperLeft = -offset to offset
+    val upperRight = offset to offset
+    val lowerLeft = -offset to -offset
+    val lowerRight = offset to -offset
+    val center = 0f to 0f
+    return when (value) {
+        1 -> listOf(center)
+        2 -> listOf(upperLeft, lowerRight)
+        3 -> listOf(upperLeft, center, lowerRight)
+        4 -> listOf(upperLeft, upperRight, lowerLeft, lowerRight)
+        5 -> listOf(upperLeft, upperRight, center, lowerLeft, lowerRight)
+        else -> listOf(
+            -offset to offset, -offset to 0f, -offset to -offset,
+            offset to offset, offset to 0f, offset to -offset
+        )
+    }
+}
+
+private fun mixDiceColor(start: Color, end: Color, fraction: Float): Color {
+    val amount = fraction.coerceIn(0f, 1f)
+    return Color(
+        red = start.red + (end.red - start.red) * amount,
+        green = start.green + (end.green - start.green) * amount,
+        blue = start.blue + (end.blue - start.blue) * amount,
+        alpha = start.alpha + (end.alpha - start.alpha) * amount
+    )
+}
+
+private fun DrawScope.drawCyberDice(
+    rotationX: Float,
+    rotationY: Float,
+    rotationZ: Float,
+    accent: Color
+) {
+    if (size.width <= 0f || size.height <= 0f) return
+
+    // The slightly off-axis camera keeps two neighbouring facets visible even when
+    // the randomly selected face settles at the front of the die.
+    val cameraPosition = DiceVector3(0.76f, 0.64f, 3.2f)
+    val forward = DiceVector3(-cameraPosition.x, -cameraPosition.y, -cameraPosition.z).normalized()
+    val right = forward.cross(DiceVector3(0f, 1f, 0f)).normalized()
+    val camera = DiceCamera(
+        position = cameraPosition,
+        forward = forward,
+        right = right,
+        up = right.cross(forward).normalized(),
+        focalLength = 3.4f
+    )
+    val center = Offset(size.width / 2f, size.height / 2f)
+    val modelScale = size.minDimension * 0.72f
+
+    val faces = classicDiceSurfaces.mapNotNull { surface ->
+        val worldNormal = rotateDiceVector(surface.normal, rotationX, rotationY, rotationZ)
+        val worldCenter = rotateDiceVector(surface.normal * 0.5f, rotationX, rotationY, rotationZ)
+        if (worldNormal.dot(cameraPosition - worldCenter) <= 0.01f) return@mapNotNull null
+
+        fun projectLocal(x: Float, y: Float, normalOffset: Float): Offset {
+            val local = pointOnDiceFace(surface, x, y, normalOffset)
+            val world = rotateDiceVector(local, rotationX, rotationY, rotationZ)
+            return projectDicePoint(world, camera, center, modelScale).position
+        }
+
+        val outerHalf = 0.5f
+        val innerHalf = 0.445f
+        val depth = projectDicePoint(worldCenter, camera, center, modelScale).depth
+        RenderedDiceFace(
+            surface = surface,
+            normal = worldNormal,
+            depth = depth,
+            outerPoints = listOf(
+                projectLocal(-outerHalf, -outerHalf, outerHalf),
+                projectLocal(outerHalf, -outerHalf, outerHalf),
+                projectLocal(outerHalf, outerHalf, outerHalf),
+                projectLocal(-outerHalf, outerHalf, outerHalf)
+            ),
+            innerPoints = listOf(
+                projectLocal(-innerHalf, -innerHalf, 0.503f),
+                projectLocal(innerHalf, -innerHalf, 0.503f),
+                projectLocal(innerHalf, innerHalf, 0.503f),
+                projectLocal(-innerHalf, innerHalf, 0.503f)
+            )
+        )
+    }.sortedByDescending { it.depth }
+
+    val lightDirection = DiceVector3(-0.42f, 0.72f, 1f).normalized()
+    val pipRadiusBase = size.minDimension * 0.039f
+    val pipShadowOffset = 1.dp.toPx()
+
+    faces.forEach { face ->
+        val outerPath = dicePolygon(face.outerPoints)
+        val innerPath = dicePolygon(face.innerPoints)
+        val illumination = ((face.normal.dot(lightDirection) + 1f) / 2f).coerceIn(0f, 1f)
+        val faceTone = mixDiceColor(Color(0xFFCBD7E5), Color(0xFFFFFFFF), 0.42f + illumination * 0.58f)
+        val bevelTone = mixDiceColor(Color(0xFF8293A8), faceTone, 0.42f + illumination * 0.38f)
+
+        // Dark bevel first, then a polished ceramic face, followed by a cyan/emerald rim.
+        drawPath(outerPath, color = Color(0xFF63778F))
+        drawPath(
+            path = innerPath,
+            brush = Brush.linearGradient(
+                colors = listOf(Color.White, faceTone, bevelTone),
+                start = face.innerPoints[3],
+                end = face.innerPoints[1]
+            )
+        )
+        drawPath(
+            path = outerPath,
+            color = Color(0xFF33475E).copy(alpha = 0.72f),
+            style = Stroke(width = 2.0.dp.toPx(), join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = outerPath,
+            color = accent.copy(alpha = 0.72f),
+            style = Stroke(width = 0.9.dp.toPx(), join = StrokeJoin.Round)
+        )
+        drawLine(
+            color = Color.White.copy(alpha = 0.52f),
+            start = face.innerPoints[2],
+            end = face.innerPoints[3],
+            strokeWidth = 0.75.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+
+        dicePipPositions(face.surface.value).forEach { (pipX, pipY) ->
+            val local = pointOnDiceFace(face.surface, pipX, pipY, normalOffset = 0.508f)
+            val world = rotateDiceVector(local, rotationX, rotationY, rotationZ)
+            val pip = projectDicePoint(world, camera, center, modelScale)
+            val radius = (pipRadiusBase * camera.focalLength / pip.depth)
+                .coerceIn(2.dp.toPx(), 4.dp.toPx())
+            drawCircle(
+                color = Color(0xFF061426).copy(alpha = 0.24f),
+                radius = radius * 1.16f,
+                center = Offset(pip.position.x + pipShadowOffset * 0.35f, pip.position.y + pipShadowOffset)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF34465D), Color(0xFF071426)),
+                    center = Offset(pip.position.x - radius * 0.32f, pip.position.y - radius * 0.34f),
+                    radius = radius * 1.35f
+                ),
+                radius = radius,
+                center = pip.position
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.16f),
+                radius = radius * 0.86f,
+                center = pip.position,
+                style = Stroke(width = 0.45.dp.toPx())
+            )
         }
     }
 }

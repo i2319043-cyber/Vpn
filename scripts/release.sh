@@ -177,11 +177,13 @@ echo "  [✓] проверка: оба файла на ${NEW_VERSION} (${NEW_COD
 # ---------------------------------------------------------------- сборка сервера
 echo
 echo "==> Сборка vpn-server с новым номером версии..."
-if ! CGO_ENABLED=1 go build -o /tmp/astravpn-release-check ./cmd/vpn-server; then
+BUILD_CHECK_BINARY="$(mktemp /tmp/astravpn-release-check.XXXXXX)"
+if ! CGO_ENABLED=1 go build -o "${BUILD_CHECK_BINARY}" ./cmd/vpn-server; then
+  rm -f "${BUILD_CHECK_BINARY}"
   echo "  [✗] сборка не удалась — правки оставлены, разберитесь и повторите"
   exit 1
 fi
-rm -f /tmp/astravpn-release-check
+rm -f "${BUILD_CHECK_BINARY}"
 echo "  [✓] собирается"
 
 # ---------------------------------------------------------------- git
