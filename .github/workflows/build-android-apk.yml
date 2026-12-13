@@ -292,13 +292,13 @@ jobs:
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: pro-preview-2.10.20
+          tag_name: pro-preview-2.10.21
           target_commitish: ${{ github.sha }}
-          name: "AstraVPN Pro 2.10.20 — visual preview"
+          name: "AstraVPN Pro 2.10.21 — visual preview"
           prerelease: true
           body: |
             Test-only APK for visual review; not the current production release.
-            [versionCode=56]
+            [versionCode=57]
           files: AstraVPN-Commercial.apk
           fail_on_unmatched_files: true
 
@@ -307,10 +307,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.20 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.21 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=56]
+            [versionCode=57]
             [adminVersionCode=8]
+
+            ## 2.10.21 — исправлена ложная ошибка диагностики локации
+            - Если VPN-туннель активно подключён, отдельный TCP/HTTPS-тест порта больше не объявляет локацию недоступной; диагностика показывает, что туннель сам подтверждает связь.
+            - При неподтверждённом подключении совет сменить локацию теперь уточняет это условие.
 
             ## 2.10.20 — диагностика, выбор серверов и удобные настройки
             - Добавлена проверка интернета, сервера управления, подписки и выбранной локации с короткими рекомендациями без вывода ключа.

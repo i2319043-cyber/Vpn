@@ -447,16 +447,20 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 val candidateNode = checkedManifest?.nodes?.firstOrNull { it.id == prefs.selectedNodeId }
                     ?: checkedManifest?.nodes?.firstOrNull { it.id == checkedManifest?.recommendedNodeId }
                     ?: selectedNode
+                // Port probes are only a best-effort check: a healthy UDP-only tunnel may not
+                // accept a separate TCP/HTTPS probe. A live native tunnel is stronger evidence.
+                val tunnelConfirmsConnection = tunnelStats.state == "CONNECTED" &&
+                    tunnelStats.serverSilenceSec < 25L
                 var nodePing = -1
                 if (candidateNode != null) {
                     nodePing = withContext(Dispatchers.IO) {
                         val udpPing = NodeLatencyProbe.tcpPing(candidateNode.udpEndpoint)
                         if (udpPing > 0) udpPing else NodeLatencyProbe.httpPing(candidateNode.tlsEndpoint)
                     }
-                    lines += if (nodePing > 0) {
-                        "Локация ${candidateNode.name}: отвечает, $nodePing мс"
-                    } else {
-                        "Локация ${candidateNode.name}: не отвечает на проверку"
+                    lines += when {
+                        nodePing > 0 -> "Локация ${candidateNode.name}: отвечает, $nodePing мс"
+                        tunnelConfirmsConnection -> "Локация ${candidateNode.name}: VPN-туннель работает; отдельный тест порта недоступен"
+                        else -> "Локация ${candidateNode.name}: отдельная проверка доступности не прошла"
                     }
                 } else {
                     lines += "Локация: ещё не выбрана"
@@ -464,9 +468,11 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
 
                 lines += when (tunnelStats.state.uppercase()) {
                     "CONNECTED" -> if (tunnelStats.serverSilenceSec >= 25L) {
-                        "VPN: подключён, но сервер давно не отвечает"
+                        "VPN: подключён, но сервер не отвечает ${tunnelStats.serverSilenceSec} с"
+                    } else if (tunnelStats.serverSilenceSec >= 0L) {
+                        "VPN: подключён, сервер отвечает"
                     } else {
-                        "VPN: подключён"
+                        "VPN: подключён по системному статусу"
                     }
                     "CONNECTING" -> "VPN: выполняется подключение"
                     "ERROR" -> "VPN: ${friendlyTunnelError(tunnelStats.detail)}"
@@ -477,7 +483,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     !internetOk && apiCode !in 200..299 -> "Совет: проверьте Wi‑Fi или мобильную сеть."
                     apiCode !in 200..299 -> "Совет: проверьте адрес и доступность сервера управления."
                     subToken.isBlank() -> "Совет: активируйте ключ доступа из Telegram."
-                    candidateNode != null && nodePing <= 0 -> "Совет: попробуйте другую локацию или повторите проверку позже."
+                    candidateNode != null && nodePing <= 0 && !tunnelConfirmsConnection -> "Совет: если VPN не подключается, попробуйте другую локацию или повторите проверку позже."
                     tunnelStats.state == "ERROR" -> "Совет: переподключитесь; если ошибка повторится, отправьте журнал диагностики."
                     else -> "Критичных проблем при проверке не обнаружено."
                 }
