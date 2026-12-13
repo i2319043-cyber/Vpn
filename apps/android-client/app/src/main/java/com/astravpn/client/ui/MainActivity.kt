@@ -654,7 +654,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         )
     }
 
-    if (!showSettings) Box(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(CyberBgTop, CyberBgBottom)))
@@ -1089,7 +1089,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         )
     }
 
-        AstraSplashOverlay(visible = showBootSplash)
+        AstraSplashOverlay(visible = showBootSplash && !showSettings)
     }
 }
 
