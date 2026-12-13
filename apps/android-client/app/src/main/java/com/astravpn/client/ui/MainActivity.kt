@@ -1474,17 +1474,26 @@ private fun TunnelDashboardTab(
 
         Spacer(modifier = Modifier.height(2.dp))
 
+        val transportLabel = when (transportMode) {
+            "tls" -> "ОБХОД БЛОКИРОВОК"
+            "udp" -> "БЫСТРЫЙ UDP"
+            else -> "АВТО-РЕЖИМ"
+        }
         CyberPowerOrb(
             isConnected = isConnected && !isStale,
             isConnecting = isConnecting,
             isStale = isStale,
-            transportLabel = when (transportMode) {
-                "tls" -> "ОБХОД БЛОКИРОВОК"
-                "udp" -> "БЫСТРЫЙ UDP"
-                else -> "АВТО-РЕЖИМ"
-            },
+            transportLabel = transportLabel,
             onClick = onTogglePower
         )
+        if (BuildConfig.IS_COMMERCIAL) {
+            ProConnectionStatus(
+                isConnected = isConnected && !isStale,
+                isConnecting = isConnecting,
+                isStale = isStale,
+                transportLabel = transportLabel
+            )
+        }
 
         // Subscription lifecycle card (expiry / renew / support) — commercial customers only
         if (expired || expiringSoon) {
