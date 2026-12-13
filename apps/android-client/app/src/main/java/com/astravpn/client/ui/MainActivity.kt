@@ -1435,7 +1435,11 @@ private fun TunnelDashboardTab(
                         val ping = livePingMs ?: selectedNode?.latencyMs ?: 0
                         "${selectedNode?.name ?: "Сервер"} · $ping мс"
                     }
-                    else -> "Нажмите на сферу, чтобы защититься"
+                    else -> if (BuildConfig.IS_COMMERCIAL) {
+                        "Нажмите на кубик, чтобы защититься"
+                    } else {
+                        "Нажмите на сферу, чтобы защититься"
+                    }
                 },
                 color = if (isError) Color(0xFFFCA5A5) else CyberTextMuted,
                 fontSize = 11.5.sp,

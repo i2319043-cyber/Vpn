@@ -815,8 +815,18 @@ fun CyberPowerOrb(
     // Read progress in composition so every animation frame invalidates the die's Canvas.
     val currentDiceProgress = diceRollProgress.value
 
-    val primaryGlow = if (isConnected) CyberEmeraldBright else CyberCyan
-    val secondaryGlow = if (isConnected) CyberEmerald else CyberBlue
+    // The Pro die stays in one cyan family; connection changes it only by a small
+    // teal shift. Keep the Lab orb's original emerald connected state untouched.
+    val primaryGlow = when {
+        BuildConfig.IS_COMMERCIAL && isConnected -> Color(0xFF2CCFE2)
+        isConnected -> CyberEmeraldBright
+        else -> CyberCyan
+    }
+    val secondaryGlow = when {
+        BuildConfig.IS_COMMERCIAL && isConnected -> Color(0xFF4389EC)
+        isConnected -> CyberEmerald
+        else -> CyberBlue
+    }
     val sphereSpot = if (isConnected) Color(0xFFB9F6DA) else Color(0xFFB6F1FB)
     val sphereMid = if (isConnected) Color(0xFF10B981) else Color(0xFF06B6D4)
     val sphereDeep = if (isConnected) Color(0xFF047857) else Color(0xFF0E7490)
@@ -933,101 +943,143 @@ fun CyberPowerOrb(
             }
         }
 
-        // Sphere body: shadow → radial volume → bottom occlusion → specular → rim light
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(150.dp)
-                .shadow(
-                    elevation = 26.dp,
-                    shape = CircleShape,
-                    clip = false,
-                    ambientColor = sphereMid.copy(alpha = 0.85f),
-                    spotColor = sphereMid
+        if (BuildConfig.IS_COMMERCIAL) {
+            // The glass die is the full Pro button face, not a small icon inside the old orb.
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val pose = interpolateDiceOrientation(
+                    diceFrom.value,
+                    diceTo.value,
+                    currentDiceProgress
                 )
-                .clip(CircleShape)
-                .background(sphereDeep)
-                .drawWithContent {
-                    val w = size.width
-                    val h = size.height
-                    val center = Offset(w / 2f, h / 2f)
-                    val radius = w / 2f
+                drawCyberDice(
+                    rotationX = pose.x,
+                    rotationY = pose.y,
+                    rotationZ = pose.z,
+                    accent = primaryGlow
+                )
+            }
 
-                    // Volumetric base — light source upper-left
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0.00f to sphereSpot,
-                            0.30f to sphereMid,
-                            0.72f to sphereDeep,
-                            1.00f to sphereEdge,
-                            center = Offset(w * 0.34f, h * 0.24f),
-                            radius = w * 1.05f
-                        ),
-                        radius = radius,
-                        center = center
+            // No idle "ПУСК" label. Keep concise status feedback only while active.
+            if (isStale || isConnecting || isConnected) {
+                val statusShape = RoundedCornerShape(12.dp)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 11.dp)
+                        .clip(statusShape)
+                        .background(Color(0xDD071226))
+                        .border(1.dp, primaryGlow.copy(alpha = 0.48f), statusShape)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = when {
+                            isStale -> "НЕТ ОТВЕТА"
+                            isConnecting -> "СВЯЗЬ…"
+                            else -> "ПОДКЛЮЧЕНО"
+                        },
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.8.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
-
-                    // Occlusion at the bottom edge (sells the sphere)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0.00f to Color.Transparent,
-                            0.62f to Color.Transparent,
-                            1.00f to Color.Black.copy(alpha = 0.45f),
-                            center = Offset(w * 0.42f, h * 0.30f),
-                            radius = w * 0.98f
-                        ),
-                        radius = radius,
-                        center = center
-                    )
-
-                    // Specular highlight
-                    drawOval(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.50f + 0.06f * breathe),
-                                Color.White.copy(alpha = 0.10f),
-                                Color.Transparent
-                            ),
-                            center = Offset(w * 0.34f, h * 0.20f),
-                            radius = w * 0.30f
-                        ),
-                        topLeft = Offset(w * 0.10f, h * 0.02f),
-                        size = Size(w * 0.52f, h * 0.34f)
-                    )
-
-                    // Inner rim light
-                    drawCircle(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.55f),
-                                Color.Transparent,
-                                primaryGlow.copy(alpha = 0.55f)
-                            )
-                        ),
-                        radius = radius - 1.dp.toPx(),
-                        center = center,
-                        style = Stroke(width = 1.6.dp.toPx())
-                    )
-
-                    drawContent()
-                }
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (BuildConfig.IS_COMMERCIAL) {
-                    Canvas(modifier = Modifier.size(72.dp)) {
-                        val pose = interpolateDiceOrientation(
-                            diceFrom.value,
-                            diceTo.value,
-                            currentDiceProgress
-                        )
-                        drawCyberDice(
-                            rotationX = pose.x,
-                            rotationY = pose.y,
-                            rotationZ = pose.z,
-                            accent = primaryGlow
+                    if (!isStale) {
+                        Text(
+                            text = transportLabel,
+                            color = Color.White.copy(alpha = 0.76f),
+                            fontSize = 7.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.45.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                } else {
+                }
+            }
+        } else {
+            // Lab/test edition keeps the original glass power orb and layout.
+            // Sphere body: shadow → radial volume → bottom occlusion → specular → rim light
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(150.dp)
+                    .shadow(
+                        elevation = 26.dp,
+                        shape = CircleShape,
+                        clip = false,
+                        ambientColor = sphereMid.copy(alpha = 0.85f),
+                        spotColor = sphereMid
+                    )
+                    .clip(CircleShape)
+                    .background(sphereDeep)
+                    .drawWithContent {
+                        val w = size.width
+                        val h = size.height
+                        val center = Offset(w / 2f, h / 2f)
+                        val radius = w / 2f
+
+                        // Volumetric base — light source upper-left
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0.00f to sphereSpot,
+                                0.30f to sphereMid,
+                                0.72f to sphereDeep,
+                                1.00f to sphereEdge,
+                                center = Offset(w * 0.34f, h * 0.24f),
+                                radius = w * 1.05f
+                            ),
+                            radius = radius,
+                            center = center
+                        )
+
+                        // Occlusion at the bottom edge (sells the sphere)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0.00f to Color.Transparent,
+                                0.62f to Color.Transparent,
+                                1.00f to Color.Black.copy(alpha = 0.45f),
+                                center = Offset(w * 0.42f, h * 0.30f),
+                                radius = w * 0.98f
+                            ),
+                            radius = radius,
+                            center = center
+                        )
+
+                        // Specular highlight
+                        drawOval(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.50f + 0.06f * breathe),
+                                    Color.White.copy(alpha = 0.10f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(w * 0.34f, h * 0.20f),
+                                radius = w * 0.30f
+                            ),
+                            topLeft = Offset(w * 0.10f, h * 0.02f),
+                            size = Size(w * 0.52f, h * 0.34f)
+                        )
+
+                        // Inner rim light
+                        drawCircle(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.55f),
+                                    Color.Transparent,
+                                    primaryGlow.copy(alpha = 0.55f)
+                                )
+                            ),
+                            radius = radius - 1.dp.toPx(),
+                            center = center,
+                            style = Stroke(width = 1.6.dp.toPx())
+                        )
+
+                        drawContent()
+                    }
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     // Keep the Lab/test edition's existing power glyph unchanged.
                     Canvas(modifier = Modifier.size(38.dp)) {
                         val stroke = 3.4.dp.toPx()
@@ -1066,31 +1118,31 @@ fun CyberPowerOrb(
                             cap = StrokeCap.Round
                         )
                     }
+                    Spacer(modifier = Modifier.height(7.dp))
+                    Text(
+                        text = when {
+                            isStale -> "НЕТ ОТВЕТА"
+                            isConnecting -> "СВЯЗЬ…"
+                            isConnected -> "ПОДКЛЮЧЕНО"
+                            else -> "ПУСК"
+                        },
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.4.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = transportLabel,
+                        color = Color.White.copy(alpha = 0.80f),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.6.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
-                Spacer(modifier = Modifier.height(7.dp))
-                Text(
-                    text = when {
-                        isStale -> "НЕТ ОТВЕТА"
-                        isConnecting -> "СВЯЗЬ…"
-                        isConnected -> "ПОДКЛЮЧЕНО"
-                        else -> "ПУСК"
-                    },
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 1.4.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Text(
-                    text = transportLabel,
-                    color = Color.White.copy(alpha = 0.80f),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.6.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
             }
         }
     }
@@ -1336,7 +1388,9 @@ private fun DrawScope.drawCyberDice(
         focalLength = 3.4f
     )
     val center = Offset(size.width / 2f, size.height / 2f)
-    val modelScale = size.minDimension * 0.68f
+    // The projected die nearly fills the 250 dp Pro control instead of sitting
+    // as a small symbol inside a separate orb.
+    val modelScale = size.minDimension * 0.72f
     val haloRadius = size.minDimension * 0.54f
     drawCircle(
         brush = Brush.radialGradient(
@@ -1394,18 +1448,9 @@ private fun DrawScope.drawCyberDice(
         val outerPath = dicePolygon(face.outerPoints)
         val innerPath = dicePolygon(face.innerPoints, cornerRadius = 4.dp.toPx())
         val illumination = ((face.normal.dot(lightDirection) + 1f) / 2f).coerceIn(0f, 1f)
-        val faceNeon = mixDiceColor(
-            when (face.surface.value) {
-                1 -> Color(0xFF42EFFF) // cyan
-                2 -> Color(0xFFFFC36F) // warm amber
-                3 -> Color(0xFF6ADFFF) // ice blue
-                4 -> Color(0xFFFF70C8) // pink
-                5 -> Color(0xFFAA82FF) // violet
-                else -> Color(0xFF74AEFF) // electric blue
-            },
-            accent,
-            0.14f
-        )
+        // Every face shares one dominant glow; the iridescent outline supplies
+        // the restrained cyan-violet-pink accents from the visual reference.
+        val faceNeon = accent
         val glassHighlight = Color(0xFF142341).copy(alpha = 0.24f + illumination * 0.08f)
         val glassMid = mixDiceColor(
             Color(0xFF08152D).copy(alpha = 0.28f),
@@ -1458,12 +1503,7 @@ private fun DrawScope.drawCyberDice(
             val pip = projectDicePoint(world, camera, center, modelScale)
             val radius = (pipRadiusBase * camera.focalLength / pip.depth)
                 .coerceIn(2.dp.toPx(), 3.8.dp.toPx())
-            val pipNeon = when {
-                face.surface.value == 1 -> faceNeon
-                pipX < -0.05f -> mixDiceColor(faceNeon, Color(0xFF50EFFF), 0.38f)
-                pipX > 0.05f -> mixDiceColor(faceNeon, Color(0xFFAE79FF), 0.38f)
-                else -> mixDiceColor(faceNeon, Color(0xFFFF70C8), 0.38f)
-            }
+            val pipNeon = accent
             val ringRadius = radius * 0.88f
             drawCircle(
                 brush = Brush.radialGradient(
@@ -1472,11 +1512,6 @@ private fun DrawScope.drawCyberDice(
                     radius = ringRadius * 2.7f
                 ),
                 radius = ringRadius * 2.7f,
-                center = pip.position
-            )
-            drawCircle(
-                color = Color(0xFF050D1B).copy(alpha = 0.64f),
-                radius = ringRadius * 0.92f,
                 center = pip.position
             )
             drawCircle(
