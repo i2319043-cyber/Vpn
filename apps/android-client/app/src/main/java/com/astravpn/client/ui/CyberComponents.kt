@@ -1014,7 +1014,7 @@ fun CyberPowerOrb(
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 if (BuildConfig.IS_COMMERCIAL) {
-                    Canvas(modifier = Modifier.size(64.dp)) {
+                    Canvas(modifier = Modifier.size(72.dp)) {
                         val pose = interpolateDiceOrientation(
                             diceFrom.value,
                             diceTo.value,
@@ -1382,50 +1382,73 @@ private fun DrawScope.drawCyberDice(
     }.sortedByDescending { it.depth }
 
     val lightDirection = DiceVector3(-0.42f, 0.72f, 1f).normalized()
-    val pipRadiusBase = size.minDimension * 0.038f
+    val pipRadiusBase = size.minDimension * 0.037f
+    val neonEdgeColors = listOf(
+        Color(0xFF50F2FF),
+        Color(0xFF8F7BFF),
+        Color(0xFFFF74C8),
+        Color(0xFFFFC879)
+    )
 
     faces.forEach { face ->
         val outerPath = dicePolygon(face.outerPoints)
-        val innerPath = dicePolygon(face.innerPoints, cornerRadius = 3.dp.toPx())
+        val innerPath = dicePolygon(face.innerPoints, cornerRadius = 4.dp.toPx())
         val illumination = ((face.normal.dot(lightDirection) + 1f) / 2f).coerceIn(0f, 1f)
-        val faceHighlight = mixDiceColor(
-            Color(0xFF12394F), accent, 0.16f + illumination * 0.20f
+        val faceNeon = mixDiceColor(
+            when (face.surface.value) {
+                1 -> Color(0xFF42EFFF) // cyan
+                2 -> Color(0xFFFFC36F) // warm amber
+                3 -> Color(0xFF6ADFFF) // ice blue
+                4 -> Color(0xFFFF70C8) // pink
+                5 -> Color(0xFFAA82FF) // violet
+                else -> Color(0xFF74AEFF) // electric blue
+            },
+            accent,
+            0.14f
         )
-        val faceMid = mixDiceColor(
-            Color(0xFF0A263B), accent, 0.08f + illumination * 0.12f
+        val glassHighlight = Color(0xFF142341).copy(alpha = 0.24f + illumination * 0.08f)
+        val glassMid = mixDiceColor(
+            Color(0xFF08152D).copy(alpha = 0.28f),
+            faceNeon.copy(alpha = 0.34f),
+            0.28f + illumination * 0.12f
         )
-        val faceShadow = mixDiceColor(Color(0xFF061421), accent, 0.045f)
+        val glassShadow = Color(0xFF080E22).copy(alpha = 0.34f)
+        val edgeBrush = Brush.linearGradient(
+            colors = neonEdgeColors.map { mixDiceColor(it, faceNeon, 0.18f) },
+            start = face.outerPoints[3],
+            end = face.outerPoints[1]
+        )
 
-        // Deep glass facets, soft bevels and a thin colored rim match the orb's OLED palette.
-        drawPath(outerPath, color = Color(0xFF04111E).copy(alpha = 0.96f))
+        // Smoked, translucent glass with rounded inset panels and an iridescent neon rim.
+        drawPath(outerPath, color = Color(0xFF08152B).copy(alpha = 0.22f))
         drawPath(
             path = innerPath,
             brush = Brush.linearGradient(
-                colors = listOf(faceHighlight, faceMid, faceShadow),
+                colors = listOf(faceNeon.copy(alpha = 0.20f), glassHighlight, glassMid, glassShadow),
                 start = face.innerPoints[3],
                 end = face.innerPoints[1]
             )
         )
         drawPath(
             path = outerPath,
-            color = accent.copy(alpha = 0.18f),
-            style = Stroke(width = 2.4.dp.toPx(), join = StrokeJoin.Round)
+            color = faceNeon.copy(alpha = 0.16f),
+            style = Stroke(width = 4.0.dp.toPx(), join = StrokeJoin.Round)
         )
         drawPath(
             path = outerPath,
-            color = accent.copy(alpha = 0.78f),
-            style = Stroke(width = 1.0.dp.toPx(), join = StrokeJoin.Round)
+            brush = edgeBrush,
+            style = Stroke(width = 1.35.dp.toPx(), join = StrokeJoin.Round)
         )
         drawPath(
             path = innerPath,
-            color = Color.White.copy(alpha = 0.11f),
-            style = Stroke(width = 0.55.dp.toPx(), join = StrokeJoin.Round)
+            color = Color.White.copy(alpha = 0.18f),
+            style = Stroke(width = 0.65.dp.toPx(), join = StrokeJoin.Round)
         )
         drawLine(
-            color = Color.White.copy(alpha = 0.24f),
+            color = Color.White.copy(alpha = 0.34f),
             start = face.innerPoints[2],
             end = face.innerPoints[3],
-            strokeWidth = 0.65.dp.toPx(),
+            strokeWidth = 0.7.dp.toPx(),
             cap = StrokeCap.Round
         )
 
@@ -1435,25 +1458,38 @@ private fun DrawScope.drawCyberDice(
             val pip = projectDicePoint(world, camera, center, modelScale)
             val radius = (pipRadiusBase * camera.focalLength / pip.depth)
                 .coerceIn(2.dp.toPx(), 3.8.dp.toPx())
+            val pipNeon = when {
+                face.surface.value == 1 -> faceNeon
+                pipX < -0.05f -> mixDiceColor(faceNeon, Color(0xFF50EFFF), 0.38f)
+                pipX > 0.05f -> mixDiceColor(faceNeon, Color(0xFFAE79FF), 0.38f)
+                else -> mixDiceColor(faceNeon, Color(0xFFFF70C8), 0.38f)
+            }
+            val ringRadius = radius * 0.88f
             drawCircle(
-                color = accent.copy(alpha = 0.13f),
-                radius = radius * 2.0f,
+                brush = Brush.radialGradient(
+                    colors = listOf(pipNeon.copy(alpha = 0.28f), Color.Transparent),
+                    center = pip.position,
+                    radius = ringRadius * 2.7f
+                ),
+                radius = ringRadius * 2.7f,
                 center = pip.position
             )
             drawCircle(
-                color = Color(0xFF020B14).copy(alpha = 0.45f),
-                radius = radius * 0.98f,
-                center = Offset(pip.position.x, pip.position.y + radius * 0.18f)
-            )
-            drawCircle(
-                color = Color(0xFFE9FCFF),
-                radius = radius * 0.76f,
+                color = Color(0xFF050D1B).copy(alpha = 0.64f),
+                radius = ringRadius * 0.92f,
                 center = pip.position
             )
             drawCircle(
-                color = accent.copy(alpha = 0.82f),
-                radius = radius * 0.31f,
-                center = pip.position
+                color = pipNeon.copy(alpha = 0.96f),
+                radius = ringRadius,
+                center = pip.position,
+                style = Stroke(width = 1.15.dp.toPx())
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.68f),
+                radius = ringRadius * 0.76f,
+                center = pip.position,
+                style = Stroke(width = 0.45.dp.toPx())
             )
         }
     }

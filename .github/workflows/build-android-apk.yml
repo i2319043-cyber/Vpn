@@ -292,10 +292,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.12 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.13 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=48]
+            [versionCode=49]
             [adminVersionCode=8]
+
+            ## 2.10.13 — кубик в стиле неонового стекла
+            - Оформление приближено к референсу: дымчатый прозрачный корпус, округлённые панели и переливающаяся цианово-фиолетово-розовая окантовка.
+            - Классические точки 1–6 заменены на светящиеся кольца с мягким ореолом; грани остаются объёмными и вращаются с плавным замедлением.
 
             ## 2.10.12 — более мягкий стеклянный кубик AstraVPN Pro
             - Кубик стал компактнее и темнее, с округлёнными стеклянными гранями, циановым свечением и точками в стиле OLED-интерфейса.
