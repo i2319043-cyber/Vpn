@@ -292,13 +292,13 @@ jobs:
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: pro-preview-2.10.16
+          tag_name: pro-preview-2.10.17
           target_commitish: ${{ github.sha }}
-          name: "AstraVPN Pro 2.10.16 — visual preview"
+          name: "AstraVPN Pro 2.10.17 — visual preview"
           prerelease: true
           body: |
             Test-only APK for visual review; not the current production release.
-            [versionCode=52]
+            [versionCode=53]
           files: AstraVPN-Commercial.apk
           fail_on_unmatched_files: true
 
@@ -307,10 +307,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.16 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.17 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=52]
+            [versionCode=53]
             [adminVersionCode=8]
+
+            ## 2.10.17 — разное направление точек на гранях кубика
+            - Две точки на грани «2» расположены по диагонали, противоположной трём точкам грани «3», чтобы видимые грани не выглядели параллельными.
+            - Масштаб кубика, область нажатия, цвета статусов и мгновенное переключение VPN сохранены.
 
             ## 2.10.16 — читаемые настройки и меню
             - Стеклянные полупрозрачные карточки заменены непрозрачными панелями по всем разделам интерфейса.

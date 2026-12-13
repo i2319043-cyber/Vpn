@@ -1352,7 +1352,9 @@ private fun dicePipPositions(value: Int): List<Pair<Float, Float>> {
     val center = 0f to 0f
     return when (value) {
         1 -> listOf(center)
-        2 -> listOf(upperLeft, lowerRight)
+        // Mirror the 2-pip diagonal so, on the visible adjacent faces, 2 and 3
+        // read in different directions instead of forming parallel rows.
+        2 -> listOf(upperRight, lowerLeft)
         3 -> listOf(upperLeft, center, lowerRight)
         4 -> listOf(upperLeft, upperRight, lowerLeft, lowerRight)
         5 -> listOf(upperLeft, upperRight, center, lowerLeft, lowerRight)
