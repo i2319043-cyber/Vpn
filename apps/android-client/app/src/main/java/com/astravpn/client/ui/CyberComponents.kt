@@ -1251,26 +1251,25 @@ private data class RenderedDiceFace(
     val innerPoints: List<Offset>
 )
 
-private fun rotateDiceVector(
-    vector: DiceVector3,
-    rotationX: Float,
-    rotationY: Float,
-    rotationZ: Float
-): DiceVector3 {
-    val zRadians = Math.toRadians(rotationZ.toDouble())
-    val xAfterZ = vector.x * cos(zRadians).toFloat() - vector.y * sin(zRadians).toFloat()
-    val yAfterZ = vector.x * sin(zRadians).toFloat() + vector.y * cos(zRadians).toFloat()
+private class DiceRotation(rotationX: Float, rotationY: Float, rotationZ: Float) {
+    private val cosX = cos(Math.toRadians(rotationX.toDouble())).toFloat()
+    private val sinX = sin(Math.toRadians(rotationX.toDouble())).toFloat()
+    private val cosY = cos(Math.toRadians(rotationY.toDouble())).toFloat()
+    private val sinY = sin(Math.toRadians(rotationY.toDouble())).toFloat()
+    private val cosZ = cos(Math.toRadians(rotationZ.toDouble())).toFloat()
+    private val sinZ = sin(Math.toRadians(rotationZ.toDouble())).toFloat()
 
-    val xRadians = Math.toRadians(rotationX.toDouble())
-    val yAfterX = yAfterZ * cos(xRadians).toFloat() - vector.z * sin(xRadians).toFloat()
-    val zAfterX = yAfterZ * sin(xRadians).toFloat() + vector.z * cos(xRadians).toFloat()
-
-    val yRadians = Math.toRadians(rotationY.toDouble())
-    return DiceVector3(
-        x = xAfterZ * cos(yRadians).toFloat() + zAfterX * sin(yRadians).toFloat(),
-        y = yAfterX,
-        z = -xAfterZ * sin(yRadians).toFloat() + zAfterX * cos(yRadians).toFloat()
-    )
+    fun apply(vector: DiceVector3): DiceVector3 {
+        val xAfterZ = vector.x * cosZ - vector.y * sinZ
+        val yAfterZ = vector.x * sinZ + vector.y * cosZ
+        val yAfterX = yAfterZ * cosX - vector.z * sinX
+        val zAfterX = yAfterZ * sinX + vector.z * cosX
+        return DiceVector3(
+            x = xAfterZ * cosY + zAfterX * sinY,
+            y = yAfterX,
+            z = -xAfterZ * sinY + zAfterX * cosY
+        )
+    }
 }
 
 private fun pointOnDiceFace(
@@ -1380,6 +1379,22 @@ private fun dicePipPositions(value: Int): List<Pair<Float, Float>> {
     }
 }
 
+private val diceNeonPalette = listOf(
+    Color(0xFF54F2FF), // cyan
+    Color(0xFFFF67D4), // magenta
+    Color(0xFFB48AFF), // violet
+    Color(0xFFFFC46B), // amber
+    Color(0xFF61F1C5), // mint
+    Color(0xFF719BFF)  // electric blue
+)
+
+private const val DICE_RING_SEGMENTS = 32
+private const val DICE_PIP_RING_RADIUS = 0.084f
+private val diceRingUnitPoints = List(DICE_RING_SEGMENTS) { index ->
+    val angle = Math.PI * 2.0 * index / DICE_RING_SEGMENTS
+    Offset(cos(angle).toFloat(), sin(angle).toFloat())
+}
+
 private fun mixDiceColor(start: Color, end: Color, fraction: Float): Color {
     val amount = fraction.coerceIn(0f, 1f)
     return Color(
@@ -1388,6 +1403,41 @@ private fun mixDiceColor(start: Color, end: Color, fraction: Float): Color {
         blue = start.blue + (end.blue - start.blue) * amount,
         alpha = start.alpha + (end.alpha - start.alpha) * amount
     )
+}
+
+private fun projectDiceFaceRing(
+    surface: DiceFaceSurface,
+    centerX: Float,
+    centerY: Float,
+    radius: Float,
+    normalOffset: Float,
+    rotation: DiceRotation,
+    camera: DiceCamera,
+    screenCenter: Offset,
+    modelScale: Float
+): Path {
+    val path = Path()
+    diceRingUnitPoints.forEachIndexed { index, unitPoint ->
+        val localPoint = pointOnDiceFace(
+            surface = surface,
+            x = centerX + unitPoint.x * radius,
+            y = centerY + unitPoint.y * radius,
+            normalOffset = normalOffset
+        )
+        val projected = projectDicePoint(
+            rotation.apply(localPoint),
+            camera,
+            screenCenter,
+            modelScale
+        ).position
+        if (index == 0) {
+            path.moveTo(projected.x, projected.y)
+        } else {
+            path.lineTo(projected.x, projected.y)
+        }
+    }
+    path.close()
+    return path
 }
 
 private fun DrawScope.drawCyberDice(
@@ -1415,15 +1465,16 @@ private fun DrawScope.drawCyberDice(
     // Projection geometry is independent from the 250 dp hit target; the caller
     // applies the requested 70% visual scale to the completed die.
     val modelScale = size.minDimension * 0.58f
+    val rotation = DiceRotation(rotationX, rotationY, rotationZ)
 
     val faces = classicDiceSurfaces.mapNotNull { surface ->
-        val worldNormal = rotateDiceVector(surface.normal, rotationX, rotationY, rotationZ)
-        val worldCenter = rotateDiceVector(surface.normal * 0.5f, rotationX, rotationY, rotationZ)
+        val worldNormal = rotation.apply(surface.normal)
+        val worldCenter = rotation.apply(surface.normal * 0.5f)
         if (worldNormal.dot(cameraPosition - worldCenter) <= 0.01f) return@mapNotNull null
 
         fun projectLocal(x: Float, y: Float, normalOffset: Float): Offset {
             val local = pointOnDiceFace(surface, x, y, normalOffset)
-            val world = rotateDiceVector(local, rotationX, rotationY, rotationZ)
+            val world = rotation.apply(local)
             return projectDicePoint(world, camera, center, modelScale).position
         }
 
@@ -1450,13 +1501,7 @@ private fun DrawScope.drawCyberDice(
     }.sortedByDescending { it.depth }
 
     val lightDirection = DiceVector3(-0.42f, 0.72f, 1f).normalized()
-    val pipRadiusBase = size.minDimension * 0.055f
-    val neonEdgeColors = listOf(
-        Color(0xFF50F2FF),
-        Color(0xFF8F7BFF),
-        Color(0xFFFF74C8),
-        Color(0xFFFFC879)
-    )
+    val neonEdgeColors = diceNeonPalette
 
     faces.forEach { face ->
         val outerPath = dicePolygon(
@@ -1468,9 +1513,10 @@ private fun DrawScope.drawCyberDice(
             cornerRadius = size.minDimension * 0.06f
         )
         val illumination = ((face.normal.dot(lightDirection) + 1f) / 2f).coerceIn(0f, 1f)
-        // Every face shares one dominant glow; the iridescent outline supplies
-        // the restrained cyan-violet-pink accents from the visual reference.
-        val faceNeon = accent
+        // Give each numbered face its own neon hue while retaining a subtle
+        // connection-state tint from the existing accent color.
+        val faceHue = diceNeonPalette[(face.surface.value - 1) % diceNeonPalette.size]
+        val faceNeon = mixDiceColor(faceHue, accent, if (isConnected) 0.14f else 0.05f)
         val glassHighlight = Color(0xFF142341).copy(alpha = 0.24f + illumination * 0.08f)
         val glassMid = mixDiceColor(
             Color(0xFF08152D).copy(alpha = 0.28f),
@@ -1478,7 +1524,7 @@ private fun DrawScope.drawCyberDice(
             0.28f + illumination * 0.12f
         )
         val glassShadow = Color(0xFF080E22).copy(alpha = 0.34f)
-        val edgeAccentAmount = if (isConnected) 0.68f else 0.18f
+        val edgeAccentAmount = if (isConnected) 0.22f else 0.06f
         val edgeBrush = Brush.linearGradient(
             colors = neonEdgeColors.map { mixDiceColor(it, faceNeon, edgeAccentAmount) },
             start = face.outerPoints[3],
@@ -1519,41 +1565,71 @@ private fun DrawScope.drawCyberDice(
         )
     }
 
-    // Paint the complete dot patterns only after every glass face. Without this
-    // second pass, adjacent translucent panels cover pips near shared cube edges.
+    // Paint the complete dot patterns only after every glass face. Each ring's
+    // contour is sampled in face-local coordinates and perspective-projected,
+    // so its ellipse, tilt and foreshortening follow the surface beneath it.
     faces.forEach { face ->
         val innerPath = dicePolygon(
             face.innerPoints,
             cornerRadius = size.minDimension * 0.06f
         )
         clipPath(innerPath) {
-            dicePipPositions(face.surface.value).forEach { (pipX, pipY) ->
-                val local = pointOnDiceFace(face.surface, pipX, pipY, normalOffset = 0.508f)
-                val world = rotateDiceVector(local, rotationX, rotationY, rotationZ)
-                val pip = projectDicePoint(world, camera, center, modelScale)
-                val radius = (pipRadiusBase * camera.focalLength / pip.depth)
-                    .coerceIn(5.dp.toPx(), 10.dp.toPx())
-                val ringRadius = radius * 0.88f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(accent.copy(alpha = 0.28f), Color.Transparent),
-                        center = pip.position,
-                        radius = ringRadius * 2.7f
-                    ),
-                    radius = ringRadius * 2.7f,
-                    center = pip.position
+            dicePipPositions(face.surface.value).forEachIndexed { pipIndex, (pipX, pipY) ->
+                val paletteIndex = (face.surface.value - 1 + pipIndex) % diceNeonPalette.size
+                val pipColor = mixDiceColor(
+                    diceNeonPalette[paletteIndex],
+                    accent,
+                    if (isConnected) 0.08f else 0.04f
                 )
-                drawCircle(
-                    color = accent.copy(alpha = 0.96f),
-                    radius = ringRadius,
-                    center = pip.position,
-                    style = Stroke(width = 1.45.dp.toPx())
+                val ringPath = projectDiceFaceRing(
+                    surface = face.surface,
+                    centerX = pipX,
+                    centerY = pipY,
+                    radius = DICE_PIP_RING_RADIUS,
+                    normalOffset = 0.508f,
+                    rotation = rotation,
+                    camera = camera,
+                    screenCenter = center,
+                    modelScale = modelScale
                 )
-                drawCircle(
+                val innerRingPath = projectDiceFaceRing(
+                    surface = face.surface,
+                    centerX = pipX,
+                    centerY = pipY,
+                    radius = DICE_PIP_RING_RADIUS * 0.74f,
+                    normalOffset = 0.508f,
+                    rotation = rotation,
+                    camera = camera,
+                    screenCenter = center,
+                    modelScale = modelScale
+                )
+
+                drawPath(
+                    path = ringPath,
+                    color = pipColor.copy(alpha = if (isConnected) 0.30f else 0.22f),
+                    style = Stroke(
+                        width = 5.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+                drawPath(
+                    path = ringPath,
+                    color = pipColor.copy(alpha = 0.98f),
+                    style = Stroke(
+                        width = 1.45.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+                drawPath(
+                    path = innerRingPath,
                     color = Color.White.copy(alpha = 0.68f),
-                    radius = ringRadius * 0.76f,
-                    center = pip.position,
-                    style = Stroke(width = 0.6.dp.toPx())
+                    style = Stroke(
+                        width = 0.6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
                 )
             }
         }

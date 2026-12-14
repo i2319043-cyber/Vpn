@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
@@ -80,8 +81,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.net.URL
+import javax.net.ssl.SSLException
 
 class MainActivity : ComponentActivity() {
 
@@ -190,6 +197,26 @@ private fun probeHttpStatus(url: String): Int {
     }
 }
 
+private fun Throwable.isTransientNetworkFailure(): Boolean {
+    var current: Throwable? = this
+    var depth = 0
+    while (current != null && depth++ < 8) {
+        val cause = current
+        when (cause) {
+            is SocketTimeoutException,
+            is ConnectException,
+            is NoRouteToHostException,
+            is SocketException,
+            is UnknownHostException -> return true
+            is SSLException -> if (cause.message.orEmpty().contains("timed out", ignoreCase = true)) {
+                return true
+            }
+        }
+        current = cause.cause
+    }
+    return false
+}
+
 private enum class BottomTab(val title: String, val icon: AstraIconKind) {
     TUNNEL("Туннель", AstraIconKind.BOLT),
     LOCATIONS("Локации", AstraIconKind.GLOBE),
@@ -267,6 +294,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     var showSettings by remember { mutableStateOf(false) }
     var showLegalGlobal by remember { mutableStateOf(false) }
     var isSyncingSub by remember { mutableStateOf(false) }
+    var retrySubscriptionAfterNetworkRestore by remember { mutableStateOf(false) }
     var isWaitingForGithubServer by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var showBootSplash by remember { mutableStateOf(true) }
@@ -315,6 +343,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     }
 
     suspend fun syncSubscription(url: String, tok: String, switchToTunnelTab: Boolean = false) {
+        retrySubscriptionAfterNetworkRestore = false
         if (tok.isBlank()) {
             DiagnosticLog.record(context, "subscription.sync.skipped", "reason" to "token_missing")
             return
@@ -388,16 +417,110 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 if (switchToTunnelTab) currentTab = BottomTab.TUNNEL
             }
             .onFailure { err ->
+                retrySubscriptionAfterNetworkRestore = err.isTransientNetworkFailure()
                 DiagnosticLog.record(
                     context,
                     "subscription.sync.failed",
                     "host" to DiagnosticLog.host(url),
-                    "error_type" to err.javaClass.simpleName
+                    "error_type" to err.javaClass.simpleName,
+                    "network_retry_armed" to retrySubscriptionAfterNetworkRestore
                 )
-                statusBanner = "Ошибка подписки: ${err.message}"
+                statusBanner = if (retrySubscriptionAfterNetworkRestore) {
+                    "Сеть временно не отвечает. Повторим проверку после восстановления связи."
+                } else {
+                    "Ошибка подписки: ${err.message}"
+                }
                 updateCheckStatus = "Проверка не удалась: ${friendlyTunnelError(err.message.orEmpty())}"
             }
         isSyncingSub = false
+    }
+
+    // A one-off LTE route/TLS failure is not a bad subscription. Keep the cached manifest,
+    // then retry the request when Android reports a newly restored, validated default network.
+    // Android does not let ordinary apps toggle mobile data/airplane mode themselves.
+    DisposableEffect(retrySubscriptionAfterNetworkRestore, controlPlaneUrl, subToken) {
+        if (!retrySubscriptionAfterNetworkRestore || subToken.isBlank() ||
+            subToken.startsWith("astra://") || controlPlaneUrl.isBlank()
+        ) {
+            onDispose {}
+        } else {
+            val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (manager == null) {
+                onDispose {}
+            } else {
+                val networkAtFailure = manager.activeNetwork
+                val networkWasValidated = networkAtFailure?.let {
+                    manager.getNetworkCapabilities(it)
+                        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                } == true
+                var retryScheduled = false
+
+                fun retryWhenReady(network: Network, capabilities: NetworkCapabilities) {
+                    val networkChanged = network != networkAtFailure
+                    val becameValidated = network == networkAtFailure && !networkWasValidated &&
+                        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    if ((!networkChanged && !becameValidated) || retryScheduled ||
+                        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    ) return
+
+                    retryScheduled = true
+                    scope.launch {
+                        delay(1_000)
+                        val activeNetwork = manager.activeNetwork
+                        val activeCapabilities = activeNetwork?.let { manager.getNetworkCapabilities(it) }
+                        if (activeCapabilities == null ||
+                            !activeCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                            !retrySubscriptionAfterNetworkRestore || isSyncingSub || subToken.isBlank()
+                        ) {
+                            retryScheduled = false
+                            return@launch
+                        }
+                        val transport = when {
+                            activeCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                            activeCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                            else -> "other"
+                        }
+                        DiagnosticLog.record(
+                            context,
+                            "subscription.sync.retry_after_network_restore",
+                            "host" to DiagnosticLog.host(controlPlaneUrl),
+                            "transport" to transport
+                        )
+                        syncSubscription(controlPlaneUrl, subToken)
+                    }
+                }
+
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        manager.getNetworkCapabilities(network)?.let {
+                            retryWhenReady(network, it)
+                        }
+                    }
+
+                    override fun onCapabilitiesChanged(
+                        network: Network,
+                        networkCapabilities: NetworkCapabilities
+                    ) {
+                        retryWhenReady(network, networkCapabilities)
+                    }
+                }
+                val registration = runCatching { manager.registerDefaultNetworkCallback(callback) }
+                registration.exceptionOrNull()?.let { error ->
+                    DiagnosticLog.record(
+                        context,
+                        "subscription.sync.network_monitor_failed",
+                        "error_type" to error.javaClass.simpleName
+                    )
+                }
+
+                onDispose {
+                    if (registration.isSuccess) {
+                        runCatching { manager.unregisterNetworkCallback(callback) }
+                    }
+                }
+            }
+        }
     }
 
     fun startConnectionDiagnostics() {

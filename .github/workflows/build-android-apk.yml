@@ -298,7 +298,7 @@ jobs:
           prerelease: true
           body: |
             Test-only APK for visual review; not the current production release.
-            [versionCode=57]
+            [versionCode=58]
           files: AstraVPN-Commercial.apk
           fail_on_unmatched_files: true
 
@@ -307,9 +307,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.21 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.22 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=57]
+            [versionCode=58]
             [adminVersionCode=8]
 
             ## 2.10.21 — исправлена ложная ошибка диагностики локации
