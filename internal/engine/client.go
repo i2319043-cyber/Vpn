@@ -55,10 +55,12 @@ type Client struct {
 	mtu             uint16
 	cipher          *crypto.CipherSession
 
-	rxBytes    atomic.Uint64
-	txBytes    atomic.Uint64
-	lastPongNs atomic.Int64
-	wsConn     *wsBinaryConn
+	rxBytes                atomic.Uint64
+	txBytes                atomic.Uint64
+	lastPongNs             atomic.Int64
+	lastKeepaliveSentNs    atomic.Int64
+	lastKeepaliveRTTMillis atomic.Int64
+	wsConn                 *wsBinaryConn
 
 	// deadCh fires exactly once when the tunnel is declared dead: the read loop hit an
 	// unrecoverable transport error, the server sent an authenticated disconnect, or no
@@ -1030,10 +1032,12 @@ func (c *Client) processInboundWire(raw []byte) {
 		return
 	}
 	c.rxBytes.Add(uint64(len(raw)))
-	c.lastPongNs.Store(time.Now().UnixNano())
+	receivedAt := time.Now()
+	c.lastPongNs.Store(receivedAt.UnixNano())
 
 	switch hdr.Type {
 	case protocol.PacketKeepalive:
+		c.recordKeepalivePong(receivedAt)
 		return
 	case protocol.PacketDisconnect:
 		// The server may revoke a session (for example, after expiry or quota enforcement).
@@ -1161,6 +1165,28 @@ func (c *Client) LastPong() time.Time {
 	return time.Unix(0, ns)
 }
 
+// PingRTTMillis returns the latest round-trip time of an authenticated tunnel keepalive.
+// Zero means no keepalive reply has been measured in this session yet.
+func (c *Client) PingRTTMillis() int64 {
+	return c.lastKeepaliveRTTMillis.Load()
+}
+
+func (c *Client) recordKeepalivePong(receivedAt time.Time) {
+	sentAt := c.lastKeepaliveSentNs.Swap(0)
+	if sentAt == 0 {
+		return
+	}
+	elapsed := receivedAt.UnixNano() - sentAt
+	if elapsed <= 0 {
+		return
+	}
+	millis := elapsed / int64(time.Millisecond)
+	if millis < 1 {
+		millis = 1
+	}
+	c.lastKeepaliveRTTMillis.Store(millis)
+}
+
 func (c *Client) tunReadLoop() {
 	defer c.wg.Done()
 	dev := c.currentTUN()
@@ -1256,6 +1282,16 @@ func (c *Client) sendControlPacket(pktType byte) error {
 	return c.writeOutboundWire(wire)
 }
 
+func (c *Client) sendKeepalivePing() error {
+	sentAt := time.Now().UnixNano()
+	c.lastKeepaliveSentNs.Store(sentAt)
+	if err := c.sendControlPacket(protocol.PacketKeepalive); err != nil {
+		c.lastKeepaliveSentNs.CompareAndSwap(sentAt, 0)
+		return err
+	}
+	return nil
+}
+
 func (c *Client) keepaliveLoop() {
 	defer c.wg.Done()
 	ticker := time.NewTicker(keepaliveInterval)
@@ -1289,7 +1325,7 @@ func (c *Client) keepaliveLoop() {
 					return
 				}
 			}
-			if err := c.sendControlPacket(protocol.PacketKeepalive); err != nil {
+			if err := c.sendKeepalivePing(); err != nil {
 				select {
 				case <-c.stopCh:
 					return

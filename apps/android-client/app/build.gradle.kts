@@ -11,8 +11,8 @@ android {
         minSdk = 26
         targetSdk = 34
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 60
-        versionName = "2.10.24"
+        versionCode = 61
+        versionName = "2.10.25"
         // CI-only test builds may vary the displayed name, but must keep the production
         // versionCode so a later official APK can always replace the test APK.
         System.getenv("ASTRA_TEST_VERSION_NAME")?.takeIf { it.isNotBlank() }?.let { versionName = it }

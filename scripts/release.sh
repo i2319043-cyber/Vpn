@@ -10,22 +10,18 @@ set -euo pipefail
 #
 # Что делает:
 #   1. Проверяет, что номер версии не меньше уже выпущенного
-#   2. Поднимает versionCode/versionName в ОДНОМ месте каждого файла:
-#        apps/android-client/app/build.gradle.kts   (клиент)
-#        internal/store/store.go                    (что панель объявляет клиенту)
-#   3. Коммитит и пушит — GitHub Actions собирает и публикует APK
-#   4. Ждёт CI и автоматическую публикацию на настроенный VPS
-#   5. Если VPS job пропущен, сохраняет ручную публикацию как резервный путь
-#   6. Проверяет, что панель объявляет новый номер
+#   2. Поднимает versionCode/versionName в двух файлах клиента и панели
+#   3. Коммитит и пушит в текущую ветку — GitHub Actions собирает и публикует APK
+#   4. Ждёт подтверждения сборки и публикации APK
+#   5. НЕ обновляет VPS: выпуск APK и обновление production-сервера разделены
 #
 # Почему это существует: номер версии живёт в двух местах, и раньше они
 # разъезжались молча. Панель говорила «новее нет», телефон не обновлялся, и
 # поломка выглядела как «обновления перестали приходить». Здесь один источник
 # правды — аргумент командной строки — и проверка в конце.
 #
-# Можно запускать на сервере или машине разработчика. GitHub Actions автоматически
-# деплоит настроенную production-ветку на VPS после успешной сборки; если job пропущен
-# (например, для другой ветки), скрипт оставляет ручной резервный путь.
+# VPS обновляется вручную отдельной подтверждённой командой; этот скрипт никогда
+# не подключается к production-серверу и не запускает auto-update.sh.
 # ==============================================================================
 
 INSTALL_DIR="${ASTRAVPN_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -234,11 +230,11 @@ fi
 echo "  [✓] отправлено — GitHub Actions собирает APK"
 
 # ---------------------------------------------------------------- ожидание CI
+# GitHub Actions собирает APK и публикует release; VPS намеренно не является частью job.
 echo
-echo "==> Ожидание сборки APK (до 15 минут)..."
+echo "==> Ожидание сборки и публикации APK (до 15 минут)..."
 CI_OK=0
 RUN_ID=""
-DEPLOY_RESULT=""
 RELEASE_SHA="$(git rev-parse HEAD)"
 for i in $(seq 1 90); do
   sleep 10
@@ -254,16 +250,9 @@ for i in $(seq 1 90); do
       --jq '.jobs[] | select(.name|test("Compile")) | .conclusion' 2>/dev/null || true)"
     if [[ "${BUILD_RESULT}" == "success" ]]; then
       CI_OK=1
-      DEPLOY_RESULT="$(gh run view "${RUN_ID}" --json jobs \
-        --jq '.jobs[] | select(.name == "Deploy release to VPS") | .conclusion' 2>/dev/null || true)"
-      echo "  [✓] APK собран (run ${RUN_ID})"
-      case "${DEPLOY_RESULT}" in
-        success) echo "  [✓] VPS обновлён автоматически; health-check пройден" ;;
-        failure|cancelled|timed_out) echo "  [✗] автоматическая публикация на VPS завершилась ошибкой (${DEPLOY_RESULT})" ;;
-      esac
+      echo "  [✓] APK собран и опубликован в GitHub Releases (run ${RUN_ID})"
     else
-      echo "  [✗] сборка APK не удалась — версия в репозитории уже поднята."
-      echo "      Исправьте ошибку и запустите сборку повторно, номер менять не нужно."
+      echo "  [✗] сборка/публикация APK не удалась (run ${RUN_ID})"
     fi
     break
   fi
@@ -271,57 +260,16 @@ done
 
 if [[ "${CI_OK}" -ne 1 ]]; then
   echo
-  echo "  [!] версия ${NEW_VERSION} закоммичена, но APK ещё не подтверждён."
-  echo "      Проверить:  gh run list --limit 3"
-  echo "      После исправления сборки ручной деплой:"
-  echo "        sudo ${INSTALL_DIR}/scripts/auto-update.sh --force --require-apk --branch ${BRANCH}"
+  echo "  [!] версия ${NEW_VERSION} закоммичена, но публикация APK не подтверждена."
+  echo "      Проверить: gh run list --limit 3"
+  echo "      VPS не обновлялся. Не запускайте updater, пока APK не опубликован."
   exit 4
 fi
 
-if [[ "${DEPLOY_RESULT}" == "success" ]]; then
-  echo
-  echo "==> Релиз ${NEW_VERSION} автоматически опубликован на VPS и проверен."
-  echo "    Дополнительный ручной перезапуск не требуется."
-  exit 0
-fi
-if [[ "${DEPLOY_RESULT}" != "skipped" ]]; then
-  echo
-  echo "  [✗] GitHub Actions не подтвердил публикацию на VPS (${DEPLOY_RESULT:-статус неизвестен})."
-  echo "      Health-check мог инициировать откат. Проверьте: gh run view ${RUN_ID}"
-  echo "      После разбора причины вручную: sudo ${INSTALL_DIR}/scripts/auto-update.sh --force --require-apk --branch ${BRANCH}"
-  echo "      Автоматический повтор не выполняю, чтобы не перекрыть состояние предыдущего деплоя."
-  exit 5
-fi
-
-# ---------------------------------------------------------------- сервер
-# Публикация имеет смысл только там, где есть живая служба и каталог загрузок.
-if ! [[ -d /opt/astravpn ]] || ! systemctl is-active --quiet astravpn-server.service 2>/dev/null; then
-  echo
-  echo "  APK готов в GitHub Releases, но auto-deploy job был пропущен для этой ветки."
-  echo "  На VPS выполните безопасный деплой с health-check и откатом:"
-  echo "    sudo /opt/astravpn/scripts/auto-update.sh --force --require-apk --branch ${BRANCH}"
-  exit 0
-fi
-
-echo
-echo "==> Безопасный деплой сервера и APK (health-check + откат при сбое)..."
-"${INSTALL_DIR}/scripts/auto-update.sh" --force --require-apk --branch "${BRANCH}"
-
-echo
-echo "==> Проверка, что панель объявляет ${NEW_CODE}..."
-ADVERTISED="$(curl -fsS --max-time 10 "http://127.0.0.1:8080/api/client/v1/app-update" 2>/dev/null |
-  sed -nE 's/.*"latest_version_code":([0-9]+).*/\1/p' || true)"
-
 echo
 echo "=========================================================="
-if [[ "${ADVERTISED}" == "${NEW_CODE}" ]]; then
-  echo "  [✓] Выпуск ${NEW_VERSION} завершён"
-  echo "      панель объявляет ${ADVERTISED}, APK на сервере"
-  echo "      телефоны увидят обновление сами"
-else
-  echo "  [!] панель объявляет «${ADVERTISED:-?}», ожидалось ${NEW_CODE}"
-  echo "      Проверьте: systemctl status astravpn-server"
-  echo "                 sudo ${INSTALL_DIR}/scripts/doctor.sh"
-  exit 5
-fi
+echo "  APK ${NEW_VERSION} собран и опубликован в GitHub Releases."
+echo "  VPS не обновлялся; автоматического SSH-деплоя нет."
+echo "  Если потребуется ручное обновление VPS, отдельно подтвердите его командой:"
+echo "    sudo /opt/astravpn/scripts/auto-update.sh --force --require-apk --branch ${BRANCH}"
 echo "=========================================================="

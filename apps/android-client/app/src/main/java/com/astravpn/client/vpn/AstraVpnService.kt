@@ -43,7 +43,9 @@ data class TunnelRuntimeStats(
     val killSwitchActive: Boolean = false,
     // Seconds since the last frame arrived from the server (-1 = none yet).
     // Surfaced so the UI can warn before the watchdog tears the tunnel down.
-    val serverSilenceSec: Long = -1L
+    val serverSilenceSec: Long = -1L,
+    // RTT of the latest authenticated keepalive over the actual active tunnel transport (0 = not measured yet).
+    val pingRttMs: Int = 0
 )
 
 /**
@@ -417,7 +419,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 detail = errMsg,
                 killSwitchActive = false
             )
-            updateNotification("Не удалось подключить VPN. Проверьте интернет или выберите другую локацию.")
+            updateNotification("Не удалось подключить VPN. Проверьте интернет и повторите подключение.")
             return false
         }
     }
@@ -517,7 +519,8 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                     txBps = dTx,
                     uptimeSec = tun.uptimeSeconds(),
                     killSwitchActive = activeKillSwitch,
-                    serverSilenceSec = silence
+                    serverSilenceSec = silence,
+                    pingRttMs = runCatching { tun.pingRTTMillis().toInt().coerceAtLeast(0) }.getOrDefault(0)
                 )
             }
         }
@@ -560,7 +563,8 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
             txBytes = tun?.txBytes ?: 0L,
             uptimeSec = tun?.uptimeSeconds() ?: 0L,
             killSwitchActive = activeKillSwitch,
-            serverSilenceSec = runCatching { tun?.secondsSinceServerFrame() ?: -1L }.getOrDefault(-1L)
+            serverSilenceSec = runCatching { tun?.secondsSinceServerFrame() ?: -1L }.getOrDefault(-1L),
+            pingRttMs = runCatching { tun?.pingRTTMillis()?.toInt()?.coerceAtLeast(0) ?: 0 }.getOrDefault(0)
         )
     }
 

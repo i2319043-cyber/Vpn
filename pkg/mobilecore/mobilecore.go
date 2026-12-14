@@ -439,6 +439,18 @@ func (m *MobileTunnel) SecondsSinceServerFrame() int64 {
 	return int64(time.Since(last).Seconds())
 }
 
+// PingRTTMillis returns the latest authenticated keepalive round-trip time, or zero before the
+// first reply in this tunnel session.
+func (m *MobileTunnel) PingRTTMillis() int64 {
+	m.mu.Lock()
+	cli := m.client
+	m.mu.Unlock()
+	if cli == nil {
+		return 0
+	}
+	return cli.PingRTTMillis()
+}
+
 // GetRxBytes returns total decrypted bytes received from server in the current session.
 func (m *MobileTunnel) GetRxBytes() int64 {
 	m.mu.Lock()
