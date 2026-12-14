@@ -10,9 +10,13 @@ android {
     defaultConfig {
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "2.3.0"
+        versionCode = 9
+        versionName = "2.3.1"
     }
+
+    // Match the client APK: the Commercial Admin edition must know the production
+    // control plane on first launch, while still allowing an operator override.
+    val bakedControlPlane = (project.findProperty("astraControlPlaneUrl") as String?)?.trim().orEmpty()
 
     /**
      * demo       → `com.astravpn.admin`      ("AstraVPN Admin Lab")   — keeps Live Cloud Demo + offline demo cluster
@@ -30,6 +34,11 @@ android {
             manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher_lab"
             manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_lab_round"
             buildConfigField("boolean", "IS_COMMERCIAL", "false")
+            buildConfigField(
+                "String",
+                "DEFAULT_CONTROL_PLANE_URL",
+                "\"${bakedControlPlane.ifBlank { "https://astravpn79.duckdns.org" }}\""
+            )
         }
         create("commercial") {
             dimension = "edition"
@@ -38,6 +47,11 @@ android {
             manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher"
             manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_round"
             buildConfigField("boolean", "IS_COMMERCIAL", "true")
+            buildConfigField(
+                "String",
+                "DEFAULT_CONTROL_PLANE_URL",
+                "\"${bakedControlPlane.ifBlank { "https://astravpn79.duckdns.org" }}\""
+            )
         }
     }
 

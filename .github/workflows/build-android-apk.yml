@@ -309,16 +309,12 @@ jobs:
           fi
           echo "Compatible Pro update verified: package=$NEW_PACKAGE versionCode=$NEW_CODE; signing certificate matches."
 
-      - name: Verify package ids, labels and Lab launcher icons of all 4 APKs
+      - name: Verify package ids, labels and baked server URLs of all 4 APKs
         run: |
-          set -o pipefail
+          set -euo pipefail
           AAPT2="$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/*/aapt2 | sort -V | tail -n 1)"
           chmod +x scripts/verify-apks.sh
-          if ./scripts/verify-apks.sh . "$AAPT2" 2>&1 | tee /tmp/verify-apks.log; then
-            echo "APK_VERIFY_STATUS=pass" >> $GITHUB_ENV
-          else
-            echo "APK_VERIFY_STATUS=fail" >> $GITHUB_ENV
-          fi
+          ./scripts/verify-apks.sh . "$AAPT2" 2>&1 | tee /tmp/verify-apks.log
 
       - name: Upload AstraVPN APKs Artifact
         uses: actions/upload-artifact@v4
@@ -363,10 +359,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.23 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.24 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=59]
-            [adminVersionCode=8]
+            [versionCode=60]
+            [adminVersionCode=9]
+
+            ## 2.10.24 — Admin подключается к серверу с первого запуска
+            - Коммерческий Admin сразу использует встроенный HTTPS-адрес панели; ручной адрес сервера по-прежнему можно задать самостоятельно.
+            - Версии Admin обновлены до 2.3.1 (versionCode 9), чтобы установленная версия могла получить исправление.
+            - Проверка всех APK теперь останавливает публикацию, если package id, подпись/метки, иконки Lab или встроенный адрес сервера не соответствуют ожиданиям.
 
             ## 2.10.21 — исправлена ложная ошибка диагностики локации
             - Если VPN-туннель активно подключён, отдельный TCP/HTTPS-тест порта больше не объявляет локацию недоступной; диагностика показывает, что туннель сам подтверждает связь.
@@ -587,7 +588,7 @@ jobs:
 
             ## Коммерческая версия (для клиентов) — `com.astravpn.pro`
             1. **AstraVPN-Commercial.apk (v2.4.0)** — чистый клиент без демо-кнопок: вход одним ключом из Telegram-бота (или QR/буфер обмена), реальный пинг с вашего телефона, пресет банков РФ в 1 тап, статус подписки с кнопками «Продлить» и «Поддержка», обновление с вашего собственного сервера.
-            2. **AstraVPN-Admin-Commercial.apk (v2.3.0)** — пульт владельца без демо-стендов, настройка ссылок «Продлить»/«Поддержка»/«Оферта», живые метрики канала без переносов текста.
+            2. **AstraVPN-Admin-Commercial.apk (v2.3.1)** — пульт владельца без демо-стендов, настройка ссылок «Продлить»/«Поддержка»/«Оферта», живые метрики канала без переносов текста.
 
             ## Демо-версия для владельца (лаборатория) — `com.astravpn.client`
             3. **AstraVPN-Android.apk (v2.4.0-lab)** — тот же клиент, но с кнопкой «Живой облачный демо-сервер».

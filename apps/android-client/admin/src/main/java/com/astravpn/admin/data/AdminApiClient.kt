@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import com.astravpn.admin.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -22,7 +23,9 @@ class AdminPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("astravpn_admin_prefs", Context.MODE_PRIVATE)
 
     var serverUrl: String
-        get() = prefs.getString("server_url", "") ?: ""
+        get() = prefs.getString("server_url", null)
+            ?.takeIf { it.isNotBlank() }
+            ?: BuildConfig.DEFAULT_CONTROL_PLANE_URL
         set(value) = prefs.edit().putString("server_url", value.trim()).apply()
 
     var bearerToken: String
