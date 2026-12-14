@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -64,7 +65,13 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -97,7 +104,8 @@ val CyberBlue = Color(0xFF3B82F6)
 val CyberEmerald = Color(0xFF10B981)
 val CyberEmeraldBright = Color(0xFF34D399)
 val CyberTextMuted = Color(0xFF94A3B8)
-val CyberTextDim = Color(0xFF64748B)
+// Keep tertiary copy readable on the OLED surfaces (roughly 5.5:1 contrast on cards).
+val CyberTextDim = Color(0xFF7F91A7)
 val CyberSurfaceRaised = Color(0xFF16233E)
 val CyberSurfaceSunken = Color(0xFF0B1425)
 val CyberAmber = Color(0xFFFBBF24)
@@ -155,6 +163,8 @@ fun Modifier.pressable(
     haptic: Boolean = true,
     scaleDown: Float = 0.96f,
     enabled: Boolean = true,
+    accessibilityLabel: String? = null,
+    accessibilityStateDescription: String? = null,
     onClick: () -> Unit
 ): Modifier {
     val interaction = remember { MutableInteractionSource() }
@@ -165,7 +175,7 @@ fun Modifier.pressable(
         label = "pressScale"
     )
     val haptics = LocalHapticFeedback.current
-    return this
+    val interactiveModifier = this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
@@ -181,6 +191,15 @@ fun Modifier.pressable(
                 onClick()
             }
         )
+
+    if (accessibilityLabel == null && accessibilityStateDescription == null) {
+        return interactiveModifier
+    }
+    return interactiveModifier.semantics {
+        accessibilityLabel?.let { contentDescription = it }
+        accessibilityStateDescription?.let { stateDescription = it }
+        role = Role.Button
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +256,7 @@ fun StatusPill(
         stale -> CyberAmber
         isConnected -> CyberEmeraldBright
         isConnecting -> CyberAmber
-        else -> CyberTextDim
+        else -> CyberTextMuted
     }
     val label = when {
         isError -> "ОШИБКА"
@@ -482,16 +501,24 @@ fun QuickActionChip(
     accent: Color = CyberCyan,
     enabled: Boolean = true,
     loading: Boolean = false,
+    accessibilityLabel: String = label,
     onClick: () -> Unit
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(Brush.verticalGradient(listOf(CyberSurfaceRaised, CyberSurfaceSunken)))
             .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(15.dp))
-            .pressable(enabled = enabled && !loading, scaleDown = 0.93f, onClick = onClick)
+            .pressable(
+                enabled = enabled && !loading,
+                scaleDown = 0.93f,
+                accessibilityLabel = accessibilityLabel,
+                accessibilityStateDescription = if (loading) "Выполняется загрузка" else null,
+                onClick = onClick
+            )
             .padding(horizontal = 10.dp, vertical = 10.dp)
     ) {
         if (loading) {
@@ -723,9 +750,14 @@ fun AstraShieldMark(
 // ---------------------------------------------------------------------------
 // The power orb: layered glass sphere with real depth, press feedback and radar
 // ---------------------------------------------------------------------------
-private const val PRO_DIE_VISUAL_SCALE = 0.70f
-private val ProIdleAccent = Color(0xFF20DFFF)
+// The visual die is ~10% larger than the original 70% scale on full-height screens.
+// Its 250 dp parent remains the unchanged, generous touch target; compact screens scale only
+// the artwork down enough to preserve room for the dashboard controls.
+private const val PRO_DIE_VISUAL_SCALE = 0.77f
+private val ProIdleAccent = Color(0xFF79B8C8)
 private val ProConnectedAccent = Color(0xFF48F276)
+private val ProTransitionAccent = Color(0xFFF4C97B)
+private val ProErrorAccent = Color(0xFFFCA5A5)
 
 @Composable
 fun CyberPowerOrb(
@@ -733,9 +765,25 @@ fun CyberPowerOrb(
     isConnecting: Boolean,
     transportLabel: String,
     isStale: Boolean = false,
+    isError: Boolean = false,
     diceAnimationEnabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val adaptiveDieVisualScale =
+        PRO_DIE_VISUAL_SCALE * (screenHeightDp / 720f).coerceIn(0.91f, 1f)
+    val accessibleState = when {
+        isError -> "Ошибка подключения"
+        isStale -> "Подключён, но сервер не отвечает"
+        isConnecting -> "Выполняется подключение"
+        isConnected -> "VPN подключён"
+        else -> "VPN выключен"
+    }
+    val accessibleAction = when {
+        isConnected || isStale -> "Отключить VPN"
+        isConnecting -> "Отменить подключение VPN"
+        else -> "Подключить VPN"
+    }
     val infinite = rememberInfiniteTransition(label = "orb")
 
     val radarWave1 by infinite.animateFloat(
@@ -798,29 +846,61 @@ fun CyberPowerOrb(
         }
     }
 
-    // Pro moves from electric cyan to a clearly green protected state. Keep Lab's
-    // original cyan/emerald palette exactly as before.
+    // Pro uses three visibly distinct lighting states: calm blue while off, green while
+    // protected, and a soft amber while connecting or when the tunnel has gone quiet.
     val primaryGlow = when {
+        BuildConfig.IS_COMMERCIAL && isError -> ProErrorAccent
+        BuildConfig.IS_COMMERCIAL && (isConnecting || isStale) -> ProTransitionAccent
         BuildConfig.IS_COMMERCIAL && isConnected -> ProConnectedAccent
         BuildConfig.IS_COMMERCIAL -> ProIdleAccent
+        isError -> CyberRed
+        isConnecting || isStale -> CyberAmber
         isConnected -> CyberEmeraldBright
         else -> CyberCyan
     }
     val secondaryGlow = when {
+        BuildConfig.IS_COMMERCIAL && isError -> Color(0xFFB45F69)
+        BuildConfig.IS_COMMERCIAL && (isConnecting || isStale) -> Color(0xFFC08C45)
         BuildConfig.IS_COMMERCIAL && isConnected -> Color(0xFF4389EC)
+        isError -> Color(0xFFB91C1C)
+        isConnecting || isStale -> Color(0xFFD97706)
         isConnected -> CyberEmerald
         else -> CyberBlue
     }
-    val sphereSpot = if (isConnected) Color(0xFFB9F6DA) else Color(0xFFB6F1FB)
-    val sphereMid = if (isConnected) Color(0xFF10B981) else Color(0xFF06B6D4)
-    val sphereDeep = if (isConnected) Color(0xFF047857) else Color(0xFF0E7490)
-    val sphereEdge = if (isConnected) Color(0xFF022C22) else Color(0xFF062A3E)
+    val sphereSpot = when {
+        isError -> Color(0xFFFFD7D7)
+        isConnecting || isStale -> Color(0xFFFFE2A3)
+        isConnected -> Color(0xFFB9F6DA)
+        else -> Color(0xFFB6F1FB)
+    }
+    val sphereMid = when {
+        isError -> Color(0xFFDC2626)
+        isConnecting || isStale -> Color(0xFFD97706)
+        isConnected -> Color(0xFF10B981)
+        else -> Color(0xFF06B6D4)
+    }
+    val sphereDeep = when {
+        isError -> Color(0xFF7F1D1D)
+        isConnecting || isStale -> Color(0xFF92400E)
+        isConnected -> Color(0xFF047857)
+        else -> Color(0xFF0E7490)
+    }
+    val sphereEdge = when {
+        isError -> Color(0xFF450A0A)
+        isConnecting || isStale -> Color(0xFF451A03)
+        isConnected -> Color(0xFF022C22)
+        else -> Color(0xFF062A3E)
+    }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(250.dp)
-            .pressable(scaleDown = 0.93f) {
+            .pressable(
+                scaleDown = 0.93f,
+                accessibilityLabel = accessibleAction,
+                accessibilityStateDescription = accessibleState
+            ) {
                 if (BuildConfig.IS_COMMERCIAL && diceAnimationEnabled) {
                     val currentPose = interpolateDiceOrientation(
                         diceFrom.value,
@@ -932,13 +1012,53 @@ fun CyberPowerOrb(
         }
 
         if (BuildConfig.IS_COMMERCIAL) {
-            // Keep the glass die as the Pro control, with a deliberate margin around it.
+            // A restrained halo makes the connection state visible on the die itself,
+            // even though its numbered faces retain their own neon colors.
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val radius = size.minDimension * 0.48f
+                val baseAlpha = when {
+                    isError -> 0.16f
+                    isConnecting || isStale -> 0.17f
+                    isConnected -> 0.20f
+                    else -> 0.08f
+                }
+                val pulseAlpha = if (isConnecting || isStale) 0.05f * breathe else 0.02f * breathe
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            primaryGlow.copy(alpha = baseAlpha + pulseAlpha),
+                            primaryGlow.copy(alpha = baseAlpha * 0.35f),
+                            Color.Transparent
+                        ),
+                        center = center,
+                        radius = radius
+                    ),
+                    radius = radius,
+                    center = center
+                )
+                drawCircle(
+                    color = primaryGlow.copy(
+                        alpha = when {
+                            isError -> 0.24f
+                            isConnecting || isStale -> 0.28f + 0.04f * breathe
+                            isConnected -> 0.30f
+                            else -> 0.12f
+                        }
+                    ),
+                    radius = size.minDimension * 0.40f,
+                    center = center,
+                    style = Stroke(width = 1.8.dp.toPx())
+                )
+            }
+            // The 250 dp interaction area is unchanged. Only this art layer scales with
+            // device height: max +10% on roomy screens, reverting near the old size on compact ones.
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer(
-                        scaleX = PRO_DIE_VISUAL_SCALE,
-                        scaleY = PRO_DIE_VISUAL_SCALE
+                        scaleX = adaptiveDieVisualScale,
+                        scaleY = adaptiveDieVisualScale
                     )
             ) {
                 val pose = interpolateDiceOrientation(
@@ -951,7 +1071,9 @@ fun CyberPowerOrb(
                     rotationY = pose.y,
                     rotationZ = pose.z,
                     accent = primaryGlow,
-                    isConnected = isConnected
+                    isConnected = isConnected,
+                    isConnectingOrStale = isConnecting || isStale,
+                    isError = isError
                 )
             }
 
@@ -1078,8 +1200,9 @@ fun CyberPowerOrb(
                     Spacer(modifier = Modifier.height(7.dp))
                     Text(
                         text = when {
+                            isError -> "ОШИБКА"
                             isStale -> "НЕТ ОТВЕТА"
-                            isConnecting -> "СВЯЗЬ…"
+                            isConnecting -> "ПОДКЛЮЧЕНИЕ…"
                             isConnected -> "ПОДКЛЮЧЕНО"
                             else -> "ПУСК"
                         },
@@ -1110,7 +1233,8 @@ fun ProConnectionStatus(
     isConnected: Boolean,
     isConnecting: Boolean,
     isStale: Boolean,
-    transportLabel: String
+    transportLabel: String,
+    isError: Boolean = false
 ) {
     val showConnectedConfirmation = remember { mutableStateOf(false) }
     LaunchedEffect(isConnected) {
@@ -1121,9 +1245,14 @@ fun ProConnectionStatus(
         }
     }
 
-    val accent = if (isConnected) ProConnectedAccent else ProIdleAccent
+    val accent = when {
+        isError -> ProErrorAccent
+        isStale || isConnecting -> ProTransitionAccent
+        isConnected -> ProConnectedAccent
+        else -> ProIdleAccent
+    }
     AnimatedVisibility(
-        visible = isStale || isConnecting || showConnectedConfirmation.value,
+        visible = isError || isStale || isConnecting || showConnectedConfirmation.value,
         enter = fadeIn(animationSpec = tween(durationMillis = 150)),
         exit = fadeOut(animationSpec = tween(durationMillis = 180))
     ) {
@@ -1139,8 +1268,9 @@ fun ProConnectionStatus(
         ) {
             Text(
                 text = when {
+                    isError -> "ОШИБКА"
                     isStale -> "НЕТ ОТВЕТА"
-                    isConnecting -> "СВЯЗЬ…"
+                    isConnecting -> "ПОДКЛЮЧЕНИЕ…"
                     else -> "ПОДКЛЮЧЕНО"
                 },
                 color = Color.White,
@@ -1153,8 +1283,8 @@ fun ProConnectionStatus(
             if (!isStale) {
                 Text(
                     text = transportLabel,
-                    color = Color.White.copy(alpha = 0.76f),
-                    fontSize = 7.5.sp,
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontSize = 9.sp,
                     fontWeight = FontWeight.Medium,
                     letterSpacing = 0.45.sp,
                     maxLines = 1,
@@ -1445,7 +1575,9 @@ private fun DrawScope.drawCyberDice(
     rotationY: Float,
     rotationZ: Float,
     accent: Color,
-    isConnected: Boolean
+    isConnected: Boolean,
+    isConnectingOrStale: Boolean,
+    isError: Boolean
 ) {
     if (size.width <= 0f || size.height <= 0f) return
 
@@ -1463,7 +1595,7 @@ private fun DrawScope.drawCyberDice(
     )
     val center = Offset(size.width / 2f, size.height / 2f)
     // Projection geometry is independent from the 250 dp hit target; the caller
-    // applies the requested 70% visual scale to the completed die.
+    // applies its height-adaptive visual scale to the completed die.
     val modelScale = size.minDimension * 0.58f
     val rotation = DiceRotation(rotationX, rotationY, rotationZ)
 
@@ -1513,10 +1645,16 @@ private fun DrawScope.drawCyberDice(
             cornerRadius = size.minDimension * 0.06f
         )
         val illumination = ((face.normal.dot(lightDirection) + 1f) / 2f).coerceIn(0f, 1f)
-        // Give each numbered face its own neon hue while retaining a subtle
-        // connection-state tint from the existing accent color.
+        // Keep each numbered face's neon identity while tinting its glass and edges
+        // enough to reinforce the current VPN connection state.
         val faceHue = diceNeonPalette[(face.surface.value - 1) % diceNeonPalette.size]
-        val faceNeon = mixDiceColor(faceHue, accent, if (isConnected) 0.14f else 0.05f)
+        val stateTint = when {
+            isError -> 0.26f
+            isConnected -> 0.24f
+            isConnectingOrStale -> 0.22f
+            else -> 0.10f
+        }
+        val faceNeon = mixDiceColor(faceHue, accent, stateTint)
         val glassHighlight = Color(0xFF142341).copy(alpha = 0.24f + illumination * 0.08f)
         val glassMid = mixDiceColor(
             Color(0xFF08152D).copy(alpha = 0.28f),
@@ -1524,7 +1662,12 @@ private fun DrawScope.drawCyberDice(
             0.28f + illumination * 0.12f
         )
         val glassShadow = Color(0xFF080E22).copy(alpha = 0.34f)
-        val edgeAccentAmount = if (isConnected) 0.22f else 0.06f
+        val edgeAccentAmount = when {
+            isError -> 0.42f
+            isConnected -> 0.38f
+            isConnectingOrStale -> 0.40f
+            else -> 0.12f
+        }
         val edgeBrush = Brush.linearGradient(
             colors = neonEdgeColors.map { mixDiceColor(it, faceNeon, edgeAccentAmount) },
             start = face.outerPoints[3],
@@ -1579,7 +1722,12 @@ private fun DrawScope.drawCyberDice(
                 val pipColor = mixDiceColor(
                     diceNeonPalette[paletteIndex],
                     accent,
-                    if (isConnected) 0.08f else 0.04f
+                    when {
+                        isError -> 0.14f
+                        isConnected -> 0.13f
+                        isConnectingOrStale -> 0.15f
+                        else -> 0.07f
+                    }
                 )
                 val ringPath = projectDiceFaceRing(
                     surface = face.surface,
@@ -2113,12 +2261,17 @@ fun CustomerFactsCard(
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.pressable(
-                            scaleDown = 0.94f,
-                            haptic = false,
-                            enabled = resetEnabled,
-                            onClick = { if (resetEnabled) reset() }
-                        )
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .pressable(
+                                scaleDown = 0.94f,
+                                haptic = false,
+                                enabled = resetEnabled,
+                                accessibilityLabel = "Отвязать другие устройства от подписки",
+                                accessibilityStateDescription = if (resetEnabled) null else "Недоступно",
+                                onClick = { if (resetEnabled) reset() }
+                            )
+                            .padding(vertical = 8.dp)
                     )
                 }
             }
@@ -2133,12 +2286,19 @@ fun CustomerFactsCard(
             value = manifest.assignedIp.ifBlank { "—" },
             mono = true,
             action = {
-                AstraIcon(
-                    kind = AstraIconKind.COPY,
-                    iconSize = 13.dp,
-                    tint = CyberCyan,
-                    modifier = Modifier.pressable(scaleDown = 0.9f, haptic = false, onClick = onCopyIp)
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pressable(
+                            scaleDown = 0.9f,
+                            haptic = false,
+                            accessibilityLabel = "Скопировать IP-адрес VPN",
+                            onClick = onCopyIp
+                        )
+                ) {
+                    AstraIcon(kind = AstraIconKind.COPY, iconSize = 13.dp, tint = CyberCyan)
+                }
             }
         )
         FactRow(label = "Сервер", value = serverLabel.ifBlank { "—" })

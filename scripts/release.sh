@@ -14,8 +14,8 @@ set -euo pipefail
 #        apps/android-client/app/build.gradle.kts   (клиент)
 #        internal/store/store.go                    (что панель объявляет клиенту)
 #   3. Коммитит и пушит — GitHub Actions собирает и публикует APK
-#   4. Ждёт сборку CI
-#   5. На сервере: пересобирает (update-vps.sh) и публикует APK (publish-apk.sh)
+#   4. Ждёт CI и автоматическую публикацию на настроенный VPS
+#   5. Если VPS job пропущен, сохраняет ручную публикацию как резервный путь
 #   6. Проверяет, что панель объявляет новый номер
 #
 # Почему это существует: номер версии живёт в двух местах, и раньше они
@@ -23,13 +23,14 @@ set -euo pipefail
 # поломка выглядела как «обновления перестали приходить». Здесь один источник
 # правды — аргумент командной строки — и проверка в конце.
 #
-# Запускать НА СЕРВЕРЕ (нужен git-репозиторий и рабочая служба). Если запустить
-# на машине разработчика, шаги 5-6 пропускаются — APK соберётся в CI, а публикацию
-# на сервере сделайте вручную.
+# Можно запускать на сервере или машине разработчика. GitHub Actions автоматически
+# деплоит настроенную production-ветку на VPS после успешной сборки; если job пропущен
+# (например, для другой ветки), скрипт оставляет ручной резервный путь.
 # ==============================================================================
 
 INSTALL_DIR="${ASTRAVPN_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-BRANCH="${ASTRAVPN_BRANCH:-arena/782dbd1d-vpn}"
+CURRENT_BRANCH="$(git -C "${INSTALL_DIR}" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+BRANCH="${ASTRAVPN_BRANCH:-${CURRENT_BRANCH:-arena/782dbd1d-vpn}}"
 APP_GRADLE="apps/android-client/app/build.gradle.kts"
 STORE_GO="internal/store/store.go"
 WORKFLOW=".github/workflows/build-android-apk.yml"
@@ -236,22 +237,30 @@ echo "  [✓] отправлено — GitHub Actions собирает APK"
 echo
 echo "==> Ожидание сборки APK (до 15 минут)..."
 CI_OK=0
+RUN_ID=""
+DEPLOY_RESULT=""
+RELEASE_SHA="$(git rev-parse HEAD)"
 for i in $(seq 1 90); do
   sleep 10
-  LINE="$(gh run list --limit 1 --json headSha,status,conclusion,databaseId \
-    --jq '.[0] | "\(.headSha[0:8]) \(.status) \(.conclusion)"' 2>/dev/null || true)"
-  [[ -z "${LINE}" ]] && continue
-  HEAD8="$(git rev-parse --short=8 HEAD)"
-  if [[ "${LINE}" != "${HEAD8}"* ]]; then
-    continue
-  fi
-  STATUS="$(printf '%s' "${LINE}" | awk '{print $2}')"
+  RUN_INFO="$(gh run list --workflow build-android-apk.yml --branch "${BRANCH}" --limit 100 \
+    --json headSha,status,conclusion,databaseId \
+    --jq "map(select(.headSha == \"${RELEASE_SHA}\")) | .[0] // empty | [.databaseId, .headSha, .status, .conclusion] | @tsv" \
+    2>/dev/null || true)"
+  [[ -z "${RUN_INFO}" ]] && continue
+  IFS=$'\t' read -r RUN_ID RUN_SHA STATUS CONCLUSION <<< "${RUN_INFO}"
+  [[ "${RUN_SHA}" == "${RELEASE_SHA}" ]] || continue
   if [[ "${STATUS}" == "completed" ]]; then
-    RUN_ID="$(gh run list --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)"
-    if [[ -n "${RUN_ID}" ]] && gh run view "${RUN_ID}" --json jobs \
-         --jq '.jobs[] | select(.name|test("Compile")) | .conclusion' 2>/dev/null | grep -q success; then
+    BUILD_RESULT="$(gh run view "${RUN_ID}" --json jobs \
+      --jq '.jobs[] | select(.name|test("Compile")) | .conclusion' 2>/dev/null || true)"
+    if [[ "${BUILD_RESULT}" == "success" ]]; then
       CI_OK=1
+      DEPLOY_RESULT="$(gh run view "${RUN_ID}" --json jobs \
+        --jq '.jobs[] | select(.name == "Deploy release to VPS") | .conclusion' 2>/dev/null || true)"
       echo "  [✓] APK собран (run ${RUN_ID})"
+      case "${DEPLOY_RESULT}" in
+        success) echo "  [✓] VPS обновлён автоматически; health-check пройден" ;;
+        failure|cancelled|timed_out) echo "  [✗] автоматическая публикация на VPS завершилась ошибкой (${DEPLOY_RESULT})" ;;
+      esac
     else
       echo "  [✗] сборка APK не удалась — версия в репозитории уже поднята."
       echo "      Исправьте ошибку и запустите сборку повторно, номер менять не нужно."
@@ -264,30 +273,39 @@ if [[ "${CI_OK}" -ne 1 ]]; then
   echo
   echo "  [!] версия ${NEW_VERSION} закоммичена, но APK ещё не подтверждён."
   echo "      Проверить:  gh run list --limit 3"
-  echo "      Когда сборка пройдёт:"
-  echo "        sudo ${INSTALL_DIR}/scripts/update-vps.sh"
-  echo "        sudo ${INSTALL_DIR}/scripts/publish-apk.sh"
+  echo "      После исправления сборки ручной деплой:"
+  echo "        sudo ${INSTALL_DIR}/scripts/auto-update.sh --force --require-apk --branch ${BRANCH}"
   exit 4
+fi
+
+if [[ "${DEPLOY_RESULT}" == "success" ]]; then
+  echo
+  echo "==> Релиз ${NEW_VERSION} автоматически опубликован на VPS и проверен."
+  echo "    Дополнительный ручной перезапуск не требуется."
+  exit 0
+fi
+if [[ "${DEPLOY_RESULT}" != "skipped" ]]; then
+  echo
+  echo "  [✗] GitHub Actions не подтвердил публикацию на VPS (${DEPLOY_RESULT:-статус неизвестен})."
+  echo "      Health-check мог инициировать откат. Проверьте: gh run view ${RUN_ID}"
+  echo "      После разбора причины вручную: sudo ${INSTALL_DIR}/scripts/auto-update.sh --force --require-apk --branch ${BRANCH}"
+  echo "      Автоматический повтор не выполняю, чтобы не перекрыть состояние предыдущего деплоя."
+  exit 5
 fi
 
 # ---------------------------------------------------------------- сервер
 # Публикация имеет смысл только там, где есть живая служба и каталог загрузок.
 if ! [[ -d /opt/astravpn ]] || ! systemctl is-active --quiet astravpn-server.service 2>/dev/null; then
   echo
-  echo "  APK готов в GitHub Releases. Это не сервер — шаги публикации пропущены."
-  echo "  На сервере выполните:"
-  echo "    sudo /opt/astravpn/scripts/update-vps.sh"
-  echo "    sudo /opt/astravpn/scripts/publish-apk.sh"
+  echo "  APK готов в GitHub Releases, но auto-deploy job был пропущен для этой ветки."
+  echo "  На VPS выполните безопасный деплой с health-check и откатом:"
+  echo "    sudo /opt/astravpn/scripts/auto-update.sh --force --require-apk --branch ${BRANCH}"
   exit 0
 fi
 
 echo
-echo "==> Пересборка сервера с новой версией..."
-"${INSTALL_DIR}/scripts/update-vps.sh"
-
-echo
-echo "==> Публикация APK..."
-"${INSTALL_DIR}/scripts/publish-apk.sh"
+echo "==> Безопасный деплой сервера и APK (health-check + откат при сбое)..."
+"${INSTALL_DIR}/scripts/auto-update.sh" --force --require-apk --branch "${BRANCH}"
 
 echo
 echo "==> Проверка, что панель объявляет ${NEW_CODE}..."

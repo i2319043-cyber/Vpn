@@ -417,7 +417,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 detail = errMsg,
                 killSwitchActive = false
             )
-            updateNotification("Ошибка подключения: $errMsg")
+            updateNotification("Не удалось подключить VPN. Проверьте интернет или выберите другую локацию.")
             return false
         }
     }

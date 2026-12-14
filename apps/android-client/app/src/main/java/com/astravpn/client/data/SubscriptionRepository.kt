@@ -24,6 +24,8 @@ import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
+class SubscriptionHttpException(val statusCode: Int) : Exception("HTTP $statusCode")
+
 data class LiveDemoEndpoint(
     val controlPlaneUrl: String,
     val subscriptionToken: String,
@@ -618,9 +620,10 @@ class SubscriptionRepository(private val context: Context) {
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val rawJson = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 if (code !in 200..299) {
-                    val errMsg = runCatching { JSONObject(rawJson).optString("error") }.getOrDefault("")
-                        .ifBlank { "HTTP $code: $rawJson" }
-                    throw IllegalStateException(errMsg)
+                    // Keep the response body out of exception messages and user-facing text.
+                    // Error responses can echo request context; the status code is sufficient
+                    // for safe diagnostics and the UI maps it to customer-friendly guidance.
+                    throw SubscriptionHttpException(code)
                 }
                 lastRawManifestJson = rawJson
                 val manifest = parseManifestJson(rawJson)
@@ -689,7 +692,7 @@ class SubscriptionRepository(private val context: Context) {
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val rawJson = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 if (code !in 200..299) {
-                    throw IllegalStateException("HTTP $code: $rawJson")
+                    throw SubscriptionHttpException(code)
                 }
                 parseManifestJson(rawJson)
             }

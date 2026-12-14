@@ -25,6 +25,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Validate deployment scripts and APK publish rollback
+        run: |
+          set -euo pipefail
+          for script in scripts/auto-update.sh scripts/publish-apk.sh scripts/release.sh scripts/status.sh scripts/tests/test-publish-apk.sh; do
+            bash -n "$script"
+          done
+          scripts/tests/test-publish-apk.sh
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -97,6 +105,38 @@ jobs:
           gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
             -f body="$(cat /tmp/android-unit-tests-comment.md)" > /dev/null 2>&1 || true
           exit "$status"
+
+      - name: Run Android visual screenshot checks
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          script: |
+            cd apps/android-client
+            set +e
+            gradle :app:connectedCommercialDebugAndroidTest --no-daemon --stacktrace
+            status=$?
+            mkdir -p "$GITHUB_WORKSPACE/android-visual-snapshots"
+            adb pull \
+              /sdcard/Android/data/com.astravpn.pro/files/visual-snapshots \
+              "$GITHUB_WORKSPACE/android-visual-snapshots"
+            pull_status=$?
+            if [ "$status" -eq 0 ] && [ "$pull_status" -ne 0 ]; then
+              status=$pull_status
+            fi
+            exit "$status"
+
+      - name: Upload Android visual screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: astra-android-visual-snapshots
+          path: android-visual-snapshots/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Restore or Generate Persistent Release Signing Keystore
         run: |
@@ -298,7 +338,7 @@ jobs:
           prerelease: true
           body: |
             Test-only APK for visual review; not the current production release.
-            [versionCode=58]
+            [versionCode=59]
           files: AstraVPN-Commercial.apk
           fail_on_unmatched_files: true
 
@@ -307,9 +347,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.22 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.23 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=58]
+            [versionCode=59]
             [adminVersionCode=8]
 
             ## 2.10.21 — исправлена ложная ошибка диагностики локации
@@ -546,6 +586,111 @@ jobs:
             AstraVPN-Admin.apk
             astravpn-signing-key.jks
           fail_on_unmatched_files: false
+
+  deploy-vps:
+    name: Deploy release to VPS
+    if: ${{ github.ref_type == 'branch' && !inputs.test_only && (github.ref_name == vars.ASTRAVPN_DEPLOY_BRANCH || (vars.ASTRAVPN_DEPLOY_BRANCH == '' && github.ref_name == 'arena/782dbd1d-vpn')) }}
+    needs: build-apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: astravpn-production-vps
+      cancel-in-progress: false
+    env:
+      ASTRAVPN_DEPLOY_BRANCH: ${{ vars.ASTRAVPN_DEPLOY_BRANCH || 'arena/782dbd1d-vpn' }}
+      VPS_SSH_HOST: ${{ secrets.VPS_SSH_HOST }}
+      VPS_SSH_USER: ${{ secrets.VPS_SSH_USER }}
+      VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+      VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+      VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT }}
+
+    steps:
+      - name: Validate deployment settings
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in VPS_SSH_HOST VPS_SSH_USER VPS_SSH_PRIVATE_KEY VPS_SSH_KNOWN_HOSTS; do
+            [[ -n "${!name:-}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} > 0 )); then
+            printf '::error::VPS deployment is enabled for this branch, but Actions settings are missing: %s\n' "${missing[*]}"
+            echo "Configure these repository Actions secrets; never put their values in the workflow or chat."
+            exit 1
+          fi
+          git check-ref-format --branch "$ASTRAVPN_DEPLOY_BRANCH"
+          [[ "$ASTRAVPN_DEPLOY_BRANCH" =~ ^[A-Za-z0-9._/-]+$ && "$ASTRAVPN_DEPLOY_BRANCH" != -* ]] || {
+            echo "::error::ASTRAVPN_DEPLOY_BRANCH contains unsafe shell characters"
+            exit 1
+          }
+          [[ "$VPS_SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || {
+            echo "::error::VPS_SSH_HOST must be a DNS name or IPv4 address"
+            exit 1
+          }
+          [[ "$VPS_SSH_USER" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || {
+            echo "::error::VPS_SSH_USER contains unsupported characters"
+            exit 1
+          }
+          port="${VPS_SSH_PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]] || {
+            echo "::error::VPS_SSH_PORT must be a valid TCP port"
+            exit 1
+          }
+          port_number=$((10#$port))
+          (( port_number >= 1 && port_number <= 65535 )) || {
+            echo "::error::VPS_SSH_PORT must be a valid TCP port"
+            exit 1
+          }
+          echo "VPS_SSH_PORT=${port_number}" >> "$GITHUB_ENV"
+
+      - name: Download signed Commercial APKs from the successful build
+        uses: actions/download-artifact@v4
+        with:
+          name: AstraVPN-APKs
+
+      - name: Install pinned SSH credentials
+        run: |
+          set -euo pipefail
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_PRIVATE_KEY" > "$HOME/.ssh/astravpn_deploy"
+          printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/astravpn_deploy" "$HOME/.ssh/known_hosts"
+          ssh-keygen -y -f "$HOME/.ssh/astravpn_deploy" >/dev/null
+
+      - name: Stage exact APKs and deploy with health-check rollback
+        run: |
+          set -euo pipefail
+          port="${VPS_SSH_PORT:-22}"
+          remote_target="${VPS_SSH_USER}@${VPS_SSH_HOST}"
+          ssh_common=(
+            -i "$HOME/.ssh/astravpn_deploy"
+            -o IdentitiesOnly=yes
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts"
+            -o ConnectTimeout=20
+            -o ServerAliveInterval=15
+            -o ServerAliveCountMax=4
+          )
+          remote_stage="$(ssh -p "$port" "${ssh_common[@]}" "$remote_target" \
+            'umask 077; mktemp -d /tmp/astravpn-release.XXXXXX')"
+          if [[ ! "$remote_stage" =~ ^/tmp/astravpn-release\.[A-Za-z0-9]{6}$ ]]; then
+            echo "::error::VPS returned an unsafe staging directory path"
+            exit 1
+          fi
+          cleanup_remote_stage() {
+            local exit_code=$?
+            trap - EXIT
+            ssh -p "$port" "${ssh_common[@]}" "$remote_target" \
+              "rm -rf -- '$remote_stage'" >/dev/null 2>&1 || true
+            exit "$exit_code"
+          }
+          trap cleanup_remote_stage EXIT
+
+          scp -P "$port" "${ssh_common[@]}" \
+            AstraVPN-Commercial.apk AstraVPN-Admin-Commercial.apk \
+            "$remote_target:$remote_stage/"
+          remote_command="sudo -n /opt/astravpn/scripts/auto-update.sh --force --require-apk --branch '${ASTRAVPN_DEPLOY_BRANCH}' --expected-commit '${GITHUB_SHA}' --apk-dir '${remote_stage}'"
+          ssh -p "$port" "${ssh_common[@]}" "$remote_target" "$remote_command"
 
   live-demo-server:
     # Pushing code may build/publish APKs, but must never start the temporary VPN server.

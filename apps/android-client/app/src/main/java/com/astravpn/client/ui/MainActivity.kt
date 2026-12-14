@@ -11,6 +11,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
+import android.text.format.DateFormat
 import android.os.Build
 import android.os.Bundle
 import androidx.core.content.ContextCompat
@@ -50,6 +51,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -71,8 +74,13 @@ import com.astravpn.client.data.LiveDemoEndpoint
 import com.astravpn.client.data.NodeLatencyProbe
 import com.astravpn.client.data.RuPreset
 import com.astravpn.client.data.SubscriptionExpiry
+import com.astravpn.client.data.SubscriptionHttpException
 import com.astravpn.client.data.SubscriptionManifest
 import com.astravpn.client.data.SubscriptionRepository
+import com.astravpn.client.data.NetworkRestoreRetryGate
+import com.astravpn.client.data.SubscriptionSyncGate
+import com.astravpn.client.data.SubscriptionSyncRetryPolicy
+import com.astravpn.client.data.subscriptionSuccessBanner
 import com.astravpn.client.data.VpnNodeItem
 import com.astravpn.client.vpn.AstraVpnService
 import com.astravpn.client.vpn.TunnelRuntimeStats
@@ -217,6 +225,53 @@ private fun Throwable.isTransientNetworkFailure(): Boolean {
     return false
 }
 
+internal enum class ServiceCheckState {
+    UNKNOWN, CHECKING, AVAILABLE, PROBLEM, ACTION_REQUIRED, NOT_APPLICABLE
+}
+
+internal data class ServiceCheckStatus(
+    val state: ServiceCheckState = ServiceCheckState.UNKNOWN,
+    val message: String = "Проверка ещё не запускалась",
+    val checkedAtMillis: Long = 0L
+)
+
+private fun hasInternetNetwork(context: Context): Boolean {
+    val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+    val network = manager.activeNetwork ?: return false
+    val capabilities = manager.getNetworkCapabilities(network) ?: return false
+    // Allow bounded attempts as soon as Android exposes an Internet-capable default network;
+    // validation may still be in progress while a mobile carrier route is recovering.
+    return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+}
+
+private fun friendlySubscriptionAccessMessage(manifest: SubscriptionManifest): String {
+    val reason = manifest.blockReason.lowercase()
+    return when {
+        SubscriptionExpiry.isExpired(manifest.expiresAt) || reason.contains("expired") ->
+            "Подписка истекла или приостановлена. Проверьте срок действия и обратитесь к продавцу для продления."
+        reason.contains("device") || reason.contains("limit") ->
+            "Достигнут лимит устройств. Отвяжите старое устройство или обратитесь в поддержку."
+        else -> "Сервер ответил, но доступ по подписке приостановлен. Проверьте срок действия и обратитесь в поддержку."
+    }
+}
+
+private fun friendlySubscriptionError(error: Throwable): String {
+    if (error is SubscriptionHttpException) {
+        return when (error.statusCode) {
+            401, 403 -> "Сервер ответил, но доступ по ключу отклонён. Проверьте срок подписки и лимит устройств или обратитесь в поддержку."
+            404 -> "Сервер ответил, но не нашёл подписку. Проверьте ключ и адрес сервера; если ключ верный, обратитесь в поддержку."
+            429 -> "Сервер получил слишком много запросов. Подождите минуту и нажмите «Проверить снова»."
+            in 500..599 -> "Сервер подписки временно не может обработать запрос. Попробуйте снова через минуту."
+            else -> "Сервер ответил, но подписку не удалось обновить. Проверьте ключ и обратитесь в поддержку, если ошибка повторится."
+        }
+    }
+    return if (error.isTransientNetworkFailure()) {
+        "Нет ответа от сервера управления. Проверьте интернет и адрес сервера, затем нажмите «Проверить снова». Состояние VPN-туннеля проверяется отдельно."
+    } else {
+        "Не удалось обновить данные подписки. Проверьте ключ и адрес сервера; если ошибка повторится, отправьте журнал диагностики."
+    }
+}
+
 private enum class BottomTab(val title: String, val icon: AstraIconKind) {
     TUNNEL("Туннель", AstraIconKind.BOLT),
     LOCATIONS("Локации", AstraIconKind.GLOBE),
@@ -243,15 +298,80 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     // successful sync silently reverted the server address / access key the user typed).
     var controlPlaneUrl by remember { mutableStateOf(prefs.controlPlaneUrl) }
     var subToken by remember { mutableStateOf(prefs.subToken) }
+    var subscriptionSyncInFlight by remember { mutableStateOf(false) }
+    val subscriptionSyncGate = remember { SubscriptionSyncGate() }
+    var retrySubscriptionAfterNetworkRestore by remember { mutableStateOf(false) }
+    var controlPlaneCheck by remember {
+        mutableStateOf(
+            if (controlPlaneUrl.isBlank()) {
+                ServiceCheckStatus(ServiceCheckState.ACTION_REQUIRED, "Укажите адрес сервера управления", 0L)
+            } else {
+                ServiceCheckStatus()
+            }
+        )
+    }
+    var subscriptionCheck by remember {
+        mutableStateOf(
+            when {
+                subToken.isBlank() -> ServiceCheckStatus(
+                    ServiceCheckState.ACTION_REQUIRED,
+                    "Добавьте ключ подписки для проверки",
+                    0L
+                )
+                subToken.startsWith("astra://") -> ServiceCheckStatus(
+                    ServiceCheckState.NOT_APPLICABLE,
+                    "Прямой ключ не проверяется через панель",
+                    0L
+                )
+                else -> ServiceCheckStatus()
+            }
+        )
+    }
+    var locationCheck by remember { mutableStateOf(ServiceCheckStatus()) }
     var favoriteNodeIds by remember { mutableStateOf(prefs.favoriteNodeIds) }
     var diceAnimationEnabled by remember { mutableStateOf(prefs.diceAnimationEnabled) }
 
     fun updateControlPlaneUrl(value: String) {
+        if (value != controlPlaneUrl) {
+            retrySubscriptionAfterNetworkRestore = false
+            controlPlaneCheck = if (value.isBlank()) {
+                ServiceCheckStatus(ServiceCheckState.ACTION_REQUIRED, "Укажите адрес сервера управления", 0L)
+            } else {
+                ServiceCheckStatus(ServiceCheckState.UNKNOWN, "Адрес изменён — нажмите «Проверить снова»", 0L)
+            }
+            if (subToken.isNotBlank() && !subToken.startsWith("astra://")) {
+                subscriptionCheck = ServiceCheckStatus(
+                    ServiceCheckState.UNKNOWN,
+                    "Адрес изменён — проверьте подписку снова",
+                    0L
+                )
+            }
+        }
         controlPlaneUrl = value
         prefs.controlPlaneUrl = value
     }
 
     fun updateSubToken(value: String) {
+        if (value != subToken) {
+            retrySubscriptionAfterNetworkRestore = false
+            subscriptionCheck = when {
+                value.isBlank() -> ServiceCheckStatus(
+                    ServiceCheckState.ACTION_REQUIRED,
+                    "Добавьте ключ подписки для проверки",
+                    0L
+                )
+                value.startsWith("astra://") -> ServiceCheckStatus(
+                    ServiceCheckState.NOT_APPLICABLE,
+                    "Прямой ключ не проверяется через панель",
+                    0L
+                )
+                else -> ServiceCheckStatus(
+                    ServiceCheckState.UNKNOWN,
+                    "Ключ изменён — нажмите «Проверить снова»",
+                    0L
+                )
+            }
+        }
         subToken = value
         prefs.subToken = value
     }
@@ -294,7 +414,6 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     var showSettings by remember { mutableStateOf(false) }
     var showLegalGlobal by remember { mutableStateOf(false) }
     var isSyncingSub by remember { mutableStateOf(false) }
-    var retrySubscriptionAfterNetworkRestore by remember { mutableStateOf(false) }
     var isWaitingForGithubServer by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var showBootSplash by remember { mutableStateOf(true) }
@@ -332,19 +451,28 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         if (tunnelStats.state == "CONNECTED") {
             rxHistory = (rxHistory.drop(1) + tunnelStats.rxBps)
             txHistory = (txHistory.drop(1) + tunnelStats.txBps)
-            statusBanner = null
+            if (statusBanner?.startsWith("VPN-туннель:") == true) statusBanner = null
         } else {
             rxHistory = List(32) { 0L }
             txHistory = List(32) { 0L }
             if (tunnelStats.state == "ERROR" && tunnelStats.detail.isNotBlank()) {
-                statusBanner = "Ошибка VPN-туннеля: ${tunnelStats.detail}"
+                statusBanner = "VPN-туннель: ${friendlyTunnelError(tunnelStats.detail)}"
             }
         }
     }
 
     suspend fun syncSubscription(url: String, tok: String, switchToTunnelTab: Boolean = false) {
+        if (subscriptionSyncInFlight || connectionDiagnosticsRunning) {
+            DiagnosticLog.record(context, "subscription.sync.skipped", "reason" to "request_already_running")
+            return
+        }
         retrySubscriptionAfterNetworkRestore = false
         if (tok.isBlank()) {
+            subscriptionCheck = ServiceCheckStatus(
+                ServiceCheckState.ACTION_REQUIRED,
+                "Добавьте ключ подписки, чтобы проверить доступ",
+                0L
+            )
             DiagnosticLog.record(context, "subscription.sync.skipped", "reason" to "token_missing")
             return
         }
@@ -358,26 +486,115 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             DiagnosticLog.record(context, "subscription.sync.completed", "source" to "direct_astra_uri")
             prefs.subToken = tok
             prefs.lastAstraUri = tok
-            updateCheckStatus = "Для обновлений подключите ключ подписки к серверу"
+            controlPlaneCheck = ServiceCheckStatus(
+                ServiceCheckState.NOT_APPLICABLE,
+                "Для прямого ключа сервер управления не используется",
+                0L
+            )
+            subscriptionCheck = ServiceCheckStatus(
+                ServiceCheckState.NOT_APPLICABLE,
+                "Прямой ключ сохранён; проверка панели не требуется",
+                0L
+            )
+            updateCheckStatus = "Для проверки обновлений подключите ключ подписки к серверу"
             statusBanner = "Прямой ключ AstraURI сохранён"
             if (switchToTunnelTab) currentTab = BottomTab.TUNNEL
             return
         }
         if (url.isBlank()) {
+            controlPlaneCheck = ServiceCheckStatus(
+                ServiceCheckState.ACTION_REQUIRED,
+                "Укажите адрес сервера управления в настройках",
+                0L
+            )
+            subscriptionCheck = ServiceCheckStatus(
+                ServiceCheckState.ACTION_REQUIRED,
+                "Для проверки подписки сначала укажите сервер",
+                0L
+            )
             DiagnosticLog.record(context, "subscription.sync.failed", "reason" to "control_plane_url_missing")
             updateCheckStatus = "Укажите адрес сервера в настройках"
-            statusBanner = "Укажите адрес сервера (например http://IP:8080)"
+            statusBanner = "Укажите адрес сервера управления в Настройках, затем нажмите «Проверить снова»"
             return
         }
+
+        if (!subscriptionSyncGate.tryStart()) {
+            DiagnosticLog.record(context, "subscription.sync.skipped", "reason" to "request_already_running")
+            return
+        }
+        subscriptionSyncInFlight = true
         isSyncingSub = true
-        statusBanner = null
-        repo.loadSubscription(url, tok, prefs.deviceId, prefs.deviceName)
-            .onSuccess { loaded ->
+        controlPlaneCheck = controlPlaneCheck.copy(
+            state = ServiceCheckState.CHECKING,
+            message = "Проверяем ответ сервера управления…"
+        )
+        subscriptionCheck = subscriptionCheck.copy(
+            state = ServiceCheckState.CHECKING,
+            message = "Проверяем ключ и загружаем данные…"
+        )
+        var retriesUsed = 0
+        try {
+            var result = repo.loadSubscription(url, tok, prefs.deviceId, prefs.deviceName)
+            while (
+                result.isFailure &&
+                SubscriptionSyncRetryPolicy.shouldRetry(
+                    retriesUsed = retriesUsed,
+                    isTransientFailure = result.exceptionOrNull()?.isTransientNetworkFailure() == true,
+                    hasInternetNetwork = hasInternetNetwork(context)
+                )
+            ) {
+                val retryNumber = retriesUsed + 1
+                DiagnosticLog.record(
+                    context,
+                    "subscription.sync.retry_scheduled",
+                    "host" to DiagnosticLog.host(url),
+                    "retry_attempt" to retryNumber,
+                    "max_retries" to SubscriptionSyncRetryPolicy.MAX_AUTO_RETRIES
+                )
+                statusBanner = "Сервер пока не ответил. Повторная проверка $retryNumber из ${SubscriptionSyncRetryPolicy.MAX_AUTO_RETRIES}…"
+                delay(SubscriptionSyncRetryPolicy.delayBeforeRetry(retryNumber))
+                if (url != controlPlaneUrl || tok != subToken) {
+                    controlPlaneCheck = ServiceCheckStatus(
+                        ServiceCheckState.UNKNOWN,
+                        "Проверка остановлена: настройки сервера изменились",
+                        0L
+                    )
+                    subscriptionCheck = ServiceCheckStatus(
+                        ServiceCheckState.UNKNOWN,
+                        "Проверка остановлена: ключ или сервер изменились",
+                        0L
+                    )
+                    statusBanner = null
+                    return
+                }
+                if (!hasInternetNetwork(context)) break
+                result = repo.loadSubscription(url, tok, prefs.deviceId, prefs.deviceName)
+                retriesUsed = retryNumber
+            }
+
+            result.onSuccess { loaded ->
+                val checkedAt = System.currentTimeMillis()
+                controlPlaneCheck = ServiceCheckStatus(
+                    ServiceCheckState.AVAILABLE,
+                    "Сервер ответил на запрос подписки",
+                    checkedAt
+                )
+                subscriptionCheck = ServiceCheckStatus(
+                    if (loaded.allowed) ServiceCheckState.AVAILABLE else ServiceCheckState.PROBLEM,
+                    if (loaded.allowed) {
+                        "Доступна · локаций ${loaded.nodes.size}"
+                    } else {
+                        friendlySubscriptionAccessMessage(loaded)
+                    },
+                    checkedAt
+                )
                 DiagnosticLog.record(
                     context,
                     "subscription.sync.completed",
                     "host" to DiagnosticLog.host(url),
-                    "node_count" to loaded.nodes.size
+                    "node_count" to loaded.nodes.size,
+                    "subscription_allowed" to loaded.allowed,
+                    "retry_count" to retriesUsed
                 )
                 manifest = loaded
                 prefs.controlPlaneUrl = url
@@ -412,32 +629,91 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 // before the network answers (and even when it never does).
                 repo.lastRawManifestJson.takeIf { it.isNotBlank() }?.let {
                     prefs.cachedManifestJson = it
-                    prefs.lastSyncAtMillis = System.currentTimeMillis()
+                    prefs.lastSyncAtMillis = checkedAt
                 }
+                statusBanner = subscriptionSuccessBanner(
+                    isAllowed = loaded.allowed,
+                    accessMessage = friendlySubscriptionAccessMessage(loaded)
+                )
                 if (switchToTunnelTab) currentTab = BottomTab.TUNNEL
-            }
-            .onFailure { err ->
+            }.onFailure { err ->
+                val checkedAt = System.currentTimeMillis()
                 retrySubscriptionAfterNetworkRestore = err.isTransientNetworkFailure()
+                controlPlaneCheck = when {
+                    err is SubscriptionHttpException && err.statusCode in 500..599 -> ServiceCheckStatus(
+                        ServiceCheckState.PROBLEM,
+                        "Сервер ответил с временной ошибкой",
+                        checkedAt
+                    )
+                    err is SubscriptionHttpException -> ServiceCheckStatus(
+                        ServiceCheckState.AVAILABLE,
+                        "Сервер отвечает; проверьте данные подписки",
+                        checkedAt
+                    )
+                    err.isTransientNetworkFailure() -> ServiceCheckStatus(
+                        ServiceCheckState.PROBLEM,
+                        "Нет ответа. Проверьте интернет и адрес сервера",
+                        checkedAt
+                    )
+                    else -> ServiceCheckStatus(
+                        ServiceCheckState.PROBLEM,
+                        "Не удалось проверить ответ сервера. Повторите позже",
+                        checkedAt
+                    )
+                }
+                subscriptionCheck = ServiceCheckStatus(
+                    ServiceCheckState.PROBLEM,
+                    friendlySubscriptionError(err),
+                    checkedAt
+                )
                 DiagnosticLog.record(
                     context,
                     "subscription.sync.failed",
                     "host" to DiagnosticLog.host(url),
                     "error_type" to err.javaClass.simpleName,
+                    "http_status" to (err as? SubscriptionHttpException)?.statusCode,
+                    "retry_count" to retriesUsed,
                     "network_retry_armed" to retrySubscriptionAfterNetworkRestore
                 )
-                statusBanner = if (retrySubscriptionAfterNetworkRestore) {
-                    "Сеть временно не отвечает. Повторим проверку после восстановления связи."
-                } else {
-                    "Ошибка подписки: ${err.message}"
-                }
-                updateCheckStatus = "Проверка не удалась: ${friendlyTunnelError(err.message.orEmpty())}"
+                statusBanner = friendlySubscriptionError(err)
+                updateCheckStatus = "Не удалось обновить подписку. ${friendlySubscriptionError(err)}"
             }
-        isSyncingSub = false
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val checkedAt = System.currentTimeMillis()
+            retrySubscriptionAfterNetworkRestore = error.isTransientNetworkFailure()
+            controlPlaneCheck = ServiceCheckStatus(
+                ServiceCheckState.PROBLEM,
+                if (retrySubscriptionAfterNetworkRestore) "Нет ответа. Проверьте интернет и адрес сервера" else "Проверка сервера не завершилась",
+                checkedAt
+            )
+            subscriptionCheck = ServiceCheckStatus(
+                ServiceCheckState.PROBLEM,
+                friendlySubscriptionError(error),
+                checkedAt
+            )
+            DiagnosticLog.record(
+                context,
+                "subscription.sync.failed",
+                "host" to DiagnosticLog.host(url),
+                "error_type" to error.javaClass.simpleName,
+                "retry_count" to retriesUsed,
+                "network_retry_armed" to retrySubscriptionAfterNetworkRestore
+            )
+            statusBanner = friendlySubscriptionError(error)
+            updateCheckStatus = "Не удалось обновить подписку. ${friendlySubscriptionError(error)}"
+        } finally {
+            subscriptionSyncInFlight = false
+            isSyncingSub = false
+            subscriptionSyncGate.finish()
+        }
     }
 
-    // A one-off LTE route/TLS failure is not a bad subscription. Keep the cached manifest,
-    // then retry the request when Android reports a newly restored, validated default network.
-    // Android does not let ordinary apps toggle mobile data/airplane mode themselves.
+    // A one-off LTE route/TLS failure is not a bad subscription. syncSubscription first makes
+    // at most two short retries when Android exposes an Internet-capable default network; if those
+    // fail, keep the cached manifest and wait for a new/restored validated default network. Android does not
+    // let ordinary apps toggle mobile data or airplane mode themselves.
     DisposableEffect(retrySubscriptionAfterNetworkRestore, controlPlaneUrl, subToken) {
         if (!retrySubscriptionAfterNetworkRestore || subToken.isBlank() ||
             subToken.startsWith("astra://") || controlPlaneUrl.isBlank()
@@ -449,31 +725,36 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 onDispose {}
             } else {
                 val networkAtFailure = manager.activeNetwork
-                val networkWasValidated = networkAtFailure?.let {
+                val initiallyValidated = networkAtFailure?.let {
                     manager.getNetworkCapabilities(it)
                         ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 } == true
-                var retryScheduled = false
+                val retryGate = NetworkRestoreRetryGate(
+                    networkAtFailure = networkAtFailure,
+                    initiallyValidated = initiallyValidated
+                )
 
                 fun retryWhenReady(network: Network, capabilities: NetworkCapabilities) {
-                    val networkChanged = network != networkAtFailure
-                    val becameValidated = network == networkAtFailure && !networkWasValidated &&
-                        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                    if ((!networkChanged && !becameValidated) || retryScheduled ||
-                        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                    ) return
+                    val isValidated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    if (!retryGate.shouldScheduleRetry(network, hasInternet, isValidated)) return
 
-                    retryScheduled = true
                     scope.launch {
                         delay(1_000)
                         val activeNetwork = manager.activeNetwork
                         val activeCapabilities = activeNetwork?.let { manager.getNetworkCapabilities(it) }
                         if (activeCapabilities == null ||
                             !activeCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
-                            !retrySubscriptionAfterNetworkRestore || isSyncingSub || subToken.isBlank()
+                            !activeCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                         ) {
-                            retryScheduled = false
+                            retryGate.resetScheduledRetry()
+                            return@launch
+                        }
+                        if (!retrySubscriptionAfterNetworkRestore || subscriptionSyncInFlight || isSyncingSub ||
+                            connectionDiagnosticsRunning || subToken.isBlank()
+                        ) {
+                            // Consume this network event rather than repeatedly retrying on every
+                            // capabilities callback while another check is already running.
                             return@launch
                         }
                         val transport = when {
@@ -524,9 +805,35 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
     }
 
     fun startConnectionDiagnostics() {
-        if (connectionDiagnosticsRunning) return
+        if (connectionDiagnosticsRunning || subscriptionSyncInFlight || isSyncingSub) return
         connectionDiagnosticsRunning = true
-        connectionDiagnosticsReport = "Проверяем сеть, сервер, подписку и локацию…"
+        connectionDiagnosticsReport = "Проверяем интернет, сервер управления, подписку и ping локации…"
+        controlPlaneCheck = controlPlaneCheck.copy(
+            state = ServiceCheckState.CHECKING,
+            message = "Проверяем доступность сервера…"
+        )
+        subscriptionCheck = when {
+            subToken.isBlank() -> ServiceCheckStatus(
+                ServiceCheckState.ACTION_REQUIRED,
+                "Добавьте ключ подписки для проверки доступа",
+                0L
+            )
+            subToken.startsWith("astra://") -> ServiceCheckStatus(
+                ServiceCheckState.NOT_APPLICABLE,
+                "Прямой ключ не проверяется через панель",
+                0L
+            )
+            else -> subscriptionCheck.copy(
+                state = ServiceCheckState.CHECKING,
+                message = "Проверяем ключ и данные подписки…"
+            )
+        }
+        if (selectedNode != null) {
+            locationCheck = locationCheck.copy(
+                state = ServiceCheckState.CHECKING,
+                message = "Проверяем ping до выбранной локации…"
+            )
+        }
         scope.launch {
             try {
                 val lines = mutableListOf<String>()
@@ -538,18 +845,76 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     controlPlaneUrl,
                     "/api/client/v1/app-update"
                 )
-                val apiCode = withContext(Dispatchers.IO) { probeHttpStatus(updateEndpoint) }
-                lines += if (apiCode in 200..299) {
-                    "Сервер управления: отвечает (HTTP $apiCode)"
+                var apiCode = -1
+                var managementLine = "Сервер управления: не проверен"
+                if (controlPlaneUrl.isBlank()) {
+                    controlPlaneCheck = ServiceCheckStatus(
+                        ServiceCheckState.ACTION_REQUIRED,
+                        "Укажите адрес сервера управления в настройках",
+                        0L
+                    )
+                    managementLine = "Сервер управления: укажите адрес в Настройках."
                 } else {
-                    "Сервер управления: нет ответа${if (apiCode > 0) " (HTTP $apiCode)" else ""}"
+                    apiCode = withContext(Dispatchers.IO) { probeHttpStatus(updateEndpoint) }
+                    val checkedAt = System.currentTimeMillis()
+                    controlPlaneCheck = when {
+                        apiCode in 200..299 -> ServiceCheckStatus(
+                            ServiceCheckState.AVAILABLE,
+                            "Сервер управления отвечает",
+                            checkedAt
+                        )
+                        apiCode in 300..499 -> ServiceCheckStatus(
+                            ServiceCheckState.AVAILABLE,
+                            "Сервер ответил; проверьте настройки запроса",
+                            checkedAt
+                        )
+                        apiCode >= 500 -> ServiceCheckStatus(
+                            ServiceCheckState.PROBLEM,
+                            "Сервер ответил с ошибкой. Повторите позже",
+                            checkedAt
+                        )
+                        else -> ServiceCheckStatus(
+                            ServiceCheckState.PROBLEM,
+                            "Нет ответа. Проверьте интернет и адрес сервера",
+                            checkedAt
+                        )
+                    }
+                    managementLine = when {
+                        apiCode in 200..299 -> "Сервер управления: отвечает."
+                        apiCode in 300..499 -> "Сервер управления: ответил, но запрос проверки не прошёл."
+                        apiCode >= 500 -> "Сервер управления: ответил с ошибкой; повторите проверку позже."
+                        else -> "Сервер управления: нет ответа. Проверьте интернет и адрес сервера."
+                    }
                 }
 
                 var checkedManifest: SubscriptionManifest? = null
+                var subscriptionError: Throwable? = null
+                var subscriptionLine = "Подписка: не проверена."
                 when {
-                    subToken.isBlank() -> lines += "Подписка: ключ ещё не активирован"
-                    subToken.startsWith("astra://") -> lines += "Подписка: прямой ключ, проверка панели пропущена"
-                    controlPlaneUrl.isBlank() -> lines += "Подписка: не проверена — не указан сервер"
+                    subToken.isBlank() -> {
+                        subscriptionCheck = ServiceCheckStatus(
+                            ServiceCheckState.ACTION_REQUIRED,
+                            "Добавьте ключ подписки для проверки доступа",
+                            0L
+                        )
+                        subscriptionLine = "Подписка: добавьте ключ из бота и нажмите «Проверить снова»."
+                    }
+                    subToken.startsWith("astra://") -> {
+                        subscriptionCheck = ServiceCheckStatus(
+                            ServiceCheckState.NOT_APPLICABLE,
+                            "Прямой ключ; проверка панели не используется",
+                            0L
+                        )
+                        subscriptionLine = "Подписка: используется прямой ключ; проверка панели пропущена."
+                    }
+                    controlPlaneUrl.isBlank() -> {
+                        subscriptionCheck = ServiceCheckStatus(
+                            ServiceCheckState.ACTION_REQUIRED,
+                            "Сначала укажите адрес сервера управления",
+                            0L
+                        )
+                        subscriptionLine = "Подписка: не проверена — укажите адрес сервера в Настройках."
+                    }
                     else -> {
                         val result = repo.loadSubscription(
                             controlPlaneUrl,
@@ -558,57 +923,132 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                             prefs.deviceName
                         )
                         checkedManifest = result.getOrNull()
-                        if (checkedManifest != null) {
-                            lines += "Подписка: работает, локаций ${checkedManifest?.nodes?.size ?: 0}"
+                        subscriptionError = result.exceptionOrNull()
+                        val checkedAt = System.currentTimeMillis()
+                        if (checkedManifest?.allowed == true) {
+                            subscriptionCheck = ServiceCheckStatus(
+                                ServiceCheckState.AVAILABLE,
+                                "Доступна · локаций ${checkedManifest?.nodes?.size ?: 0}",
+                                checkedAt
+                            )
+                            controlPlaneCheck = ServiceCheckStatus(
+                                ServiceCheckState.AVAILABLE,
+                                "Сервер ответил на запрос подписки",
+                                checkedAt
+                            )
+                            managementLine = "Сервер управления: ответил на запрос подписки."
+                            subscriptionLine = "Подписка: доступна, локаций ${checkedManifest?.nodes?.size ?: 0}."
+                        } else if (checkedManifest != null) {
+                            subscriptionCheck = ServiceCheckStatus(
+                                ServiceCheckState.PROBLEM,
+                                friendlySubscriptionAccessMessage(checkedManifest!!),
+                                checkedAt
+                            )
+                            if (apiCode < 0) {
+                                controlPlaneCheck = ServiceCheckStatus(
+                                    ServiceCheckState.AVAILABLE,
+                                    "Сервер отвечает; доступ по подписке приостановлен",
+                                    checkedAt
+                                )
+                                managementLine = "Сервер управления: ответил; доступ по подписке приостановлен."
+                            }
+                            subscriptionLine = "Подписка: ${friendlySubscriptionAccessMessage(checkedManifest!!)}"
                         } else {
-                            val error = result.exceptionOrNull()
-                            lines += "Подписка: ${error?.let { friendlyTunnelError(it.message.orEmpty()) } ?: "не удалось проверить"}"
+                            val error = subscriptionError ?: IllegalStateException("Subscription check failed")
+                            subscriptionCheck = ServiceCheckStatus(
+                                ServiceCheckState.PROBLEM,
+                                friendlySubscriptionError(error),
+                                checkedAt
+                            )
+                            if (error is SubscriptionHttpException && apiCode < 0) {
+                                controlPlaneCheck = if (error.statusCode in 500..599) {
+                                    ServiceCheckStatus(
+                                        ServiceCheckState.PROBLEM,
+                                        "Сервер ответил с временной ошибкой",
+                                        checkedAt
+                                    )
+                                } else {
+                                    ServiceCheckStatus(
+                                        ServiceCheckState.AVAILABLE,
+                                        "Сервер отвечает; подписка требует проверки",
+                                        checkedAt
+                                    )
+                                }
+                                managementLine = "Сервер управления: ответил, но подписку не подтвердил."
+                            } else if (error.isTransientNetworkFailure() && apiCode < 0) {
+                                controlPlaneCheck = ServiceCheckStatus(
+                                    ServiceCheckState.PROBLEM,
+                                    "Нет ответа. Проверьте интернет и адрес сервера",
+                                    checkedAt
+                                )
+                                managementLine = "Сервер управления: нет ответа. Проверьте интернет и адрес сервера."
+                            }
+                            subscriptionLine = "Подписка: ${friendlySubscriptionError(error)}"
                         }
                     }
                 }
+                lines += managementLine
+                lines += subscriptionLine
 
-                val candidateNode = checkedManifest?.nodes?.firstOrNull { it.id == prefs.selectedNodeId }
-                    ?: checkedManifest?.nodes?.firstOrNull { it.id == checkedManifest?.recommendedNodeId }
-                    ?: selectedNode
-                // Port probes are only a best-effort check: a healthy UDP-only tunnel may not
-                // accept a separate TCP/HTTPS probe. A live native tunnel is stronger evidence.
-                val tunnelConfirmsConnection = tunnelStats.state == "CONNECTED" &&
-                    tunnelStats.serverSilenceSec < 25L
+                val selectedNodeId = selectedNode?.id ?: prefs.selectedNodeId
+                val candidateNode = checkedManifest?.nodes?.firstOrNull { it.id == selectedNodeId } ?: selectedNode
                 var nodePing = -1
                 if (candidateNode != null) {
+                    locationCheck = locationCheck.copy(
+                        state = ServiceCheckState.CHECKING,
+                        message = "Проверяем ping до ${candidateNode.name}…"
+                    )
                     nodePing = withContext(Dispatchers.IO) {
-                        val udpPing = NodeLatencyProbe.tcpPing(candidateNode.udpEndpoint)
-                        if (udpPing > 0) udpPing else NodeLatencyProbe.httpPing(candidateNode.tlsEndpoint)
+                        val tcpPing = NodeLatencyProbe.tcpPing(candidateNode.udpEndpoint)
+                        if (tcpPing > 0) tcpPing else NodeLatencyProbe.httpPing(candidateNode.tlsEndpoint)
                     }
-                    lines += when {
-                        nodePing > 0 -> "Локация ${candidateNode.name}: отвечает, $nodePing мс"
-                        tunnelConfirmsConnection -> "Локация ${candidateNode.name}: VPN-туннель работает; отдельный тест порта недоступен"
-                        else -> "Локация ${candidateNode.name}: отдельная проверка доступности не прошла"
+                    val checkedAt = System.currentTimeMillis()
+                    if (nodePing > 0) {
+                        pingResults = pingResults + (candidateNode.id to nodePing)
+                        locationCheck = ServiceCheckStatus(
+                            ServiceCheckState.AVAILABLE,
+                            "$nodePing мс · отдельный ping до узла",
+                            checkedAt
+                        )
+                        lines += "Ping локации ${candidateNode.name}: $nodePing мс (измерен отдельно с этого устройства)."
+                    } else {
+                        pingResults = pingResults - candidateNode.id
+                        locationCheck = ServiceCheckStatus(
+                            ServiceCheckState.PROBLEM,
+                            "Отдельный ping не получил ответа; это не проверка панели или VPN-туннеля",
+                            checkedAt
+                        )
+                        lines += "Ping локации ${candidateNode.name}: нет ответа на отдельный тест. Это не определяет состояние панели или VPN-туннеля."
                     }
                 } else {
-                    lines += "Локация: ещё не выбрана"
+                    locationCheck = ServiceCheckStatus(
+                        ServiceCheckState.ACTION_REQUIRED,
+                        "Выберите локацию, чтобы проверить ping",
+                        0L
+                    )
+                    lines += "Ping локации: выберите сервер на вкладке «Локации»."
                 }
 
                 lines += when (tunnelStats.state.uppercase()) {
                     "CONNECTED" -> if (tunnelStats.serverSilenceSec >= 25L) {
-                        "VPN: подключён, но сервер не отвечает ${tunnelStats.serverSilenceSec} с"
-                    } else if (tunnelStats.serverSilenceSec >= 0L) {
-                        "VPN: подключён, сервер отвечает"
+                        "VPN-туннель: подключён; давно нет ответа от VPN-сервера."
                     } else {
-                        "VPN: подключён по системному статусу"
+                        "VPN-туннель: подключён."
                     }
-                    "CONNECTING" -> "VPN: выполняется подключение"
-                    "ERROR" -> "VPN: ${friendlyTunnelError(tunnelStats.detail)}"
-                    else -> "VPN: выключен"
+                    "CONNECTING" -> "VPN-туннель: выполняется подключение."
+                    "ERROR" -> "VPN-туннель: ${friendlyTunnelError(tunnelStats.detail)}"
+                    else -> "VPN-туннель: выключен."
                 }
 
                 val advice = when {
-                    !internetOk && apiCode !in 200..299 -> "Совет: проверьте Wi‑Fi или мобильную сеть."
-                    apiCode !in 200..299 -> "Совет: проверьте адрес и доступность сервера управления."
-                    subToken.isBlank() -> "Совет: активируйте ключ доступа из Telegram."
-                    candidateNode != null && nodePing <= 0 && !tunnelConfirmsConnection -> "Совет: если VPN не подключается, попробуйте другую локацию или повторите проверку позже."
-                    tunnelStats.state == "ERROR" -> "Совет: переподключитесь; если ошибка повторится, отправьте журнал диагностики."
-                    else -> "Критичных проблем при проверке не обнаружено."
+                    !internetOk && apiCode < 0 && checkedManifest == null && subscriptionError !is SubscriptionHttpException ->
+                        "Совет: сеть ещё не подтверждена и сервер не ответил. Проверьте мобильную сеть или Wi‑Fi, затем нажмите «Проверить снова»."
+                    controlPlaneCheck.state == ServiceCheckState.PROBLEM -> "Совет: проверьте адрес сервера управления и повторите проверку позже."
+                    subToken.isBlank() -> "Совет: добавьте ключ доступа из Telegram-бота."
+                    subscriptionCheck.state == ServiceCheckState.PROBLEM -> "Совет: проверьте ключ и срок подписки; при повторе отправьте журнал диагностики."
+                    candidateNode != null && nodePing <= 0 -> "Совет: отдельный ping не подтверждает отказ туннеля; если VPN не подключается, попробуйте другую локацию."
+                    tunnelStats.state == "ERROR" -> "Совет: проверьте интернет или выберите другую локацию; при повторе отправьте журнал диагностики."
+                    else -> "Проверка завершена. Статус VPN-туннеля, подписки и ping локации показан отдельно."
                 }
                 lines += advice
                 connectionDiagnosticsReport = lines.joinToString("\n")
@@ -616,15 +1056,45 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     context,
                     "connection.diagnostics.completed",
                     "internet_ok" to internetOk,
-                    "control_plane_ok" to (apiCode in 200..299),
-                    "subscription_ok" to (checkedManifest != null),
+                    "control_plane_responded" to (
+                        apiCode > 0 || checkedManifest != null || subscriptionError is SubscriptionHttpException
+                    ),
+                    "control_plane_http_status" to apiCode.takeIf { it > 0 },
+                    "subscription_ok" to (checkedManifest?.allowed == true),
+                    "subscription_response_received" to (checkedManifest != null),
+                    "subscription_allowed" to checkedManifest?.allowed,
+                    "subscription_error_type" to subscriptionError?.javaClass?.simpleName,
+                    "subscription_http_status" to (subscriptionError as? SubscriptionHttpException)?.statusCode,
                     "node_reachable" to (nodePing > 0),
+                    "node_ping_ms" to nodePing.takeIf { it > 0 },
                     "tunnel_state" to tunnelStats.state
                 )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                connectionDiagnosticsReport = "Не удалось завершить проверку. Проверьте сеть и повторите попытку."
+                val checkedAt = System.currentTimeMillis()
+                connectionDiagnosticsReport = "Не удалось завершить проверку. Проверьте интернет и нажмите «Проверить снова»."
+                if (controlPlaneCheck.state == ServiceCheckState.CHECKING) {
+                    controlPlaneCheck = ServiceCheckStatus(
+                        ServiceCheckState.PROBLEM,
+                        "Не удалось проверить сервер. Повторите позже",
+                        checkedAt
+                    )
+                }
+                if (subscriptionCheck.state == ServiceCheckState.CHECKING) {
+                    subscriptionCheck = ServiceCheckStatus(
+                        ServiceCheckState.PROBLEM,
+                        "Не удалось проверить подписку. Проверьте ключ и подключение",
+                        checkedAt
+                    )
+                }
+                if (locationCheck.state == ServiceCheckState.CHECKING) {
+                    locationCheck = ServiceCheckStatus(
+                        ServiceCheckState.PROBLEM,
+                        "Не удалось проверить ping. Попробуйте ещё раз",
+                        checkedAt
+                    )
+                }
                 DiagnosticLog.record(
                     context,
                     "connection.diagnostics.failed",
@@ -636,8 +1106,22 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         }
     }
 
+    fun checkConnectionAgain() {
+        if (connectionDiagnosticsRunning || subscriptionSyncInFlight || isSyncingSub) return
+        if (subToken.isNotBlank() && !subToken.startsWith("astra://")) {
+            scope.launch {
+                syncSubscription(controlPlaneUrl, subToken)
+                // Re-measure the selected node after the refresh; that RTT is independent of
+                // whether the control plane accepted the subscription request.
+                lastPingAt = System.currentTimeMillis()
+            }
+        } else {
+            startConnectionDiagnostics()
+        }
+    }
+
     fun checkForUpdatesNow() {
-        if (isSyncingSub) return
+        if (isSyncingSub || subscriptionSyncInFlight || connectionDiagnosticsRunning) return
         if (subToken.isNotBlank() && !subToken.startsWith("astra://")) {
             updateCheckStatus = "Проверяем версию на сервере…"
             scope.launch { syncSubscription(controlPlaneUrl, subToken) }
@@ -667,7 +1151,8 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             }.onSuccess {
                 updateCheckStatus = "APK скачан — подтвердите установку в Android"
             }.onFailure { err ->
-                statusBanner = "Ошибка автообновления: ${err.message}"
+                DiagnosticLog.record(context, "app_update.download_failed", "error_type" to err.javaClass.simpleName)
+                statusBanner = "Не удалось скачать обновление. Проверьте интернет и повторите позже."
                 updateCheckStatus = "Не удалось скачать обновление"
             }
             updateProgressPct = null
@@ -704,8 +1189,8 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             favoriteNodeIds = prefs.favoriteNodeIds
             labServer = target
             prefs.githubDemoWssBlocked = target == "github"
-            controlPlaneUrl = prefs.controlPlaneUrl
-            subToken = prefs.subToken
+            updateControlPlaneUrl(prefs.controlPlaneUrl)
+            updateSubToken(prefs.subToken)
             manifest = null
             selectedNode = null
             pingResults = emptyMap()
@@ -792,8 +1277,8 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     "host" to DiagnosticLog.host(ready.controlPlaneUrl),
                     "wss_verified" to ready.wssUpgradeVerified
                 )
-                controlPlaneUrl = ready.controlPlaneUrl
-                subToken = ready.subscriptionToken
+                updateControlPlaneUrl(ready.controlPlaneUrl)
+                updateSubToken(ready.subscriptionToken)
                 prefs.controlPlaneUrl = ready.controlPlaneUrl
                 prefs.subToken = ready.subscriptionToken
                 statusBanner = "Сервер готов. Загружаем подключение…"
@@ -843,11 +1328,14 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 DiagnosticLog.record(
                     context,
                     "github.lab_server.failed",
-                    "error_type" to error.javaClass.simpleName,
-                    "error_message" to error.message
+                    "error_type" to error.javaClass.simpleName
                 )
             }
-            statusBanner = error.message ?: "Не удалось запустить GitHub-сервер"
+            statusBanner = if (target == "github") {
+                "Не удалось запустить демо-сервер GitHub. Проверьте интернет и повторите попытку."
+            } else {
+                "Не удалось переключить сервер. Проверьте подключение и повторите попытку."
+            }
         } finally {
             githubUserCode = null
             isWaitingForGithubServer = false
@@ -919,14 +1407,71 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         }
     }
 
-    // Measure true latency to every node whenever the subscription refreshes (and every 60 s)
-    LaunchedEffect(manifest?.subscriptionToken, lastPingAt) {
+    // Measure real latency from this device after a subscription refresh, node selection, or
+    // an explicit ping request. Keep this status separate from control-plane and tunnel health.
+    LaunchedEffect(manifest?.subscriptionToken, lastPingAt, selectedNode?.id) {
         val nodes = manifest?.nodes.orEmpty()
-        if (nodes.isEmpty()) return@LaunchedEffect
+        val selectedId = selectedNode?.id
+        if (nodes.isEmpty() || selectedId.isNullOrBlank()) {
+            locationCheck = if (selectedNode == null) {
+                ServiceCheckStatus(
+                    ServiceCheckState.ACTION_REQUIRED,
+                    "Выберите локацию, чтобы проверить ping",
+                    0L
+                )
+            } else {
+                ServiceCheckStatus(
+                    ServiceCheckState.PROBLEM,
+                    "Список локаций не загружен. Обновите подписку и повторите проверку",
+                    0L
+                )
+            }
+            return@LaunchedEffect
+        }
+        val nodeId = selectedId ?: return@LaunchedEffect
+
         isPinging = true
-        val measured = NodeLatencyProbe.measureAll(nodes)
-        if (measured.isNotEmpty()) pingResults = pingResults + measured
-        isPinging = false
+        locationCheck = locationCheck.copy(
+            state = ServiceCheckState.CHECKING,
+            message = "Проверяем ping до выбранной локации…"
+        )
+        try {
+            val measured = NodeLatencyProbe.measureAll(nodes)
+            val probedIds = nodes.mapTo(mutableSetOf()) { it.id }
+            pingResults = (pingResults - probedIds) + measured
+            val selectedPing = measured[nodeId]
+            val checkedAt = System.currentTimeMillis()
+            locationCheck = if (selectedPing != null) {
+                ServiceCheckStatus(
+                    ServiceCheckState.AVAILABLE,
+                    "$selectedPing мс · измерено с этого устройства",
+                    checkedAt
+                )
+            } else {
+                ServiceCheckStatus(
+                    ServiceCheckState.PROBLEM,
+                    "Нет ответа на отдельный ping. Это не подтверждает отказ VPN-туннеля или панели",
+                    checkedAt
+                )
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val checkedAt = System.currentTimeMillis()
+            pingResults = pingResults - nodeId
+            locationCheck = ServiceCheckStatus(
+                ServiceCheckState.PROBLEM,
+                "Не удалось измерить ping. Проверьте сеть или повторите проверку",
+                checkedAt
+            )
+            DiagnosticLog.record(
+                context,
+                "connection.location_ping.failed",
+                "error_type" to error.javaClass.simpleName
+            )
+        } finally {
+            isPinging = false
+        }
     }
 
     fun triggerConnectOrDisconnect() {
@@ -935,7 +1480,10 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 action = AstraVpnService.ACTION_DISCONNECT
             }
             runCatching { context.startService(stop) }
-                .onFailure { err -> statusBanner = "Ошибка остановки сервиса: ${err.message}" }
+                .onFailure { error ->
+                    DiagnosticLog.record(context, "vpn.stop_service.failed", "error_type" to error.javaClass.simpleName)
+                    statusBanner = "Не удалось остановить VPN-сервис. Повторите действие или перезапустите приложение."
+                }
         } else if (labServer == "github" && prefs.githubDemoWssBlocked) {
             DiagnosticLog.record(context, "vpn.start.blocked", "reason" to "github_wss_preflight_failed")
             statusBanner = "Зеркало GitHub не прошло WSS-проверку (нужен HTTP 101). VPN не запускаю."
@@ -959,8 +1507,9 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             } else {
                 runCatching {
                     startVpnService(context, targetUri, transportMode, killSwitchEnabled, activeSplitApps(), splitOnlySelected)
-                }.onFailure { err ->
-                    statusBanner = "Не удалось запустить VPN-сервис: ${err.message}"
+                }.onFailure { error ->
+                    DiagnosticLog.record(context, "vpn.start_service.failed", "error_type" to error.javaClass.simpleName)
+                    statusBanner = "Не удалось запустить VPN. Проверьте разрешение на подключение и выбранную локацию."
                 }
             }
         }
@@ -1102,6 +1651,11 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         selectedNode = selectedNode,
                         manifest = manifest,
                         livePingMs = selectedNode?.let { pingResults[it.id] },
+                        controlPlaneCheck = controlPlaneCheck,
+                        subscriptionCheck = subscriptionCheck,
+                        locationCheck = locationCheck,
+                        isCheckingConnection = connectionDiagnosticsRunning || isSyncingSub || subscriptionSyncInFlight,
+                        onCheckConnection = ::checkConnectionAgain,
                         onOpenRenew = {
                             val link = manifest?.botRenewUrl.orEmpty().ifBlank { prefs.supportTelegram }
                             if (link.isBlank()) {
@@ -1212,8 +1766,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         onQuickConnect = { rawKey ->
                             val key = rawKey.trim()
                             if (key.isNotBlank()) {
-                                subToken = key
-                                prefs.subToken = key
+                                updateSubToken(key)
                                 scope.launch {
                                     syncSubscription(controlPlaneUrl, key, switchToTunnelTab = true)
                                 }
@@ -1255,8 +1808,8 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         },
                         onActivateKey = { host, tok ->
                             val url = host ?: controlPlaneUrl
-                            controlPlaneUrl = url
-                            subToken = tok
+                            updateControlPlaneUrl(url)
+                            updateSubToken(tok)
                             scope.launch {
                                 syncSubscription(url, tok, switchToTunnelTab = true)
                             }
@@ -1272,7 +1825,15 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                                         manifest = updated
                                         statusBanner = "Старые смартфоны отвязаны от подписки"
                                     }
-                                    .onFailure { err -> statusBanner = "Ошибка сброса: ${err.message}" }
+                                    .onFailure { err ->
+                                        DiagnosticLog.record(
+                                            context,
+                                            "subscription.devices_reset.failed",
+                                            "error_type" to err.javaClass.simpleName,
+                                            "http_status" to (err as? SubscriptionHttpException)?.statusCode
+                                        )
+                                        statusBanner = "Не удалось сбросить список устройств. ${friendlySubscriptionError(err)}"
+                                    }
                                 isSyncingSub = false
                             }
                         },
@@ -1342,7 +1903,15 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                             manifest = updated
                             statusBanner = "Старые смартфоны отвязаны от подписки"
                         }
-                        .onFailure { err -> statusBanner = "Ошибка сброса: ${err.message}" }
+                        .onFailure { err ->
+                            DiagnosticLog.record(
+                                context,
+                                "subscription.devices_reset.failed",
+                                "error_type" to err.javaClass.simpleName,
+                                "http_status" to (err as? SubscriptionHttpException)?.statusCode
+                            )
+                            statusBanner = "Не удалось сбросить список устройств. ${friendlySubscriptionError(err)}"
+                        }
                     isSyncingSub = false
                 }
             },
@@ -1560,10 +2129,16 @@ private fun TopCyberHeader(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(RoundedCornerShape(13.dp))
                 .background(Brush.verticalGradient(listOf(CyberSurfaceRaised, CyberSurfaceSunken)))
                 .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(13.dp))
-                .pressable(scaleDown = 0.94f, onClick = onOpenSplitTunnel)
+                .pressable(
+                    scaleDown = 0.94f,
+                    accessibilityLabel = "Настроить раздельное туннелирование",
+                    accessibilityStateDescription = "Приложений в списке: $excludedCount",
+                    onClick = onOpenSplitTunnel
+                )
                 .padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
             AstraIcon(AstraIconKind.SPLIT, iconSize = 13.dp, tint = CyberCyan)
@@ -1584,11 +2159,15 @@ private fun TopCyberHeader(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .size(48.dp)
+                .clip(RoundedCornerShape(14.dp))
                 .background(Brush.verticalGradient(listOf(CyberSurfaceRaised, CyberSurfaceSunken)))
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
-                .pressable(scaleDown = 0.92f, onClick = onOpenSettings)
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                .pressable(
+                    scaleDown = 0.92f,
+                    accessibilityLabel = "Открыть настройки",
+                    onClick = onOpenSettings
+                )
         ) {
             AstraIcon(AstraIconKind.GEAR, iconSize = 16.dp, tint = CyberCyan)
         }
@@ -1603,25 +2182,177 @@ private fun TopCyberHeader(
 private fun friendlyTunnelError(detail: String): String {
     val d = detail.lowercase()
     return when {
-        detail.isBlank() -> "Проверьте соединение и попробуйте ещё раз"
-        d.contains("timeout") || d.contains("таймаут") -> "Сервер не отвечает — попробуйте другую локацию"
+        detail.isBlank() -> "Не удалось подключить VPN. Проверьте интернет и попробуйте ещё раз."
+        d.contains("timeout") || d.contains("таймаут") ->
+            "VPN-сервер не ответил. Проверьте интернет или попробуйте другую локацию."
         d.contains("refused") || d.contains("unreachable") || d.contains("нет сети") ->
-            "Сервер недоступен — проверьте интернет или смените локацию"
+            "Не удалось связаться с VPN-сервером. Проверьте интернет или выберите другую локацию."
         d.contains("quota") || d.contains("traffic") || d.contains("лимит") ->
-            "Закончился трафик по тарифу — продлите подписку"
-        d.contains("expired") || d.contains("истек") -> "Подписка истекла — продлите доступ"
+            "Закончился трафик по тарифу. Проверьте подписку или обратитесь в поддержку."
+        d.contains("expired") || d.contains("истек") ->
+            "Подписка истекла. Проверьте статус подписки и обратитесь к продавцу для продления."
         d.contains("auth") || d.contains("unauthorized") || d.contains("ключ") ->
-            "Ключ не подошёл — вставьте актуальный sub_… из бота"
-        else -> "Не удалось подключиться — попробуйте другую локацию"
+            "Сервер VPN не принял ключ. Проверьте, что используете актуальный ключ из бота."
+        else -> "Не удалось установить VPN-туннель. Проверьте интернет и выбранную локацию; при повторе отправьте журнал диагностики."
     }
 }
 
 @Composable
-private fun TunnelDashboardTab(
+private fun ConnectionCheckRow(
+    title: String,
+    check: ServiceCheckStatus,
+    currentStatus: Boolean = false
+) {
+    val accent = when (check.state) {
+        ServiceCheckState.AVAILABLE -> CyberEmeraldBright
+        ServiceCheckState.CHECKING, ServiceCheckState.ACTION_REQUIRED -> CyberAmber
+        ServiceCheckState.PROBLEM -> CyberRed
+        ServiceCheckState.UNKNOWN, ServiceCheckState.NOT_APPLICABLE -> CyberTextDim
+    }
+    val timeLabel = when {
+        check.state == ServiceCheckState.CHECKING -> "Проверяем…"
+        currentStatus -> "Текущий статус"
+        check.checkedAtMillis > 0L -> "Последняя: ${DateFormat.format("HH:mm", check.checkedAtMillis)}"
+        else -> "Ещё не проверяли"
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = timeLabel,
+                color = CyberTextDim,
+                fontSize = 9.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        Text(
+            text = check.message,
+            color = if (check.state == ServiceCheckState.PROBLEM) Color(0xFFFCA5A5) else CyberTextMuted,
+            fontSize = 10.5.sp,
+            lineHeight = 14.sp,
+            modifier = Modifier.padding(start = 15.dp, top = 2.dp),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ConnectionChecksCard(
+    tunnelStats: TunnelRuntimeStats,
+    selectedNodeName: String?,
+    controlPlaneCheck: ServiceCheckStatus,
+    subscriptionCheck: ServiceCheckStatus,
+    locationCheck: ServiceCheckStatus,
+    isChecking: Boolean,
+    onCheckAgain: () -> Unit
+) {
+    val tunnelCheck = when (tunnelStats.state.uppercase()) {
+        "CONNECTED" -> if (tunnelStats.serverSilenceSec >= 25L) {
+            ServiceCheckStatus(
+                ServiceCheckState.PROBLEM,
+                "Туннель подключён, но давно нет ответа от VPN-сервера",
+                0L
+            )
+        } else {
+            ServiceCheckStatus(ServiceCheckState.AVAILABLE, "VPN-туннель подключён", 0L)
+        }
+        "CONNECTING" -> ServiceCheckStatus(ServiceCheckState.CHECKING, "Подключаем VPN-туннель…", 0L)
+        "ERROR" -> ServiceCheckStatus(ServiceCheckState.PROBLEM, friendlyTunnelError(tunnelStats.detail), 0L)
+        else -> ServiceCheckStatus(ServiceCheckState.UNKNOWN, "VPN-туннель выключен", 0L)
+    }
+    val locationStatus = if (selectedNodeName.isNullOrBlank()) {
+        ServiceCheckStatus(ServiceCheckState.ACTION_REQUIRED, "Сначала выберите локацию", 0L)
+    } else {
+        locationCheck
+    }
+
+    PanelCard(
+        modifier = Modifier.fillMaxWidth(),
+        highlightBorder = CyberPanelBorder,
+        contentPadding = 14.dp
+    ) {
+        SectionLabel("СОСТОЯНИЕ СОЕДИНЕНИЯ")
+        Spacer(modifier = Modifier.height(10.dp))
+        ConnectionCheckRow("VPN-туннель", tunnelCheck, currentStatus = true)
+        Spacer(modifier = Modifier.height(9.dp))
+        ConnectionCheckRow("Сервер управления", controlPlaneCheck)
+        Spacer(modifier = Modifier.height(9.dp))
+        ConnectionCheckRow("Подписка", subscriptionCheck)
+        Spacer(modifier = Modifier.height(9.dp))
+        ConnectionCheckRow(
+            title = if (selectedNodeName.isNullOrBlank()) "Ping выбранной локации" else "Ping · $selectedNodeName",
+            check = locationStatus
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            "Ping проверяет только задержку до локации — он не подтверждает доступность панели или подписки. Ошибка синхронизации сама по себе не отключает уже работающий VPN-туннель.",
+            color = CyberTextDim,
+            fontSize = 10.sp,
+            lineHeight = 14.sp
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onCheckAgain,
+            enabled = !isChecking,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            if (isChecking) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(15.dp),
+                    color = CyberCyan,
+                    strokeWidth = 2.dp
+                )
+            } else {
+                AstraIcon(AstraIconKind.REFRESH, iconSize = 14.dp, tint = CyberCyan)
+            }
+            Spacer(modifier = Modifier.width(7.dp))
+            Text(
+                text = if (isChecking) "Проверяем соединение…" else "Проверить снова",
+                color = CyberCyan,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+internal fun TunnelDashboardTab(
     tunnelStats: TunnelRuntimeStats,
     selectedNode: VpnNodeItem?,
     manifest: SubscriptionManifest?,
     livePingMs: Int?,
+    controlPlaneCheck: ServiceCheckStatus,
+    subscriptionCheck: ServiceCheckStatus,
+    locationCheck: ServiceCheckStatus,
+    isCheckingConnection: Boolean,
+    onCheckConnection: () -> Unit,
     nodeCount: Int,
     onOpenRenew: () -> Unit,
     onOpenSupport: () -> Unit,
@@ -1777,10 +2508,7 @@ private fun TunnelDashboardTab(
                 text = when {
                     isError -> friendlyTunnelError(tunnelStats.detail)
                     isConnecting -> "Пожалуйста, подождите"
-                    isConnected -> {
-                        val ping = livePingMs ?: selectedNode?.latencyMs ?: 0
-                        "${selectedNode?.name ?: "Сервер"} · $ping мс"
-                    }
+                    isConnected -> "${selectedNode?.name ?: "Сервер"} · VPN-туннель"
                     else -> if (BuildConfig.IS_COMMERCIAL) {
                         "Нажмите на кубик, чтобы защититься"
                     } else {
@@ -1797,26 +2525,41 @@ private fun TunnelDashboardTab(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Big monospace session timer
-        Text(
-            text = formatDurationHms(tunnelStats.uptimeSec),
-            color = if (isConnected) Color.White else Color(0xFF33415C),
-            fontSize = 46.sp,
-            fontWeight = FontWeight.Light,
-            fontFamily = FontFamily.Monospace,
-            letterSpacing = 1.sp,
-            maxLines = 1,
-            softWrap = false
-        )
-        Text(
-            text = "ВРЕМЯ ПОДКЛЮЧЕНИЯ",
-            color = CyberTextDim,
-            fontSize = 8.5.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 2.sp,
-            maxLines = 1,
-            softWrap = false
-        )
+        // High-contrast timer remains readable even when the VPN is off; state colors are
+        // paired with the visible status text above and a single descriptive TalkBack node.
+        val sessionTimer = formatDurationHms(tunnelStats.uptimeSec)
+        val timerColor = when {
+            isError -> Color(0xFFFCA5A5)
+            isStale || isConnecting -> Color(0xFFFDE68A)
+            isConnected -> Color.White
+            else -> Color(0xFFC7D2E0)
+        }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.clearAndSetSemantics {
+                contentDescription = "Время подключения: ${formatDurationCompact(tunnelStats.uptimeSec)}"
+            }
+        ) {
+            Text(
+                text = sessionTimer,
+                color = timerColor,
+                fontSize = 46.sp,
+                fontWeight = FontWeight.Light,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 1.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = "ВРЕМЯ ПОДКЛЮЧЕНИЯ",
+                color = CyberTextMuted,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.6.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
 
         Spacer(modifier = Modifier.height(2.dp))
 
@@ -1829,6 +2572,7 @@ private fun TunnelDashboardTab(
             isConnected = isConnected && !isStale,
             isConnecting = isConnecting,
             isStale = isStale,
+            isError = isError,
             transportLabel = transportLabel,
             diceAnimationEnabled = diceAnimationEnabled,
             onClick = onTogglePower
@@ -1838,7 +2582,8 @@ private fun TunnelDashboardTab(
                 isConnected = isConnected && !isStale,
                 isConnecting = isConnecting,
                 isStale = isStale,
-                transportLabel = transportLabel
+                transportLabel = transportLabel,
+                isError = isError
             )
         }
 
@@ -1964,14 +2709,16 @@ private fun TunnelDashboardTab(
                         )
                         Text(
                             text = if (selectedNode != null) {
-                                val ping = livePingMs ?: selectedNode.latencyMs
                                 val load = selectedNode.loadPercent
-                                val quality = when {
-                                    ping <= 60 -> "Оптимальный"
-                                    ping <= 140 -> "Хороший"
-                                    else -> "Высокий пинг"
-                                }
-                                "$ping мс · $quality · $load%"
+                                val pingLabel = livePingMs?.let { ping ->
+                                    val quality = when {
+                                        ping <= 60 -> "Оптимальный"
+                                        ping <= 140 -> "Хороший"
+                                        else -> "Высокий пинг"
+                                    }
+                                    "$ping мс · $quality"
+                                } ?: "Ping ещё не измерен"
+                                "$pingLabel · $load% загрузка"
                             } else {
                                 "Нажмите, чтобы выбрать"
                             },
@@ -1986,8 +2733,8 @@ private fun TunnelDashboardTab(
                 if (selectedNode != null) {
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "${livePingMs ?: selectedNode.latencyMs}",
-                            color = CyberEmeraldBright,
+                            text = livePingMs?.toString() ?: "—",
+                            color = if (livePingMs != null) CyberEmeraldBright else CyberTextDim,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.ExtraBold,
                             fontFamily = FontFamily.Monospace,
@@ -2010,6 +2757,20 @@ private fun TunnelDashboardTab(
 
         Spacer(modifier = Modifier.height(9.dp))
 
+        Spacer(modifier = Modifier.height(10.dp))
+
+        ConnectionChecksCard(
+            tunnelStats = tunnelStats,
+            selectedNodeName = selectedNode?.name,
+            controlPlaneCheck = controlPlaneCheck,
+            subscriptionCheck = subscriptionCheck,
+            locationCheck = locationCheck,
+            isChecking = isCheckingConnection,
+            onCheckAgain = onCheckConnection
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
         // Quick actions — new: copy IP, refresh subscription, one-tap QR/connect link
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2018,6 +2779,7 @@ private fun TunnelDashboardTab(
             QuickActionChip(
                 icon = AstraIconKind.COPY,
                 label = "IP",
+                accessibilityLabel = "Скопировать IP-адрес",
                 accent = CyberCyan,
                 enabled = assignedIp != null,
                 modifier = Modifier.weight(1f),
@@ -2026,6 +2788,7 @@ private fun TunnelDashboardTab(
             QuickActionChip(
                 icon = AstraIconKind.REFRESH,
                 label = if (isSyncing) "Обновление" else "Обновить",
+                accessibilityLabel = "Обновить подписку",
                 accent = CyberEmeraldBright,
                 loading = isSyncing,
                 modifier = Modifier.weight(1.15f),
@@ -2034,6 +2797,7 @@ private fun TunnelDashboardTab(
             QuickActionChip(
                 icon = AstraIconKind.QR,
                 label = "QR-код",
+                accessibilityLabel = "Сканировать QR-код",
                 accent = CyberBlue,
                 modifier = Modifier.weight(1.1f),
                 onClick = onScanQr
@@ -2068,7 +2832,13 @@ private fun TunnelDashboardTab(
                             if (active) Brush.horizontalGradient(listOf(Color(0xFF0E7490), Color(0xFF0284C7)))
                             else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
                         )
-                        .pressable(scaleDown = 0.95f, onClick = { onChangeTransport(mode) })
+                        .heightIn(min = 48.dp)
+                        .pressable(
+                            scaleDown = 0.95f,
+                            accessibilityLabel = "Режим соединения: $label",
+                            accessibilityStateDescription = if (active) "Выбран" else "Не выбран",
+                            onClick = { onChangeTransport(mode) }
+                        )
                         .padding(vertical = 9.dp)
                 ) {
                     AstraIcon(
@@ -2355,6 +3125,7 @@ private fun LocationsTab(
                 }
             }
             fastestNode?.let { node ->
+                val pingLabel = pingResults[node.id]?.let { "$it мс" } ?: "оценка ${node.latencyMs} мс"
                 TextButton(
                     onClick = { onSelectNode(node) },
                     enabled = !isSyncing,
@@ -2362,7 +3133,7 @@ private fun LocationsTab(
                     contentPadding = PaddingValues(vertical = 2.dp)
                 ) {
                     Text(
-                        "Выбрать быстрый сервер: ${node.name} · ${pingResults[node.id] ?: node.latencyMs} мс",
+                        "Выбрать быстрый сервер: ${node.name} · $pingLabel",
                         color = CyberEmeraldBright,
                         fontSize = 12.sp,
                         maxLines = 1,
@@ -2387,8 +3158,9 @@ private fun LocationsTab(
                 ) {
                     items(orderedNodes, key = { it.id }) { node ->
                     val isSelected = selectedNode?.id == node.id
-                    val ping = pingResults[node.id] ?: node.latencyMs
-                    val pingColor = when {
+                    val measuredPing = pingResults[node.id]
+                    val ping = measuredPing ?: node.latencyMs
+                    val pingColor = if (measuredPing == null) CyberTextDim else when {
                         ping <= 45 -> CyberEmeraldBright
                         ping <= 100 -> CyberCyan
                         else -> Color(0xFFFBBF24)
@@ -2428,11 +3200,18 @@ private fun LocationsTab(
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    "$ping мс",
+                                    measuredPing?.let { "$it мс" } ?: "≈${node.latencyMs} мс",
                                     color = pingColor,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
                                     fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    if (measuredPing != null) "Замер телефона" else "Оценка сервера",
+                                    color = CyberTextDim,
+                                    fontSize = 8.5.sp,
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -2446,7 +3225,7 @@ private fun LocationsTab(
                                         softWrap = false
                                     )
                                     node.id == fastestNode?.id -> Text(
-                                        "Самый быстрый",
+                                        if (measuredPing != null) "Самый быстрый" else "Лучшая оценка",
                                         color = CyberEmeraldBright,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
@@ -2833,7 +3612,13 @@ private fun CyberBottomNavBar(
                                 Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
                             }
                         )
-                        .pressable(scaleDown = 0.94f, onClick = { onSelectTab(tab) })
+                        .heightIn(min = 48.dp)
+                        .pressable(
+                            scaleDown = 0.94f,
+                            accessibilityLabel = "Вкладка ${tab.title}",
+                            accessibilityStateDescription = if (selected) "Выбрана" else "Не выбрана",
+                            onClick = { onSelectTab(tab) }
+                        )
                         .padding(vertical = 6.dp)
                 ) {
                     Box(contentAlignment = Alignment.TopEnd) {
@@ -3082,7 +3867,13 @@ private fun SettingsScreen(
                                 if (active) Brush.horizontalGradient(listOf(Color(0xFF0E7490), Color(0xFF0284C7)))
                                 else Brush.horizontalGradient(listOf(Color(0xFF111A2E), Color(0xFF111A2E)))
                             )
-                            .pressable(scaleDown = 0.95f, onClick = { onChangeTransport(mode) })
+                            .heightIn(min = 48.dp)
+                            .pressable(
+                                scaleDown = 0.95f,
+                                accessibilityLabel = "Режим соединения: $label",
+                                accessibilityStateDescription = if (active) "Выбран" else "Не выбран",
+                                onClick = { onChangeTransport(mode) }
+                            )
                             .padding(vertical = 9.dp)
                     ) {
                         AstraIcon(icon, iconSize = 12.dp, tint = if (active) Color.White else CyberTextMuted)
@@ -3346,11 +4137,16 @@ private fun SettingsScreen(
             PanelCard(modifier = Modifier.fillMaxWidth()) {
                 SettingsNavRow(
                     title = "Проверить соединение",
-                    subtitle = "Интернет, сервер, подписка и выбранная локация",
-                    value = if (connectionDiagnosticsRunning) "Проверка…" else "Запустить",
+                    subtitle = "VPN-туннель, сервер управления, подписка и ping локации — отдельно",
+                    value = when {
+                        connectionDiagnosticsRunning -> "Проверяем…"
+                        isSyncing -> "Синхронизация…"
+                        else -> "Проверить"
+                    },
+                    enabled = !isSyncing,
                     onClick = {
                         showDiagnosticsDialog = true
-                        onRunConnectionDiagnostics()
+                        if (!connectionDiagnosticsRunning) onRunConnectionDiagnostics()
                     }
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -3401,7 +4197,7 @@ private fun SettingsScreen(
                 title = { Text(if (connectionDiagnosticsRunning) "Проверка соединения…" else "Результат диагностики") },
                 text = {
                     Text(
-                        if (connectionDiagnosticsRunning) "Проверяем интернет, сервер и локацию…\n\n$connectionDiagnosticsReport"
+                        if (connectionDiagnosticsRunning) "Проверяем интернет, сервер управления, подписку и ping локации…\n\n$connectionDiagnosticsReport"
                         else connectionDiagnosticsReport,
                         color = CyberTextMuted
                     )
@@ -3409,6 +4205,17 @@ private fun SettingsScreen(
                 confirmButton = {
                     TextButton(onClick = { showDiagnosticsDialog = false }) {
                         Text("Закрыть", color = CyberCyan)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !connectionDiagnosticsRunning && !isSyncing,
+                        onClick = onRunConnectionDiagnostics
+                    ) {
+                        Text(
+                            if (connectionDiagnosticsRunning) "Проверяем…" else "Проверить снова",
+                            color = if (connectionDiagnosticsRunning || isSyncing) CyberTextDim else CyberCyan
+                        )
                     }
                 }
             )
@@ -3470,6 +4277,7 @@ private fun SettingsNavRow(
     title: String,
     subtitle: String,
     value: String = "",
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Row(
@@ -3477,7 +4285,7 @@ private fun SettingsNavRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFF111A2E))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
