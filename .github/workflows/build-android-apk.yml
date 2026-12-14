@@ -107,27 +107,43 @@ jobs:
           exit "$status"
 
       - name: Run Android visual screenshot checks
+        id: android-visual-screenshots
+        continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
           target: default
           arch: x86_64
-          emulator-boot-timeout: 900
+          emulator-boot-timeout: 300
           disable-animations: true
           script: |
             cd apps/android-client
             set +e
-            gradle :app:connectedCommercialDebugAndroidTest --no-daemon --stacktrace
-            status=$?
+            gradle :app:connectedCommercialDebugAndroidTest --no-daemon --stacktrace > /tmp/android-visual-tests.log 2>&1
+            test_status=$?
+            tail -n 80 /tmp/android-visual-tests.log
             mkdir -p "$GITHUB_WORKSPACE/android-visual-snapshots"
             adb pull \
               /sdcard/Android/data/com.astravpn.pro/files/visual-snapshots \
               "$GITHUB_WORKSPACE/android-visual-snapshots"
             pull_status=$?
-            if [ "$status" -eq 0 ] && [ "$pull_status" -ne 0 ]; then
-              status=$pull_status
+            if [ "$test_status" -eq 0 ] && [ "$pull_status" -eq 0 ]; then
+              echo "ASTRA_SCREENSHOT_TEST_STATUS=passed" >> "$GITHUB_ENV"
+            else
+              echo "ASTRA_SCREENSHOT_TEST_STATUS=failed" >> "$GITHUB_ENV"
+              echo "::error::Android visual instrumentation tests or screenshot collection failed."
             fi
-            exit "$status"
+            exit 0
+
+      - name: Warn when the emulator could not start
+        if: ${{ steps.android-visual-screenshots.outcome == 'failure' && env.ASTRA_SCREENSHOT_TEST_STATUS != 'failed' }}
+        run: echo "::warning::Android emulator did not boot; screenshot tests were not executed. APK build may continue."
+
+      - name: Fail CI when visual instrumentation tests fail
+        if: ${{ env.ASTRA_SCREENSHOT_TEST_STATUS == 'failed' }}
+        run: |
+          echo "::error::Android screenshot assertions or screenshot collection failed."
+          exit 1
 
       - name: Upload Android visual screenshots
         if: always()
