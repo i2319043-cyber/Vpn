@@ -359,14 +359,19 @@ jobs:
           fail_on_unmatched_files: true
 
       - name: Publish Ready APKs to GitHub Releases
-        if: ${{ !inputs.test_only }}
+        # Build-only commits still compile and upload the Actions artifact, but must not alter a release.
+        if: ${{ !inputs.test_only && !contains(github.event.head_commit.message, '[build-only]') }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
           name: "AstraVPN v2.10.25 — Commercial + Demo Lab editions"
           body: |
             [versionCode=61]
-            [adminVersionCode=9]
+            [adminVersionCode=10]
+
+            ## AstraVPN Admin 2.4.0 — обновлённый мобильный пульт
+            - Переработан главный экран: состояние Control Plane, ключевые показатели, график трафика и быстрые действия.
+            - Сохранены действующие CRM, управление узлами, касса, безопасность и настройки.
 
             ## 2.10.25 — RTT активного туннеля и компактный экран состояния
             - Задержка работающего VPN измеряется по ответу на зашифрованный keepalive; отсутствие независимого замера до подключения больше не показывается как сбой.

@@ -1323,8 +1323,8 @@ const (
 	// Self-hosted fallback: served by the Control Plane itself from ./downloads
 	DefaultApkDownloadURL = "/download/AstraVPN.apk"
 
-	CurrentAdminVersionCode = 9
-	CurrentAdminVersionName = "2.3.1"
+	CurrentAdminVersionCode = 10
+	CurrentAdminVersionName = "2.4.0"
 	DefaultAdminApkURL      = "/download/AstraVPN-Admin.apk"
 )
 

@@ -67,18 +67,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val BgDeep = Color(0xFF06070F)
-private val BgCard = Color(0xFF101526)
-private val BgElevated = Color(0xFF171E36)
-private val GoldPrimary = Color(0xFFFFB800)
-private val GoldLight = Color(0xFFFFDF73)
-private val VioletAccent = Color(0xFF7B61FF)
-private val EmeraldOk = Color(0xFF00E676)
-private val CyanNeon = Color(0xFF00F0FF)
-private val CoralRed = Color(0xFFFF4D6D)
-private val TextWhite = Color(0xFFF3F6FF)
-private val TextMuted = Color(0xFF8C97B8)
-private val CardBorder = Color(0x28FFB800)
+private val BgDeep = Color(0xFF080B13)
+private val BgCard = Color(0xFF111622)
+private val BgElevated = Color(0xFF1A2230)
+private val GoldPrimary = Color(0xFFF2B84B)
+private val GoldLight = Color(0xFFFFDA86)
+private val VioletAccent = Color(0xFFAD9AFF)
+private val EmeraldOk = Color(0xFF4BD6A0)
+private val CyanNeon = Color(0xFF7BD8E8)
+private val CoralRed = Color(0xFFFF7384)
+private val TextWhite = Color(0xFFF4F3EF)
+private val TextMuted = Color(0xFF969EAE)
+private val CardBorder = Color(0x20FFFFFF)
 
 private const val ADMIN_ALERT_CHANNEL = "astravpn_admin_alerts"
 
@@ -728,31 +728,58 @@ private fun AdminMainScaffold(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { showServerPicker = true }
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showServerPicker = true },
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Brush.linearGradient(listOf(GoldLight, GoldPrimary)))
+                                .border(1.dp, GoldLight.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("♛", color = Color(0xFF17130A), fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                overview?.serverName ?: "AstraVPN Admin",
+                                if (com.astravpn.admin.BuildConfig.IS_COMMERCIAL) "AstraVPN Admin" else "AstraVPN Admin Lab",
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 17.sp,
+                                fontSize = 15.sp,
                                 color = GoldLight,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text("▾", color = GoldPrimary, fontSize = 14.sp)
+                            Spacer(Modifier.height(2.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(when {
+                                            syncError.isNotBlank() -> CoralRed
+                                            overview != null -> EmeraldOk
+                                            else -> GoldPrimary
+                                        })
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    if (syncError.isNotBlank()) syncError
+                                    else "${overview?.serverName ?: serverUrl} · v${AdminApkUpdater.ADMIN_VERSION_NAME}",
+                                    fontSize = 9.sp,
+                                    color = if (syncError.isNotBlank()) CoralRed else TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text("▾", color = GoldPrimary, fontSize = 12.sp, modifier = Modifier.padding(start = 3.dp))
+                            }
                         }
-                        Text(
-                            if (syncError.isNotBlank()) "⚠ $syncError"
-                            else "$serverUrl • v${AdminApkUpdater.ADMIN_VERSION_NAME}",
-                            fontSize = 11.sp,
-                            color = if (syncError.isNotBlank()) CoralRed else EmeraldOk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         OutlinedButton(
@@ -844,11 +871,11 @@ private fun AdminMainScaffold(
         bottomBar = {
             NavigationBar(containerColor = Color(0xFF0A0E1C)) {
                 val tabs = listOf(
-                    "Дашборд" to "⚡",
-                    "CRM" to "🔑",
-                    "Ноды" to "🌍",
-                    "Маркетинг" to "🚀",
-                    "Опции" to "🛡"
+                    "Обзор" to "▦",
+                    "Клиенты" to "♙",
+                    "Узлы" to "◎",
+                    "Касса" to "₽",
+                    "Опции" to "⚙"
                 )
                 tabs.forEachIndexed { idx, (title, icon) ->
                     NavigationBarItem(
@@ -870,13 +897,16 @@ private fun AdminMainScaffold(
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             when (currentTab) {
-                0 -> DashboardTab(
+                0 -> AdminDashboard(
                     overview = overview,
+                    nodes = nodes,
                     rxHistory = rxRateHistory,
                     txHistory = txRateHistory,
+                    syncError = syncError,
                     serverUrl = serverUrl,
                     token = token,
-                    api = api
+                    api = api,
+                    onNavigate = { currentTab = it }
                 )
                 1 -> PeersCrmTab(
                     peers = peers,
@@ -964,195 +994,6 @@ private fun AdminMainScaffold(
                 TextButton(onClick = { showServerPicker = false }) { Text("Закрыть") }
             }
         )
-    }
-}
-
-@Composable
-private fun DashboardTab(
-    overview: AdminOverview?,
-    rxHistory: List<Float>,
-    txHistory: List<Float>,
-    serverUrl: String,
-    token: String,
-    api: AdminApiClient
-) {
-    val scope = rememberCoroutineScope()
-    var diagStatus by remember { mutableStateOf("") }
-    var diagRunning by remember { mutableStateOf(false) }
-
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard("ОНЛАЙН СЕССИЙ", "${overview?.activeSessions ?: 0}", EmeraldOk, Modifier.weight(1f))
-                StatCard("КЛИЕНТОВ (АКТИВ)", "${overview?.enabledPeers ?: 0} / ${overview?.totalPeers ?: 0}", GoldPrimary, Modifier.weight(1f))
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard("ВЫРУЧКА КАССЫ", "${(overview?.totalRevenueRub ?: 0.0).toInt()} ₽", VioletAccent, Modifier.weight(1f))
-                StatCard("СЕРВЕРОВ В СЕТИ", "${overview?.totalNodes ?: 1}", CyanNeon, Modifier.weight(1f))
-            }
-        }
-
-        // Live Real-time Cluster Speed Chart
-        item {
-            val curRx = rxHistory.lastOrNull() ?: 0f
-            val curTx = txHistory.lastOrNull() ?: 0f
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(BgCard)
-                    .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
-                    .padding(16.dp)
-            ) {
-                Text(
-                    "Живая нагрузка канала",
-                    fontWeight = FontWeight.Bold,
-                    color = GoldLight,
-                    fontSize = 15.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Spacer(Modifier.height(2.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Text(
-                        String.format(Locale.US, "↓ %.2f Мбит/с", curRx),
-                        color = EmeraldOk,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    Text(
-                        String.format(Locale.US, "↑ %.2f Мбит/с", curTx),
-                        color = GoldPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(92.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF0A0E1C))
-                        .padding(8.dp)
-                ) {
-                    val maxVal = (rxHistory + txHistory).maxOrNull()?.coerceAtLeast(0.5f) ?: 1f
-                    val stepX = if (rxHistory.size > 1) size.width / (rxHistory.size - 1) else size.width
-
-                    fun drawLineSeries(series: List<Float>, color: Color) {
-                        val path = Path()
-                        series.forEachIndexed { i, v ->
-                            val x = i * stepX
-                            val y = size.height - (v / maxVal) * size.height
-                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        }
-                        drawPath(path, color = color, style = Stroke(width = 4f, cap = StrokeCap.Round))
-                    }
-
-                    drawLineSeries(rxHistory, EmeraldOk)
-                    drawLineSeries(txHistory, GoldPrimary)
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Всего прокачано: ↓ ${formatBytes(overview?.allTimeRxBytes ?: 0)}   ↑ ${formatBytes(overview?.allTimeTxBytes ?: 0)}",
-                    color = TextMuted,
-                    fontSize = 12.sp
-                )
-            }
-        }
-
-        // Server Hardware & Engine Telemetry
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(BgCard)
-                    .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text("Железо и ядро Control Plane", fontWeight = FontWeight.Bold, color = GoldLight, fontSize = 15.sp)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("CPU: ${overview?.cpuCores ?: 1} ядер", color = TextWhite, fontSize = 13.sp)
-                    Text(
-                        String.format(Locale.US, "RAM Go: %.1f / %.1f МБ", overview?.ramAllocMb ?: 0.0, overview?.ramSysMb ?: 0.0),
-                        color = EmeraldOk,
-                        fontSize = 13.sp
-                    )
-                    Text("Goroutines: ${overview?.goroutines ?: 0}", color = TextMuted, fontSize = 12.sp)
-                }
-                Text("UDP Endpoint: ${overview?.publicEndpoint ?: "-"}", color = TextMuted, fontSize = 12.sp)
-                if (!overview?.publicTlsEndpoint.isNullOrBlank()) {
-                    Text("TLS 1.3 Stealth: ${overview?.publicTlsEndpoint}", color = TextMuted, fontSize = 12.sp)
-                }
-                Text(
-                    "Хранилище: ${overview?.storageEngine ?: "SQLite WAL"} • Аптайм: ${formatUptime(overview?.uptimeSeconds ?: 0)}",
-                    color = TextMuted,
-                    fontSize = 12.sp
-                )
-            }
-        }
-
-        // Self-Test Card
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(BgCard)
-                    .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
-                    .padding(16.dp)
-            ) {
-                Text("Боевая самодиагностика крипто-ядра", fontWeight = FontWeight.Bold, color = TextWhite)
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = {
-                            diagRunning = true
-                            scope.launch {
-                                api.runSelfTest(serverUrl, token, "udp")
-                                    .onSuccess { diagStatus = it }
-                                    .onFailure { diagStatus = "Ошибка: ${it.message}" }
-                                diagRunning = false
-                            }
-                        },
-                        enabled = !diagRunning,
-                        colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = Color.Black),
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Тест UDP") }
-                    OutlinedButton(
-                        onClick = {
-                            diagRunning = true
-                            scope.launch {
-                                api.runSelfTest(serverUrl, token, "tls")
-                                    .onSuccess { diagStatus = it }
-                                    .onFailure { diagStatus = "Ошибка: ${it.message}" }
-                                diagRunning = false
-                            }
-                        },
-                        enabled = !diagRunning,
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Тест TLS 1.3", color = GoldLight) }
-                }
-                if (diagStatus.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(diagStatus, color = EmeraldOk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
     }
 }
 
@@ -1731,7 +1572,7 @@ private fun MarketingBillingTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var subTab by remember { mutableIntStateOf(0) } // 0=Promos, 1=Broadcast, 2=Orders
+    var subTab by remember { mutableIntStateOf(2) } // 0=Promos, 1=Broadcast, 2=Payments; open on payments
     var promoCode by remember { mutableStateOf("") }
     var bonusDays by remember { mutableStateOf("7") }
     var maxUses by remember { mutableStateOf("100") }
@@ -2323,21 +2164,6 @@ private fun PeerExportQrDialog(
             TextButton(onClick = onDismiss) { Text("Закрыть", color = GoldPrimary) }
         }
     )
-}
-
-@Composable
-private fun StatCard(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(BgCard)
-            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
-            .padding(14.dp)
-    ) {
-        Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextMuted, letterSpacing = 0.8.sp)
-        Spacer(Modifier.height(6.dp))
-        Text(value, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = accent)
-    }
 }
 
 private fun copyText(context: Context, label: String, text: String) {
