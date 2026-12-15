@@ -260,6 +260,7 @@ jobs:
                  ../../AstraVPN-Android.apk ../../AstraVPN-Admin.apk
 
       - name: Verify Commercial APK can update the published Pro build
+        if: ${{ !inputs.test_only && !contains(github.event.head_commit.message, '[build-only]') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
