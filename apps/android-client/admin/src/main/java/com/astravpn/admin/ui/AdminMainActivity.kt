@@ -771,7 +771,7 @@ private fun AdminMainScaffold(
                                 Text(
                                     if (syncError.isNotBlank()) syncError
                                     else "${overview?.serverName ?: serverUrl} · v${AdminApkUpdater.ADMIN_VERSION_NAME}",
-                                    fontSize = 9.sp,
+                                    fontSize = 11.sp,
                                     color = if (syncError.isNotBlank()) CoralRed else TextMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -881,8 +881,8 @@ private fun AdminMainScaffold(
                     NavigationBarItem(
                         selected = currentTab == idx,
                         onClick = { currentTab = idx },
-                        icon = { Text(icon, fontSize = 17.sp) },
-                        label = { Text(title, fontSize = 10.sp, maxLines = 1) },
+                        icon = { Text(icon, fontSize = 18.sp) },
+                        label = { Text(title, fontSize = 11.sp, maxLines = 1) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = Color.Black,
                             selectedTextColor = GoldLight,
@@ -905,8 +905,7 @@ private fun AdminMainScaffold(
                     syncError = syncError,
                     serverUrl = serverUrl,
                     token = token,
-                    api = api,
-                    onNavigate = { currentTab = it }
+                    api = api
                 )
                 1 -> PeersCrmTab(
                     peers = peers,
