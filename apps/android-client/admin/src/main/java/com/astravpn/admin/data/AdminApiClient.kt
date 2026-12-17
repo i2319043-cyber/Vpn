@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import com.astravpn.admin.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -22,7 +23,9 @@ class AdminPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("astravpn_admin_prefs", Context.MODE_PRIVATE)
 
     var serverUrl: String
-        get() = prefs.getString("server_url", "") ?: ""
+        get() = prefs.getString("server_url", null)
+            ?.takeIf { it.isNotBlank() }
+            ?: BuildConfig.DEFAULT_CONTROL_PLANE_URL
         set(value) = prefs.edit().putString("server_url", value.trim()).apply()
 
     var bearerToken: String
@@ -167,6 +170,29 @@ data class AdminBroadcastItem(
     val targetPeerCount: Int,
     val sentCount: Int,
     val status: String
+)
+
+data class BillingPricing(
+    val monthlyPriceRub: Int,
+    val monthlyPriceStars: Int,
+    val monthlyPriceUsdt: Double,
+    val threeMonthDiscountPercent: Int,
+    val annualDiscountPercent: Int
+)
+
+data class BillingTariffPreview(
+    val id: String,
+    val name: String,
+    val days: Int,
+    val priceRub: Int,
+    val priceStars: Int,
+    val priceUsdt: Double,
+    val isTrial: Boolean
+)
+
+data class BillingPricingSnapshot(
+    val pricing: BillingPricing,
+    val plans: List<BillingTariffPreview>
 )
 
 class AdminApiClient {
@@ -658,6 +684,59 @@ class AdminApiClient {
                 )
             }
         }
+
+    private fun parseBillingPricingSnapshot(root: JSONObject): BillingPricingSnapshot {
+        val p = root.getJSONObject("pricing")
+        val plans = root.optJSONArray("plans") ?: JSONArray()
+        return BillingPricingSnapshot(
+            pricing = BillingPricing(
+                monthlyPriceRub = p.optInt("monthly_price_rub", 190),
+                monthlyPriceStars = p.optInt("monthly_price_stars", 100),
+                monthlyPriceUsdt = p.optDouble("monthly_price_usdt", 2.20),
+                threeMonthDiscountPercent = p.optInt("three_month_discount_percent", 20),
+                annualDiscountPercent = p.optInt("annual_discount_percent", 30)
+            ),
+            plans = buildList {
+                for (i in 0 until plans.length()) {
+                    val item = plans.getJSONObject(i)
+                    add(
+                        BillingTariffPreview(
+                            id = item.optString("id"),
+                            name = item.optString("name"),
+                            days = item.optInt("days"),
+                            priceRub = item.optInt("price_rub"),
+                            priceStars = item.optInt("price_stars"),
+                            priceUsdt = item.optDouble("price_usdt"),
+                            isTrial = item.optBoolean("is_trial", false)
+                        )
+                    )
+                }
+            }
+        )
+    }
+
+    suspend fun fetchBillingPricing(baseUrl: String, token: String): Result<BillingPricingSnapshot> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                parseBillingPricingSnapshot(requestJson(baseUrl, token, "GET", "/api/billing/pricing"))
+            }
+        }
+
+    suspend fun updateBillingPricing(
+        baseUrl: String,
+        token: String,
+        pricing: BillingPricing
+    ): Result<BillingPricingSnapshot> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject()
+                .put("monthly_price_rub", pricing.monthlyPriceRub)
+                .put("monthly_price_stars", pricing.monthlyPriceStars)
+                .put("monthly_price_usdt", pricing.monthlyPriceUsdt)
+                .put("three_month_discount_percent", pricing.threeMonthDiscountPercent)
+                .put("annual_discount_percent", pricing.annualDiscountPercent)
+            parseBillingPricingSnapshot(requestJson(baseUrl, token, "PUT", "/api/billing/pricing", body))
+        }
+    }
 
     data class ClientLinks(
         val botRenewUrl: String,

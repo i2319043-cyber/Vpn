@@ -1,5 +1,10 @@
 package com.astravpn.client.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -26,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,8 +42,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,39 +59,53 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.astravpn.client.BuildConfig
 import com.astravpn.client.data.SubscriptionExpiry
 import com.astravpn.client.data.SubscriptionManifest
 import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
 
 // ---------------------------------------------------------------------------
-// Cyber-Premium OLED palette (2026 refresh: deeper glass, softer neon, amber/graphite)
+// High-contrast OLED palette: opaque panels keep menu text clear over the backdrop
 // ---------------------------------------------------------------------------
 val CyberBgTop = Color(0xFF050811)
 val CyberBgBottom = Color(0xFF081226)
-val CyberGlassFill = Color(0xCC0D162B)
-val CyberGlassBorder = Color(0x3838BDF8)
+val CyberPanelSurface = Color(0xFF0D1728)
+val CyberPanelBorder = Color(0xFF26364E)
 val CyberCyan = Color(0xFF22D3EE)
 val CyberBlue = Color(0xFF3B82F6)
 val CyberEmerald = Color(0xFF10B981)
 val CyberEmeraldBright = Color(0xFF34D399)
 val CyberTextMuted = Color(0xFF94A3B8)
-val CyberTextDim = Color(0xFF64748B)
-val CyberSurfaceTop = Color(0xF0142038)
-val CyberSurfaceBottom = Color(0xF00A1120)
+// Keep tertiary copy readable on the OLED surfaces (roughly 5.5:1 contrast on cards).
+val CyberTextDim = Color(0xFF7F91A7)
 val CyberSurfaceRaised = Color(0xFF16233E)
 val CyberSurfaceSunken = Color(0xFF0B1425)
 val CyberAmber = Color(0xFFFBBF24)
@@ -140,6 +163,8 @@ fun Modifier.pressable(
     haptic: Boolean = true,
     scaleDown: Float = 0.96f,
     enabled: Boolean = true,
+    accessibilityLabel: String? = null,
+    accessibilityStateDescription: String? = null,
     onClick: () -> Unit
 ): Modifier {
     val interaction = remember { MutableInteractionSource() }
@@ -150,7 +175,7 @@ fun Modifier.pressable(
         label = "pressScale"
     )
     val haptics = LocalHapticFeedback.current
-    return this
+    val interactiveModifier = this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
@@ -166,63 +191,34 @@ fun Modifier.pressable(
                 onClick()
             }
         )
+
+    if (accessibilityLabel == null && accessibilityStateDescription == null) {
+        return interactiveModifier
+    }
+    return interactiveModifier.semantics {
+        accessibilityLabel?.let { contentDescription = it }
+        accessibilityStateDescription?.let { stateDescription = it }
+        role = Role.Button
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Glass card with real elevation, bevel highlight and top specular sheen
+// Opaque panel: no translucency or specular overlay behind menu text
 // ---------------------------------------------------------------------------
 @Composable
-fun GlassCard(
+fun PanelCard(
     modifier: Modifier = Modifier,
-    highlightBorder: Color = CyberGlassBorder,
-    cornerRadius: Dp = 22.dp,
-    glow: Boolean = true,
+    highlightBorder: Color = CyberPanelBorder,
+    cornerRadius: Dp = 18.dp,
     contentPadding: Dp = 16.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     Column(
         modifier = modifier
-            .shadow(
-                elevation = if (glow) 14.dp else 0.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = highlightBorder.copy(alpha = 0.45f),
-                spotColor = highlightBorder.copy(alpha = 0.70f)
-            )
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(CyberSurfaceTop, CyberSurfaceBottom)))
-            .drawWithContent {
-                drawContent()
-                // Top specular sheen — reads as a sheet of glass catching the light
-                val sheen = size.height * 0.42f
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.06f), Color.Transparent),
-                        startY = 0f,
-                        endY = sheen
-                    ),
-                    size = Size(size.width, sheen)
-                )
-                // Inner bevel hairline at the very top edge
-                drawLine(
-                    color = Color.White.copy(alpha = 0.16f),
-                    start = Offset(size.width * 0.06f, 1.dp.toPx()),
-                    end = Offset(size.width * 0.94f, 1.dp.toPx()),
-                    strokeWidth = 1.dp.toPx()
-                )
-            }
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.22f),
-                        highlightBorder,
-                        highlightBorder.copy(alpha = 0.30f)
-                    )
-                ),
-                shape = shape
-            )
+            .background(CyberPanelSurface)
+            .border(width = 1.dp, color = highlightBorder, shape = shape)
             .padding(contentPadding),
         content = content
     )
@@ -260,7 +256,7 @@ fun StatusPill(
         stale -> CyberAmber
         isConnected -> CyberEmeraldBright
         isConnecting -> CyberAmber
-        else -> CyberTextDim
+        else -> CyberTextMuted
     }
     val label = when {
         isError -> "ОШИБКА"
@@ -385,7 +381,7 @@ fun TrafficQuotaCard(
         label = "quotaBar"
     )
 
-    GlassCard(
+    PanelCard(
         modifier = modifier,
         highlightBorder = accent.copy(alpha = 0.30f),
         contentPadding = 13.dp
@@ -505,16 +501,24 @@ fun QuickActionChip(
     accent: Color = CyberCyan,
     enabled: Boolean = true,
     loading: Boolean = false,
+    accessibilityLabel: String = label,
     onClick: () -> Unit
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(Brush.verticalGradient(listOf(CyberSurfaceRaised, CyberSurfaceSunken)))
             .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(15.dp))
-            .pressable(enabled = enabled && !loading, scaleDown = 0.93f, onClick = onClick)
+            .pressable(
+                enabled = enabled && !loading,
+                scaleDown = 0.93f,
+                accessibilityLabel = accessibilityLabel,
+                accessibilityStateDescription = if (loading) "Выполняется загрузка" else null,
+                onClick = onClick
+            )
             .padding(horizontal = 10.dp, vertical = 10.dp)
     ) {
         if (loading) {
@@ -553,7 +557,7 @@ fun SpeedTile(
     samples: List<Long>,
     modifier: Modifier = Modifier
 ) {
-    GlassCard(
+    PanelCard(
         modifier = modifier,
         highlightBorder = accent.copy(alpha = 0.30f),
         contentPadding = 13.dp
@@ -617,7 +621,7 @@ fun SessionSummaryCard(
     txBytes: Long,
     modifier: Modifier = Modifier
 ) {
-    GlassCard(modifier = modifier, contentPadding = 14.dp) {
+    PanelCard(modifier = modifier, contentPadding = 14.dp) {
         SectionLabel("За эту сессию")
         Spacer(modifier = Modifier.height(9.dp))
         Row(
@@ -746,14 +750,40 @@ fun AstraShieldMark(
 // ---------------------------------------------------------------------------
 // The power orb: layered glass sphere with real depth, press feedback and radar
 // ---------------------------------------------------------------------------
+// The visual die is ~10% larger than the original 70% scale on full-height screens.
+// Its 250 dp parent remains the unchanged, generous touch target; compact screens scale only
+// the artwork down enough to preserve room for the dashboard controls.
+private const val PRO_DIE_VISUAL_SCALE = 0.77f
+private val ProIdleAccent = Color(0xFF79B8C8)
+private val ProConnectedAccent = Color(0xFF48F276)
+private val ProTransitionAccent = Color(0xFFF4C97B)
+private val ProErrorAccent = Color(0xFFFCA5A5)
+
 @Composable
 fun CyberPowerOrb(
     isConnected: Boolean,
     isConnecting: Boolean,
     transportLabel: String,
     isStale: Boolean = false,
+    isError: Boolean = false,
+    diceAnimationEnabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val adaptiveDieVisualScale =
+        PRO_DIE_VISUAL_SCALE * (screenHeightDp / 720f).coerceIn(0.91f, 1f)
+    val accessibleState = when {
+        isError -> "Ошибка подключения"
+        isStale -> "Подключён, но сервер не отвечает"
+        isConnecting -> "Выполняется подключение"
+        isConnected -> "VPN подключён"
+        else -> "VPN выключен"
+    }
+    val accessibleAction = when {
+        isConnected || isStale -> "Отключить VPN"
+        isConnecting -> "Отменить подключение VPN"
+        else -> "Подключить VPN"
+    }
     val infinite = rememberInfiniteTransition(label = "orb")
 
     val radarWave1 by infinite.animateFloat(
@@ -793,20 +823,119 @@ fun CyberPowerOrb(
         label = "breathe"
     )
 
-    val primaryGlow = if (isConnected) CyberEmeraldBright else CyberCyan
-    val secondaryGlow = if (isConnected) CyberEmerald else CyberBlue
-    val sphereSpot = if (isConnected) Color(0xFFB9F6DA) else Color(0xFFB6F1FB)
-    val sphereMid = if (isConnected) Color(0xFF10B981) else Color(0xFF06B6D4)
-    val sphereDeep = if (isConnected) Color(0xFF047857) else Color(0xFF0E7490)
-    val sphereEdge = if (isConnected) Color(0xFF022C22) else Color(0xFF062A3E)
+    // A single timeline drives all three axes so the die tumbles as one smooth object.
+    // The selected pose is decorative; the VPN callback still runs immediately on tap.
+    val diceRollProgress = remember { Animatable(1f) }
+    val diceFrom = remember { mutableStateOf(DiceOrientation(0f, 0f, 0f)) }
+    val diceTo = remember { mutableStateOf(DiceOrientation(0f, 0f, 0f)) }
+    val diceRollScope = rememberCoroutineScope()
+    val random = remember { Random.Default }
+
+    // Read progress in composition so every animation frame invalidates the die's Canvas.
+    val currentDiceProgress = diceRollProgress.value
+    LaunchedEffect(diceAnimationEnabled) {
+        if (!diceAnimationEnabled) {
+            val settledPose = interpolateDiceOrientation(
+                diceFrom.value,
+                diceTo.value,
+                diceRollProgress.value
+            )
+            diceFrom.value = settledPose
+            diceTo.value = settledPose
+            diceRollProgress.snapTo(1f)
+        }
+    }
+
+    // Pro uses three visibly distinct lighting states: calm blue while off, green while
+    // protected, and a soft amber while connecting or when the tunnel has gone quiet.
+    val primaryGlow = when {
+        BuildConfig.IS_COMMERCIAL && isError -> ProErrorAccent
+        BuildConfig.IS_COMMERCIAL && (isConnecting || isStale) -> ProTransitionAccent
+        BuildConfig.IS_COMMERCIAL && isConnected -> ProConnectedAccent
+        BuildConfig.IS_COMMERCIAL -> ProIdleAccent
+        isError -> CyberRed
+        isConnecting || isStale -> CyberAmber
+        isConnected -> CyberEmeraldBright
+        else -> CyberCyan
+    }
+    val secondaryGlow = when {
+        BuildConfig.IS_COMMERCIAL && isError -> Color(0xFFB45F69)
+        BuildConfig.IS_COMMERCIAL && (isConnecting || isStale) -> Color(0xFFC08C45)
+        BuildConfig.IS_COMMERCIAL && isConnected -> Color(0xFF4389EC)
+        isError -> Color(0xFFB91C1C)
+        isConnecting || isStale -> Color(0xFFD97706)
+        isConnected -> CyberEmerald
+        else -> CyberBlue
+    }
+    val sphereSpot = when {
+        isError -> Color(0xFFFFD7D7)
+        isConnecting || isStale -> Color(0xFFFFE2A3)
+        isConnected -> Color(0xFFB9F6DA)
+        else -> Color(0xFFB6F1FB)
+    }
+    val sphereMid = when {
+        isError -> Color(0xFFDC2626)
+        isConnecting || isStale -> Color(0xFFD97706)
+        isConnected -> Color(0xFF10B981)
+        else -> Color(0xFF06B6D4)
+    }
+    val sphereDeep = when {
+        isError -> Color(0xFF7F1D1D)
+        isConnecting || isStale -> Color(0xFF92400E)
+        isConnected -> Color(0xFF047857)
+        else -> Color(0xFF0E7490)
+    }
+    val sphereEdge = when {
+        isError -> Color(0xFF450A0A)
+        isConnecting || isStale -> Color(0xFF451A03)
+        isConnected -> Color(0xFF022C22)
+        else -> Color(0xFF062A3E)
+    }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(250.dp)
-            .pressable(scaleDown = 0.93f, onClick = onClick)
+            .pressable(
+                scaleDown = 0.93f,
+                accessibilityLabel = accessibleAction,
+                accessibilityStateDescription = accessibleState
+            ) {
+                if (BuildConfig.IS_COMMERCIAL && diceAnimationEnabled) {
+                    val currentPose = interpolateDiceOrientation(
+                        diceFrom.value,
+                        diceTo.value,
+                        currentDiceProgress
+                    )
+                    val targetPose = diceOrientationForFace(random.nextInt(1, 7))
+                    val finalPose = DiceOrientation(
+                        x = nextDiceAngle(targetPose.x, currentPose.x, 1 + random.nextInt(2)),
+                        y = nextDiceAngle(targetPose.y, currentPose.y, 1 + random.nextInt(2)),
+                        z = nextDiceAngle(targetPose.z, currentPose.z, 1 + random.nextInt(2))
+                    )
+                    diceRollScope.launch {
+                        // Reset first, then publish the new start/end together to avoid a
+                        // one-frame flash of the destination when a roll is interrupted.
+                        diceRollProgress.snapTo(0f)
+                        diceFrom.value = currentPose
+                        diceTo.value = finalPose
+                        diceRollProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(
+                                durationMillis = 1_500 + random.nextInt(251),
+                                easing = CubicBezierEasing(0.16f, 0.68f, 0.28f, 1f)
+                            )
+                        )
+                    }
+                }
+                onClick()
+            }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            // The Pro control is the die itself. Do not draw the old circular HUD
+            // underneath its translucent glass faces; that orb was visible through it.
+            if (BuildConfig.IS_COMMERCIAL) return@Canvas
+
             val center = Offset(size.width / 2f, size.height / 2f)
             val baseRadius = size.minDimension * 0.30f
 
@@ -882,147 +1011,773 @@ fun CyberPowerOrb(
             }
         }
 
-        // Sphere body: shadow → radial volume → bottom occlusion → specular → rim light
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(150.dp)
-                .shadow(
-                    elevation = 26.dp,
-                    shape = CircleShape,
-                    clip = false,
-                    ambientColor = sphereMid.copy(alpha = 0.85f),
-                    spotColor = sphereMid
-                )
-                .clip(CircleShape)
-                .background(sphereDeep)
-                .drawWithContent {
-                    val w = size.width
-                    val h = size.height
-                    val center = Offset(w / 2f, h / 2f)
-                    val radius = w / 2f
-
-                    // Volumetric base — light source upper-left
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0.00f to sphereSpot,
-                            0.30f to sphereMid,
-                            0.72f to sphereDeep,
-                            1.00f to sphereEdge,
-                            center = Offset(w * 0.34f, h * 0.24f),
-                            radius = w * 1.05f
+        if (BuildConfig.IS_COMMERCIAL) {
+            // A restrained halo makes the connection state visible on the die itself,
+            // even though its numbered faces retain their own neon colors.
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val radius = size.minDimension * 0.48f
+                val baseAlpha = when {
+                    isError -> 0.16f
+                    isConnecting || isStale -> 0.17f
+                    isConnected -> 0.20f
+                    else -> 0.08f
+                }
+                val pulseAlpha = if (isConnecting || isStale) 0.05f * breathe else 0.02f * breathe
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            primaryGlow.copy(alpha = baseAlpha + pulseAlpha),
+                            primaryGlow.copy(alpha = baseAlpha * 0.35f),
+                            Color.Transparent
                         ),
-                        radius = radius,
-                        center = center
-                    )
-
-                    // Occlusion at the bottom edge (sells the sphere)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0.00f to Color.Transparent,
-                            0.62f to Color.Transparent,
-                            1.00f to Color.Black.copy(alpha = 0.45f),
-                            center = Offset(w * 0.42f, h * 0.30f),
-                            radius = w * 0.98f
-                        ),
-                        radius = radius,
-                        center = center
-                    )
-
-                    // Specular highlight
-                    drawOval(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.50f + 0.06f * breathe),
-                                Color.White.copy(alpha = 0.10f),
-                                Color.Transparent
-                            ),
-                            center = Offset(w * 0.34f, h * 0.20f),
-                            radius = w * 0.30f
-                        ),
-                        topLeft = Offset(w * 0.10f, h * 0.02f),
-                        size = Size(w * 0.52f, h * 0.34f)
-                    )
-
-                    // Inner rim light
-                    drawCircle(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.55f),
-                                Color.Transparent,
-                                primaryGlow.copy(alpha = 0.55f)
-                            )
-                        ),
-                        radius = radius - 1.dp.toPx(),
                         center = center,
-                        style = Stroke(width = 1.6.dp.toPx())
-                    )
-
-                    drawContent()
-                }
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Canvas(modifier = Modifier.size(38.dp)) {
-                    val stroke = 3.4.dp.toPx()
-                    val r = size.minDimension * 0.36f
-                    val c = Offset(size.width / 2f, size.height / 2f + 2.dp.toPx())
-                    // Soft shadow under the glyph for extra depth
-                    drawArc(
-                        color = Color.Black.copy(alpha = 0.22f),
-                        startAngle = -55f,
-                        sweepAngle = 290f,
-                        useCenter = false,
-                        topLeft = Offset(c.x - r, c.y - r + 1.5.dp.toPx()),
-                        size = Size(r * 2f, r * 2f),
-                        style = Stroke(width = stroke, cap = StrokeCap.Round)
-                    )
-                    drawArc(
-                        color = Color.White,
-                        startAngle = -55f,
-                        sweepAngle = 290f,
-                        useCenter = false,
-                        topLeft = Offset(c.x - r, c.y - r),
-                        size = Size(r * 2f, r * 2f),
-                        style = Stroke(width = stroke, cap = StrokeCap.Round)
-                    )
-                    drawLine(
-                        color = Color.Black.copy(alpha = 0.22f),
-                        start = Offset(c.x, c.y - r - 3.dp.toPx() + 1.5.dp.toPx()),
-                        end = Offset(c.x, c.y - 1.dp.toPx() + 1.5.dp.toPx()),
-                        strokeWidth = stroke,
-                        cap = StrokeCap.Round
-                    )
-                    drawLine(
-                        color = Color.White,
-                        start = Offset(c.x, c.y - r - 3.dp.toPx()),
-                        end = Offset(c.x, c.y - 1.dp.toPx()),
-                        strokeWidth = stroke,
-                        cap = StrokeCap.Round
-                    )
-                }
-                Spacer(modifier = Modifier.height(7.dp))
-                Text(
-                    text = when {
-                        isStale -> "НЕТ ОТВЕТА"
-                        isConnecting -> "СВЯЗЬ…"
-                        isConnected -> "ПОДКЛЮЧЕНО"
-                        else -> "ПУСК"
-                    },
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 1.4.sp,
-                    maxLines = 1,
-                    softWrap = false
+                        radius = radius
+                    ),
+                    radius = radius,
+                    center = center
                 )
+                drawCircle(
+                    color = primaryGlow.copy(
+                        alpha = when {
+                            isError -> 0.24f
+                            isConnecting || isStale -> 0.28f + 0.04f * breathe
+                            isConnected -> 0.30f
+                            else -> 0.12f
+                        }
+                    ),
+                    radius = size.minDimension * 0.40f,
+                    center = center,
+                    style = Stroke(width = 1.8.dp.toPx())
+                )
+            }
+            // The 250 dp interaction area is unchanged. Only this art layer scales with
+            // device height: max +10% on roomy screens, reverting near the old size on compact ones.
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = adaptiveDieVisualScale,
+                        scaleY = adaptiveDieVisualScale
+                    )
+            ) {
+                val pose = interpolateDiceOrientation(
+                    diceFrom.value,
+                    diceTo.value,
+                    currentDiceProgress
+                )
+                drawCyberDice(
+                    rotationX = pose.x,
+                    rotationY = pose.y,
+                    rotationZ = pose.z,
+                    accent = primaryGlow,
+                    isConnected = isConnected,
+                    isConnectingOrStale = isConnecting || isStale,
+                    isError = isError
+                )
+            }
+
+        } else {
+            // Lab/test edition keeps the original glass power orb and layout.
+            // Sphere body: shadow → radial volume → bottom occlusion → specular → rim light
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(150.dp)
+                    .shadow(
+                        elevation = 26.dp,
+                        shape = CircleShape,
+                        clip = false,
+                        ambientColor = sphereMid.copy(alpha = 0.85f),
+                        spotColor = sphereMid
+                    )
+                    .clip(CircleShape)
+                    .background(sphereDeep)
+                    .drawWithContent {
+                        val w = size.width
+                        val h = size.height
+                        val center = Offset(w / 2f, h / 2f)
+                        val radius = w / 2f
+
+                        // Volumetric base — light source upper-left
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0.00f to sphereSpot,
+                                0.30f to sphereMid,
+                                0.72f to sphereDeep,
+                                1.00f to sphereEdge,
+                                center = Offset(w * 0.34f, h * 0.24f),
+                                radius = w * 1.05f
+                            ),
+                            radius = radius,
+                            center = center
+                        )
+
+                        // Occlusion at the bottom edge (sells the sphere)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0.00f to Color.Transparent,
+                                0.62f to Color.Transparent,
+                                1.00f to Color.Black.copy(alpha = 0.45f),
+                                center = Offset(w * 0.42f, h * 0.30f),
+                                radius = w * 0.98f
+                            ),
+                            radius = radius,
+                            center = center
+                        )
+
+                        // Specular highlight
+                        drawOval(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.50f + 0.06f * breathe),
+                                    Color.White.copy(alpha = 0.10f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(w * 0.34f, h * 0.20f),
+                                radius = w * 0.30f
+                            ),
+                            topLeft = Offset(w * 0.10f, h * 0.02f),
+                            size = Size(w * 0.52f, h * 0.34f)
+                        )
+
+                        // Inner rim light
+                        drawCircle(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.55f),
+                                    Color.Transparent,
+                                    primaryGlow.copy(alpha = 0.55f)
+                                )
+                            ),
+                            radius = radius - 1.dp.toPx(),
+                            center = center,
+                            style = Stroke(width = 1.6.dp.toPx())
+                        )
+
+                        drawContent()
+                    }
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Keep the Lab/test edition's existing power glyph unchanged.
+                    Canvas(modifier = Modifier.size(38.dp)) {
+                        val stroke = 3.4.dp.toPx()
+                        val r = size.minDimension * 0.36f
+                        val c = Offset(size.width / 2f, size.height / 2f + 2.dp.toPx())
+                        drawArc(
+                            color = Color.Black.copy(alpha = 0.22f),
+                            startAngle = -55f,
+                            sweepAngle = 290f,
+                            useCenter = false,
+                            topLeft = Offset(c.x - r, c.y - r + 1.5.dp.toPx()),
+                            size = Size(r * 2f, r * 2f),
+                            style = Stroke(width = stroke, cap = StrokeCap.Round)
+                        )
+                        drawArc(
+                            color = Color.White,
+                            startAngle = -55f,
+                            sweepAngle = 290f,
+                            useCenter = false,
+                            topLeft = Offset(c.x - r, c.y - r),
+                            size = Size(r * 2f, r * 2f),
+                            style = Stroke(width = stroke, cap = StrokeCap.Round)
+                        )
+                        drawLine(
+                            color = Color.Black.copy(alpha = 0.22f),
+                            start = Offset(c.x, c.y - r - 3.dp.toPx() + 1.5.dp.toPx()),
+                            end = Offset(c.x, c.y - 1.dp.toPx() + 1.5.dp.toPx()),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = Color.White,
+                            start = Offset(c.x, c.y - r - 3.dp.toPx()),
+                            end = Offset(c.x, c.y - 1.dp.toPx()),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(7.dp))
+                    Text(
+                        text = when {
+                            isError -> "ОШИБКА"
+                            isStale -> "НЕТ ОТВЕТА"
+                            isConnecting -> "ПОДКЛЮЧЕНИЕ…"
+                            isConnected -> "ПОДКЛЮЧЕНО"
+                            else -> "ПУСК"
+                        },
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.4.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = transportLabel,
+                        color = Color.White.copy(alpha = 0.80f),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.6.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ProConnectionStatus(
+    isConnected: Boolean,
+    isConnecting: Boolean,
+    isStale: Boolean,
+    transportLabel: String,
+    isError: Boolean = false
+) {
+    val showConnectedConfirmation = remember { mutableStateOf(false) }
+    LaunchedEffect(isConnected) {
+        showConnectedConfirmation.value = isConnected
+        if (isConnected) {
+            delay(3_000L)
+            showConnectedConfirmation.value = false
+        }
+    }
+
+    val accent = when {
+        isError -> ProErrorAccent
+        isStale || isConnecting -> ProTransitionAccent
+        isConnected -> ProConnectedAccent
+        else -> ProIdleAccent
+    }
+    AnimatedVisibility(
+        visible = isError || isStale || isConnecting || showConnectedConfirmation.value,
+        enter = fadeIn(animationSpec = tween(durationMillis = 150)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 180))
+    ) {
+        val statusShape = RoundedCornerShape(12.dp)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .padding(top = 8.dp)
+                .clip(statusShape)
+                .background(Color(0xDD071226))
+                .border(1.dp, accent.copy(alpha = 0.48f), statusShape)
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
+            Text(
+                text = when {
+                    isError -> "ОШИБКА"
+                    isStale -> "НЕТ ОТВЕТА"
+                    isConnecting -> "ПОДКЛЮЧЕНИЕ…"
+                    else -> "ПОДКЛЮЧЕНО"
+                },
+                color = Color.White,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.8.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+            if (!isStale) {
                 Text(
                     text = transportLabel,
-                    color = Color.White.copy(alpha = 0.80f),
+                    color = Color.White.copy(alpha = 0.88f),
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.6.sp,
+                    letterSpacing = 0.45.sp,
                     maxLines = 1,
                     softWrap = false
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Classic 3D die used by the connection orb. Opposite faces follow the standard
+// 1–6 / 2–5 / 3–4 pairing; the pips are drawn on actual projected cube surfaces.
+// ---------------------------------------------------------------------------
+private data class DiceOrientation(val x: Float, val y: Float, val z: Float)
+
+private fun diceOrientationForFace(face: Int): DiceOrientation = when (face) {
+    2 -> DiceOrientation(x = 0f, y = -90f, z = 0f) // right face toward the camera
+    3 -> DiceOrientation(x = 90f, y = 0f, z = 0f)  // top face toward the camera
+    4 -> DiceOrientation(x = -90f, y = 0f, z = 0f) // bottom face toward the camera
+    5 -> DiceOrientation(x = 0f, y = 90f, z = 0f) // left face toward the camera
+    6 -> DiceOrientation(x = 180f, y = 0f, z = 0f) // back face toward the camera
+    else -> DiceOrientation(x = 0f, y = 0f, z = 0f) // face one starts in front
+}
+
+private fun interpolateDiceOrientation(
+    from: DiceOrientation,
+    to: DiceOrientation,
+    progress: Float
+): DiceOrientation {
+    val fraction = progress.coerceIn(0f, 1f)
+    return DiceOrientation(
+        x = from.x + (to.x - from.x) * fraction,
+        y = from.y + (to.y - from.y) * fraction,
+        z = from.z + (to.z - from.z) * fraction
+    )
+}
+
+private fun nextDiceAngle(finalAngle: Float, currentAngle: Float, extraTurns: Int): Float {
+    val firstEquivalentTurn = ceil((currentAngle - finalAngle) / 360f).toInt()
+    return finalAngle + (firstEquivalentTurn + extraTurns) * 360f
+}
+
+private data class DiceVector3(val x: Float, val y: Float, val z: Float) {
+    operator fun plus(other: DiceVector3) = DiceVector3(x + other.x, y + other.y, z + other.z)
+    operator fun minus(other: DiceVector3) = DiceVector3(x - other.x, y - other.y, z - other.z)
+    operator fun times(scale: Float) = DiceVector3(x * scale, y * scale, z * scale)
+
+    fun dot(other: DiceVector3): Float = x * other.x + y * other.y + z * other.z
+
+    fun cross(other: DiceVector3) = DiceVector3(
+        y * other.z - z * other.y,
+        z * other.x - x * other.z,
+        x * other.y - y * other.x
+    )
+
+    fun normalized(): DiceVector3 {
+        val length = sqrt(x * x + y * y + z * z).coerceAtLeast(0.0001f)
+        return this * (1f / length)
+    }
+}
+
+private data class DiceFaceSurface(
+    val value: Int,
+    val normal: DiceVector3,
+    val right: DiceVector3,
+    val up: DiceVector3
+)
+
+private val classicDiceSurfaces = listOf(
+    DiceFaceSurface(1, DiceVector3(0f, 0f, 1f), DiceVector3(1f, 0f, 0f), DiceVector3(0f, 1f, 0f)),
+    DiceFaceSurface(2, DiceVector3(1f, 0f, 0f), DiceVector3(0f, 0f, -1f), DiceVector3(0f, 1f, 0f)),
+    DiceFaceSurface(3, DiceVector3(0f, 1f, 0f), DiceVector3(1f, 0f, 0f), DiceVector3(0f, 0f, -1f)),
+    DiceFaceSurface(4, DiceVector3(0f, -1f, 0f), DiceVector3(1f, 0f, 0f), DiceVector3(0f, 0f, 1f)),
+    DiceFaceSurface(5, DiceVector3(-1f, 0f, 0f), DiceVector3(0f, 0f, 1f), DiceVector3(0f, 1f, 0f)),
+    DiceFaceSurface(6, DiceVector3(0f, 0f, -1f), DiceVector3(-1f, 0f, 0f), DiceVector3(0f, 1f, 0f))
+)
+
+private data class DiceCamera(
+    val position: DiceVector3,
+    val forward: DiceVector3,
+    val right: DiceVector3,
+    val up: DiceVector3,
+    val focalLength: Float
+)
+
+private data class ProjectedDicePoint(val position: Offset, val depth: Float)
+
+private data class RenderedDiceFace(
+    val surface: DiceFaceSurface,
+    val normal: DiceVector3,
+    val depth: Float,
+    val outerPoints: List<Offset>,
+    val innerPoints: List<Offset>
+)
+
+private class DiceRotation(rotationX: Float, rotationY: Float, rotationZ: Float) {
+    private val cosX = cos(Math.toRadians(rotationX.toDouble())).toFloat()
+    private val sinX = sin(Math.toRadians(rotationX.toDouble())).toFloat()
+    private val cosY = cos(Math.toRadians(rotationY.toDouble())).toFloat()
+    private val sinY = sin(Math.toRadians(rotationY.toDouble())).toFloat()
+    private val cosZ = cos(Math.toRadians(rotationZ.toDouble())).toFloat()
+    private val sinZ = sin(Math.toRadians(rotationZ.toDouble())).toFloat()
+
+    fun apply(vector: DiceVector3): DiceVector3 {
+        val xAfterZ = vector.x * cosZ - vector.y * sinZ
+        val yAfterZ = vector.x * sinZ + vector.y * cosZ
+        val yAfterX = yAfterZ * cosX - vector.z * sinX
+        val zAfterX = yAfterZ * sinX + vector.z * cosX
+        return DiceVector3(
+            x = xAfterZ * cosY + zAfterX * sinY,
+            y = yAfterX,
+            z = -xAfterZ * sinY + zAfterX * cosY
+        )
+    }
+}
+
+private fun pointOnDiceFace(
+    surface: DiceFaceSurface,
+    x: Float,
+    y: Float,
+    normalOffset: Float
+): DiceVector3 = surface.normal * normalOffset + surface.right * x + surface.up * y
+
+private fun projectDicePoint(
+    point: DiceVector3,
+    camera: DiceCamera,
+    screenCenter: Offset,
+    modelScale: Float
+): ProjectedDicePoint {
+    val fromCamera = point - camera.position
+    val depth = fromCamera.dot(camera.forward).coerceAtLeast(0.05f)
+    val perspectiveScale = modelScale * camera.focalLength / depth
+    return ProjectedDicePoint(
+        position = Offset(
+            x = screenCenter.x + fromCamera.dot(camera.right) * perspectiveScale,
+            y = screenCenter.y - fromCamera.dot(camera.up) * perspectiveScale
+        ),
+        depth = depth
+    )
+}
+
+private fun dicePolygon(points: List<Offset>, cornerRadius: Float = 0f): Path = Path().apply {
+    if (points.isEmpty()) return@apply
+    if (cornerRadius <= 0f || points.size < 3) {
+        moveTo(points.first().x, points.first().y)
+        for (index in 1 until points.size) lineTo(points[index].x, points[index].y)
+        close()
+        return@apply
+    }
+
+    val starts = ArrayList<Offset>(points.size)
+    val ends = ArrayList<Offset>(points.size)
+    points.indices.forEach { index ->
+        val current = points[index]
+        val previous = points[(index - 1 + points.size) % points.size]
+        val next = points[(index + 1) % points.size]
+        val previousX = previous.x - current.x
+        val previousY = previous.y - current.y
+        val nextX = next.x - current.x
+        val nextY = next.y - current.y
+        val previousLength = sqrt(previousX * previousX + previousY * previousY).coerceAtLeast(0.001f)
+        val nextLength = sqrt(nextX * nextX + nextY * nextY).coerceAtLeast(0.001f)
+        val radius = min(cornerRadius, min(previousLength, nextLength) * 0.20f)
+        starts += Offset(
+            current.x + previousX / previousLength * radius,
+            current.y + previousY / previousLength * radius
+        )
+        ends += Offset(
+            current.x + nextX / nextLength * radius,
+            current.y + nextY / nextLength * radius
+        )
+    }
+
+    moveTo(starts.first().x, starts.first().y)
+    points.indices.forEach { index ->
+        val vertex = points[index]
+        val roundedStart = starts[index]
+        val roundedEnd = ends[index]
+        val control1 = Offset(
+            roundedStart.x + (vertex.x - roundedStart.x) * (2f / 3f),
+            roundedStart.y + (vertex.y - roundedStart.y) * (2f / 3f)
+        )
+        val control2 = Offset(
+            roundedEnd.x + (vertex.x - roundedEnd.x) * (2f / 3f),
+            roundedEnd.y + (vertex.y - roundedEnd.y) * (2f / 3f)
+        )
+        cubicTo(
+            control1.x, control1.y,
+            control2.x, control2.y,
+            roundedEnd.x, roundedEnd.y
+        )
+        val nextStart = starts[(index + 1) % points.size]
+        lineTo(nextStart.x, nextStart.y)
+    }
+    close()
+}
+
+private fun dicePipPositions(value: Int): List<Pair<Float, Float>> {
+    // Keep the canonical 1–6 layouts inset from rounded panel edges so every ring
+    // remains fully visible on its own face instead of colliding with a cube seam.
+    val offset = 0.24f
+    // Keep the two rings on face 2 closer together while preserving the diagonal.
+    val twoPipOffset = offset * 0.75f
+    val upperLeft = -offset to offset
+    val upperRight = offset to offset
+    val lowerLeft = -offset to -offset
+    val lowerRight = offset to -offset
+    val center = 0f to 0f
+    return when (value) {
+        1 -> listOf(center)
+        // Mirror the 2-pip diagonal so, on the visible adjacent faces, 2 and 3
+        // read in different directions instead of forming parallel rows.
+        2 -> listOf(twoPipOffset to twoPipOffset, -twoPipOffset to -twoPipOffset)
+        3 -> listOf(upperLeft, center, lowerRight)
+        4 -> listOf(upperLeft, upperRight, lowerLeft, lowerRight)
+        5 -> listOf(upperLeft, upperRight, center, lowerLeft, lowerRight)
+        else -> listOf(
+            -offset to offset, -offset to 0f, -offset to -offset,
+            offset to offset, offset to 0f, offset to -offset
+        )
+    }
+}
+
+private val diceNeonPalette = listOf(
+    Color(0xFF54F2FF), // cyan
+    Color(0xFFFF67D4), // magenta
+    Color(0xFFB48AFF), // violet
+    Color(0xFFFFC46B), // amber
+    Color(0xFF61F1C5), // mint
+    Color(0xFF719BFF)  // electric blue
+)
+
+private const val DICE_RING_SEGMENTS = 32
+private const val DICE_PIP_RING_RADIUS = 0.084f
+private val diceRingUnitPoints = List(DICE_RING_SEGMENTS) { index ->
+    val angle = Math.PI * 2.0 * index / DICE_RING_SEGMENTS
+    Offset(cos(angle).toFloat(), sin(angle).toFloat())
+}
+
+private fun mixDiceColor(start: Color, end: Color, fraction: Float): Color {
+    val amount = fraction.coerceIn(0f, 1f)
+    return Color(
+        red = start.red + (end.red - start.red) * amount,
+        green = start.green + (end.green - start.green) * amount,
+        blue = start.blue + (end.blue - start.blue) * amount,
+        alpha = start.alpha + (end.alpha - start.alpha) * amount
+    )
+}
+
+private fun projectDiceFaceRing(
+    surface: DiceFaceSurface,
+    centerX: Float,
+    centerY: Float,
+    radius: Float,
+    normalOffset: Float,
+    rotation: DiceRotation,
+    camera: DiceCamera,
+    screenCenter: Offset,
+    modelScale: Float
+): Path {
+    val path = Path()
+    diceRingUnitPoints.forEachIndexed { index, unitPoint ->
+        val localPoint = pointOnDiceFace(
+            surface = surface,
+            x = centerX + unitPoint.x * radius,
+            y = centerY + unitPoint.y * radius,
+            normalOffset = normalOffset
+        )
+        val projected = projectDicePoint(
+            rotation.apply(localPoint),
+            camera,
+            screenCenter,
+            modelScale
+        ).position
+        if (index == 0) {
+            path.moveTo(projected.x, projected.y)
+        } else {
+            path.lineTo(projected.x, projected.y)
+        }
+    }
+    path.close()
+    return path
+}
+
+private fun DrawScope.drawCyberDice(
+    rotationX: Float,
+    rotationY: Float,
+    rotationZ: Float,
+    accent: Color,
+    isConnected: Boolean,
+    isConnectingOrStale: Boolean,
+    isError: Boolean
+) {
+    if (size.width <= 0f || size.height <= 0f) return
+
+    // A stronger three-quarter angle gives the die a clearly visible top and side,
+    // matching the rounded glass-cube reference instead of reading as a flat panel.
+    val cameraPosition = DiceVector3(1.8f, 1.8f, 3.0f)
+    val forward = DiceVector3(-cameraPosition.x, -cameraPosition.y, -cameraPosition.z).normalized()
+    val right = forward.cross(DiceVector3(0f, 1f, 0f)).normalized()
+    val camera = DiceCamera(
+        position = cameraPosition,
+        forward = forward,
+        right = right,
+        up = right.cross(forward).normalized(),
+        focalLength = 3.4f
+    )
+    val center = Offset(size.width / 2f, size.height / 2f)
+    // Projection geometry is independent from the 250 dp hit target; the caller
+    // applies its height-adaptive visual scale to the completed die.
+    val modelScale = size.minDimension * 0.58f
+    val rotation = DiceRotation(rotationX, rotationY, rotationZ)
+
+    val faces = classicDiceSurfaces.mapNotNull { surface ->
+        val worldNormal = rotation.apply(surface.normal)
+        val worldCenter = rotation.apply(surface.normal * 0.5f)
+        if (worldNormal.dot(cameraPosition - worldCenter) <= 0.01f) return@mapNotNull null
+
+        fun projectLocal(x: Float, y: Float, normalOffset: Float): Offset {
+            val local = pointOnDiceFace(surface, x, y, normalOffset)
+            val world = rotation.apply(local)
+            return projectDicePoint(world, camera, center, modelScale).position
+        }
+
+        val outerHalf = 0.5f
+        val innerHalf = 0.445f
+        val depth = projectDicePoint(worldCenter, camera, center, modelScale).depth
+        RenderedDiceFace(
+            surface = surface,
+            normal = worldNormal,
+            depth = depth,
+            outerPoints = listOf(
+                projectLocal(-outerHalf, -outerHalf, outerHalf),
+                projectLocal(outerHalf, -outerHalf, outerHalf),
+                projectLocal(outerHalf, outerHalf, outerHalf),
+                projectLocal(-outerHalf, outerHalf, outerHalf)
+            ),
+            innerPoints = listOf(
+                projectLocal(-innerHalf, -innerHalf, 0.503f),
+                projectLocal(innerHalf, -innerHalf, 0.503f),
+                projectLocal(innerHalf, innerHalf, 0.503f),
+                projectLocal(-innerHalf, innerHalf, 0.503f)
+            )
+        )
+    }.sortedByDescending { it.depth }
+
+    val lightDirection = DiceVector3(-0.42f, 0.72f, 1f).normalized()
+    val neonEdgeColors = diceNeonPalette
+
+    faces.forEach { face ->
+        val outerPath = dicePolygon(
+            face.outerPoints,
+            cornerRadius = size.minDimension * 0.055f
+        )
+        val innerPath = dicePolygon(
+            face.innerPoints,
+            cornerRadius = size.minDimension * 0.06f
+        )
+        val illumination = ((face.normal.dot(lightDirection) + 1f) / 2f).coerceIn(0f, 1f)
+        // Keep each numbered face's neon identity while tinting its glass and edges
+        // enough to reinforce the current VPN connection state.
+        val faceHue = diceNeonPalette[(face.surface.value - 1) % diceNeonPalette.size]
+        val stateTint = when {
+            isError -> 0.26f
+            isConnected -> 0.24f
+            isConnectingOrStale -> 0.22f
+            else -> 0.10f
+        }
+        val faceNeon = mixDiceColor(faceHue, accent, stateTint)
+        val glassHighlight = Color(0xFF142341).copy(alpha = 0.24f + illumination * 0.08f)
+        val glassMid = mixDiceColor(
+            Color(0xFF08152D).copy(alpha = 0.28f),
+            faceNeon.copy(alpha = 0.34f),
+            0.28f + illumination * 0.12f
+        )
+        val glassShadow = Color(0xFF080E22).copy(alpha = 0.34f)
+        val edgeAccentAmount = when {
+            isError -> 0.42f
+            isConnected -> 0.38f
+            isConnectingOrStale -> 0.40f
+            else -> 0.12f
+        }
+        val edgeBrush = Brush.linearGradient(
+            colors = neonEdgeColors.map { mixDiceColor(it, faceNeon, edgeAccentAmount) },
+            start = face.outerPoints[3],
+            end = face.outerPoints[1]
+        )
+
+        // Smoked, translucent glass with rounded inset panels and an iridescent neon rim.
+        drawPath(outerPath, color = Color(0xFF08152B).copy(alpha = 0.22f))
+        drawPath(
+            path = innerPath,
+            brush = Brush.linearGradient(
+                colors = listOf(faceNeon.copy(alpha = 0.20f), glassHighlight, glassMid, glassShadow),
+                start = face.innerPoints[3],
+                end = face.innerPoints[1]
+            )
+        )
+        drawPath(
+            path = outerPath,
+            color = faceNeon.copy(alpha = 0.24f),
+            style = Stroke(width = 6.dp.toPx(), join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = outerPath,
+            brush = edgeBrush,
+            style = Stroke(width = 1.8.dp.toPx(), join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = innerPath,
+            color = Color.White.copy(alpha = 0.30f),
+            style = Stroke(width = 0.9.dp.toPx(), join = StrokeJoin.Round)
+        )
+        drawLine(
+            color = Color.White.copy(alpha = 0.44f),
+            start = face.innerPoints[2],
+            end = face.innerPoints[3],
+            strokeWidth = 0.9.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+    }
+
+    // Paint the complete dot patterns only after every glass face. Each ring's
+    // contour is sampled in face-local coordinates and perspective-projected,
+    // so its ellipse, tilt and foreshortening follow the surface beneath it.
+    faces.forEach { face ->
+        val innerPath = dicePolygon(
+            face.innerPoints,
+            cornerRadius = size.minDimension * 0.06f
+        )
+        clipPath(innerPath) {
+            dicePipPositions(face.surface.value).forEachIndexed { pipIndex, (pipX, pipY) ->
+                val paletteIndex = (face.surface.value - 1 + pipIndex) % diceNeonPalette.size
+                val pipColor = mixDiceColor(
+                    diceNeonPalette[paletteIndex],
+                    accent,
+                    when {
+                        isError -> 0.14f
+                        isConnected -> 0.13f
+                        isConnectingOrStale -> 0.15f
+                        else -> 0.07f
+                    }
+                )
+                val ringPath = projectDiceFaceRing(
+                    surface = face.surface,
+                    centerX = pipX,
+                    centerY = pipY,
+                    radius = DICE_PIP_RING_RADIUS,
+                    normalOffset = 0.508f,
+                    rotation = rotation,
+                    camera = camera,
+                    screenCenter = center,
+                    modelScale = modelScale
+                )
+                val innerRingPath = projectDiceFaceRing(
+                    surface = face.surface,
+                    centerX = pipX,
+                    centerY = pipY,
+                    radius = DICE_PIP_RING_RADIUS * 0.74f,
+                    normalOffset = 0.508f,
+                    rotation = rotation,
+                    camera = camera,
+                    screenCenter = center,
+                    modelScale = modelScale
+                )
+
+                drawPath(
+                    path = ringPath,
+                    color = pipColor.copy(alpha = if (isConnected) 0.30f else 0.22f),
+                    style = Stroke(
+                        width = 5.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+                drawPath(
+                    path = ringPath,
+                    color = pipColor.copy(alpha = 0.98f),
+                    style = Stroke(
+                        width = 1.45.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+                drawPath(
+                    path = innerRingPath,
+                    color = Color.White.copy(alpha = 0.68f),
+                    style = Stroke(
+                        width = 0.6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
                 )
             }
         }
@@ -1173,7 +1928,7 @@ fun SubscriptionOverviewCard(
         label = "overviewTrafficBar"
     )
 
-    GlassCard(
+    PanelCard(
         modifier = modifier,
         highlightBorder = if (expired || trafficCritical) Color(0x66F87171) else Color(0x334CD9C0),
         contentPadding = 14.dp
@@ -1415,7 +2170,7 @@ fun CustomerFactsCard(
         else -> CyberEmeraldBright
     }
 
-    GlassCard(modifier = modifier) {
+    PanelCard(modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1442,7 +2197,7 @@ fun CustomerFactsCard(
                 color = CyberTextDim,
                 fontSize = 12.sp
             )
-            return@GlassCard
+            return@PanelCard
         }
 
         FactRow(label = "Тариф", value = manifest.planName.ifBlank { planName.ifBlank { "—" } },
@@ -1506,12 +2261,17 @@ fun CustomerFactsCard(
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.pressable(
-                            scaleDown = 0.94f,
-                            haptic = false,
-                            enabled = resetEnabled,
-                            onClick = { if (resetEnabled) reset() }
-                        )
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .pressable(
+                                scaleDown = 0.94f,
+                                haptic = false,
+                                enabled = resetEnabled,
+                                accessibilityLabel = "Отвязать другие устройства от подписки",
+                                accessibilityStateDescription = if (resetEnabled) null else "Недоступно",
+                                onClick = { if (resetEnabled) reset() }
+                            )
+                            .padding(vertical = 8.dp)
                     )
                 }
             }
@@ -1526,12 +2286,19 @@ fun CustomerFactsCard(
             value = manifest.assignedIp.ifBlank { "—" },
             mono = true,
             action = {
-                AstraIcon(
-                    kind = AstraIconKind.COPY,
-                    iconSize = 13.dp,
-                    tint = CyberCyan,
-                    modifier = Modifier.pressable(scaleDown = 0.9f, haptic = false, onClick = onCopyIp)
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pressable(
+                            scaleDown = 0.9f,
+                            haptic = false,
+                            accessibilityLabel = "Скопировать IP-адрес VPN",
+                            onClick = onCopyIp
+                        )
+                ) {
+                    AstraIcon(kind = AstraIconKind.COPY, iconSize = 13.dp, tint = CyberCyan)
+                }
             }
         )
         FactRow(label = "Сервер", value = serverLabel.ifBlank { "—" })

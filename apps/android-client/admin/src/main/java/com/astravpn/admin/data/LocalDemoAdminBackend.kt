@@ -67,7 +67,7 @@ object LocalDemoAdminBackend {
         MutablePeer(
             id = "peer_demo_2",
             name = "@marina_design",
-            note = "Telegram Stars • 1 мес",
+            note = "Звёзды Telegram • 1 мес",
             subToken = "sub_DemoMarina77",
             assignedIp = "10.8.0.3",
             enabled = true,
@@ -165,6 +165,40 @@ object LocalDemoAdminBackend {
         )
     )
 
+    private var pricingMonthlyRub = 190
+    private var pricingMonthlyStars = 100
+    private var pricingMonthlyUsdt = 2.20
+    private var pricingThreeMonthDiscount = 20
+    private var pricingAnnualDiscount = 30
+
+    private fun demoBillingPricingResponse(): JSONObject {
+        fun discountedWhole(base: Int, months: Int, discountPercent: Int): Int =
+            kotlin.math.round(base.toDouble() * months * (100 - discountPercent) / 100.0).toInt()
+        fun discountedUsdt(base: Double, months: Int, discountPercent: Int): Double =
+            kotlin.math.round(base * months * (100 - discountPercent) / 100.0 * 100.0) / 100.0
+
+        val plans = JSONArray()
+            .put(JSONObject().put("id", "trial_3d").put("name", "Бесплатный тест (3 дня)").put("days", 3).put("is_trial", true))
+            .put(JSONObject().put("id", "pro_30d").put("name", "Astra Pro — 1 месяц").put("days", 30)
+                .put("price_rub", pricingMonthlyRub).put("price_stars", pricingMonthlyStars).put("price_usdt", pricingMonthlyUsdt))
+            .put(JSONObject().put("id", "pro_90d").put("name", "Astra Pro — 3 месяца (-${pricingThreeMonthDiscount}%)").put("days", 90)
+                .put("price_rub", discountedWhole(pricingMonthlyRub, 3, pricingThreeMonthDiscount))
+                .put("price_stars", discountedWhole(pricingMonthlyStars, 3, pricingThreeMonthDiscount))
+                .put("price_usdt", discountedUsdt(pricingMonthlyUsdt, 3, pricingThreeMonthDiscount)))
+            .put(JSONObject().put("id", "pro_365d").put("name", "Astra Max — 1 год (-${pricingAnnualDiscount}%)").put("days", 365)
+                .put("price_rub", discountedWhole(pricingMonthlyRub, 12, pricingAnnualDiscount))
+                .put("price_stars", discountedWhole(pricingMonthlyStars, 12, pricingAnnualDiscount))
+                .put("price_usdt", discountedUsdt(pricingMonthlyUsdt, 12, pricingAnnualDiscount)))
+        return JSONObject()
+            .put("pricing", JSONObject()
+                .put("monthly_price_rub", pricingMonthlyRub)
+                .put("monthly_price_stars", pricingMonthlyStars)
+                .put("monthly_price_usdt", pricingMonthlyUsdt)
+                .put("three_month_discount_percent", pricingThreeMonthDiscount)
+                .put("annual_discount_percent", pricingAnnualDiscount))
+            .put("plans", plans)
+    }
+
     fun isDemoUrl(url: String): Boolean = url.trim().startsWith("demo://", ignoreCase = true)
 
     @Synchronized
@@ -184,6 +218,18 @@ object LocalDemoAdminBackend {
                 .put("authenticated", true)
                 .put("auth_disabled", true)
                 .toString()
+
+            path == "/api/billing/pricing" && method == "GET" -> demoBillingPricingResponse().toString()
+
+            path == "/api/billing/pricing" && method == "PUT" -> {
+                val b = body ?: JSONObject()
+                pricingMonthlyRub = b.optInt("monthly_price_rub", pricingMonthlyRub)
+                pricingMonthlyStars = b.optInt("monthly_price_stars", pricingMonthlyStars)
+                pricingMonthlyUsdt = b.optDouble("monthly_price_usdt", pricingMonthlyUsdt)
+                pricingThreeMonthDiscount = b.optInt("three_month_discount_percent", pricingThreeMonthDiscount)
+                pricingAnnualDiscount = b.optInt("annual_discount_percent", pricingAnnualDiscount)
+                demoBillingPricingResponse().toString()
+            }
 
             path == "/api/settings" -> JSONObject()
                 .put("server_name", "AstraVPN Lab · офлайн-стенд")

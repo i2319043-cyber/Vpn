@@ -55,7 +55,30 @@ func (s *Server) handlePeerQRPNG(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBillingPlans(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"plans": store.DefaultTariffPlans(),
+		"plans": s.store.GetTariffPlans(),
+	})
+}
+
+func (s *Server) handleGetBillingPricing(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pricing": s.store.GetBillingPricing(),
+		"plans":   s.store.GetTariffPlans(),
+	})
+}
+
+func (s *Server) handleUpdateBillingPricing(w http.ResponseWriter, r *http.Request) {
+	var pricing store.BillingPricing
+	if err := json.NewDecoder(r.Body).Decode(&pricing); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
+	if err := s.store.UpdateBillingPricing(pricing); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pricing": s.store.GetBillingPricing(),
+		"plans":   s.store.GetTariffPlans(),
 	})
 }
 
@@ -70,7 +93,7 @@ func (s *Server) handleBotUserStatus(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"has_subscription": false,
-			"plans":            store.DefaultTariffPlans(),
+			"plans":            s.store.GetTariffPlans(),
 		})
 		return
 	}
@@ -79,7 +102,7 @@ func (s *Server) handleBotUserStatus(w http.ResponseWriter, r *http.Request) {
 		"has_subscription": true,
 		"peer":             s.toPeerView(p),
 		"qr_data_url":      qrDataURL,
-		"plans":            store.DefaultTariffPlans(),
+		"plans":            s.store.GetTariffPlans(),
 	})
 }
 
@@ -211,6 +234,6 @@ func (s *Server) handleAdminListOrders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"orders":            orders,
 		"total_revenue_rub": revenueRUB,
-		"plans":             store.DefaultTariffPlans(),
+		"plans":             s.store.GetTariffPlans(),
 	})
 }

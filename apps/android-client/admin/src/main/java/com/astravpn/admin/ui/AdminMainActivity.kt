@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -52,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,19 +68,20 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
-private val BgDeep = Color(0xFF06070F)
-private val BgCard = Color(0xFF101526)
-private val BgElevated = Color(0xFF171E36)
-private val GoldPrimary = Color(0xFFFFB800)
-private val GoldLight = Color(0xFFFFDF73)
-private val VioletAccent = Color(0xFF7B61FF)
-private val EmeraldOk = Color(0xFF00E676)
-private val CyanNeon = Color(0xFF00F0FF)
-private val CoralRed = Color(0xFFFF4D6D)
-private val TextWhite = Color(0xFFF3F6FF)
-private val TextMuted = Color(0xFF8C97B8)
-private val CardBorder = Color(0x28FFB800)
+private val BgDeep = Color(0xFF080B13)
+private val BgCard = Color(0xFF111622)
+private val BgElevated = Color(0xFF1A2230)
+private val GoldPrimary = Color(0xFFF2B84B)
+private val GoldLight = Color(0xFFFFDA86)
+private val VioletAccent = Color(0xFFAD9AFF)
+private val EmeraldOk = Color(0xFF4BD6A0)
+private val CyanNeon = Color(0xFF7BD8E8)
+private val CoralRed = Color(0xFFFF7384)
+private val TextWhite = Color(0xFFF4F3EF)
+private val TextMuted = Color(0xFF969EAE)
+private val CardBorder = Color(0x20FFFFFF)
 
 private const val ADMIN_ALERT_CHANNEL = "astravpn_admin_alerts"
 
@@ -728,31 +731,58 @@ private fun AdminMainScaffold(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { showServerPicker = true }
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showServerPicker = true },
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Brush.linearGradient(listOf(GoldLight, GoldPrimary)))
+                                .border(1.dp, GoldLight.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("♛", color = Color(0xFF17130A), fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                overview?.serverName ?: "AstraVPN Admin",
+                                if (com.astravpn.admin.BuildConfig.IS_COMMERCIAL) "AstraVPN Admin" else "AstraVPN Admin Lab",
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 17.sp,
+                                fontSize = 15.sp,
                                 color = GoldLight,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text("▾", color = GoldPrimary, fontSize = 14.sp)
+                            Spacer(Modifier.height(2.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(when {
+                                            syncError.isNotBlank() -> CoralRed
+                                            overview != null -> EmeraldOk
+                                            else -> GoldPrimary
+                                        })
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    if (syncError.isNotBlank()) syncError
+                                    else "${overview?.serverName ?: serverUrl} · v${AdminApkUpdater.ADMIN_VERSION_NAME}",
+                                    fontSize = 11.sp,
+                                    color = if (syncError.isNotBlank()) CoralRed else TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text("▾", color = GoldPrimary, fontSize = 12.sp, modifier = Modifier.padding(start = 3.dp))
+                            }
                         }
-                        Text(
-                            if (syncError.isNotBlank()) "⚠ $syncError"
-                            else "$serverUrl • v${AdminApkUpdater.ADMIN_VERSION_NAME}",
-                            fontSize = 11.sp,
-                            color = if (syncError.isNotBlank()) CoralRed else EmeraldOk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         OutlinedButton(
@@ -844,18 +874,18 @@ private fun AdminMainScaffold(
         bottomBar = {
             NavigationBar(containerColor = Color(0xFF0A0E1C)) {
                 val tabs = listOf(
-                    "Дашборд" to "⚡",
-                    "CRM" to "🔑",
-                    "Ноды" to "🌍",
-                    "Маркетинг" to "🚀",
-                    "Опции" to "🛡"
+                    "Обзор" to "▦",
+                    "Клиенты" to "♙",
+                    "Узлы" to "◎",
+                    "Касса" to "₽",
+                    "Опции" to "⚙"
                 )
                 tabs.forEachIndexed { idx, (title, icon) ->
                     NavigationBarItem(
                         selected = currentTab == idx,
                         onClick = { currentTab = idx },
-                        icon = { Text(icon, fontSize = 17.sp) },
-                        label = { Text(title, fontSize = 10.sp, maxLines = 1) },
+                        icon = { Text(icon, fontSize = 18.sp) },
+                        label = { Text(title, fontSize = 11.sp, maxLines = 1) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = Color.Black,
                             selectedTextColor = GoldLight,
@@ -870,10 +900,12 @@ private fun AdminMainScaffold(
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             when (currentTab) {
-                0 -> DashboardTab(
+                0 -> AdminDashboard(
                     overview = overview,
+                    nodes = nodes,
                     rxHistory = rxRateHistory,
                     txHistory = txRateHistory,
+                    syncError = syncError,
                     serverUrl = serverUrl,
                     token = token,
                     api = api
@@ -964,195 +996,6 @@ private fun AdminMainScaffold(
                 TextButton(onClick = { showServerPicker = false }) { Text("Закрыть") }
             }
         )
-    }
-}
-
-@Composable
-private fun DashboardTab(
-    overview: AdminOverview?,
-    rxHistory: List<Float>,
-    txHistory: List<Float>,
-    serverUrl: String,
-    token: String,
-    api: AdminApiClient
-) {
-    val scope = rememberCoroutineScope()
-    var diagStatus by remember { mutableStateOf("") }
-    var diagRunning by remember { mutableStateOf(false) }
-
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard("ОНЛАЙН СЕССИЙ", "${overview?.activeSessions ?: 0}", EmeraldOk, Modifier.weight(1f))
-                StatCard("КЛИЕНТОВ (АКТИВ)", "${overview?.enabledPeers ?: 0} / ${overview?.totalPeers ?: 0}", GoldPrimary, Modifier.weight(1f))
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard("ВЫРУЧКА КАССЫ", "${(overview?.totalRevenueRub ?: 0.0).toInt()} ₽", VioletAccent, Modifier.weight(1f))
-                StatCard("СЕРВЕРОВ В СЕТИ", "${overview?.totalNodes ?: 1}", CyanNeon, Modifier.weight(1f))
-            }
-        }
-
-        // Live Real-time Cluster Speed Chart
-        item {
-            val curRx = rxHistory.lastOrNull() ?: 0f
-            val curTx = txHistory.lastOrNull() ?: 0f
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(BgCard)
-                    .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
-                    .padding(16.dp)
-            ) {
-                Text(
-                    "Живая нагрузка канала",
-                    fontWeight = FontWeight.Bold,
-                    color = GoldLight,
-                    fontSize = 15.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Spacer(Modifier.height(2.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Text(
-                        String.format(Locale.US, "↓ %.2f Мбит/с", curRx),
-                        color = EmeraldOk,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    Text(
-                        String.format(Locale.US, "↑ %.2f Мбит/с", curTx),
-                        color = GoldPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(92.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF0A0E1C))
-                        .padding(8.dp)
-                ) {
-                    val maxVal = (rxHistory + txHistory).maxOrNull()?.coerceAtLeast(0.5f) ?: 1f
-                    val stepX = if (rxHistory.size > 1) size.width / (rxHistory.size - 1) else size.width
-
-                    fun drawLineSeries(series: List<Float>, color: Color) {
-                        val path = Path()
-                        series.forEachIndexed { i, v ->
-                            val x = i * stepX
-                            val y = size.height - (v / maxVal) * size.height
-                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        }
-                        drawPath(path, color = color, style = Stroke(width = 4f, cap = StrokeCap.Round))
-                    }
-
-                    drawLineSeries(rxHistory, EmeraldOk)
-                    drawLineSeries(txHistory, GoldPrimary)
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Всего прокачано: ↓ ${formatBytes(overview?.allTimeRxBytes ?: 0)}   ↑ ${formatBytes(overview?.allTimeTxBytes ?: 0)}",
-                    color = TextMuted,
-                    fontSize = 12.sp
-                )
-            }
-        }
-
-        // Server Hardware & Engine Telemetry
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(BgCard)
-                    .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text("Железо и ядро Control Plane", fontWeight = FontWeight.Bold, color = GoldLight, fontSize = 15.sp)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("CPU: ${overview?.cpuCores ?: 1} ядер", color = TextWhite, fontSize = 13.sp)
-                    Text(
-                        String.format(Locale.US, "RAM Go: %.1f / %.1f МБ", overview?.ramAllocMb ?: 0.0, overview?.ramSysMb ?: 0.0),
-                        color = EmeraldOk,
-                        fontSize = 13.sp
-                    )
-                    Text("Goroutines: ${overview?.goroutines ?: 0}", color = TextMuted, fontSize = 12.sp)
-                }
-                Text("UDP Endpoint: ${overview?.publicEndpoint ?: "-"}", color = TextMuted, fontSize = 12.sp)
-                if (!overview?.publicTlsEndpoint.isNullOrBlank()) {
-                    Text("TLS 1.3 Stealth: ${overview?.publicTlsEndpoint}", color = TextMuted, fontSize = 12.sp)
-                }
-                Text(
-                    "Хранилище: ${overview?.storageEngine ?: "SQLite WAL"} • Аптайм: ${formatUptime(overview?.uptimeSeconds ?: 0)}",
-                    color = TextMuted,
-                    fontSize = 12.sp
-                )
-            }
-        }
-
-        // Self-Test Card
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(BgCard)
-                    .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
-                    .padding(16.dp)
-            ) {
-                Text("Боевая самодиагностика крипто-ядра", fontWeight = FontWeight.Bold, color = TextWhite)
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = {
-                            diagRunning = true
-                            scope.launch {
-                                api.runSelfTest(serverUrl, token, "udp")
-                                    .onSuccess { diagStatus = it }
-                                    .onFailure { diagStatus = "Ошибка: ${it.message}" }
-                                diagRunning = false
-                            }
-                        },
-                        enabled = !diagRunning,
-                        colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = Color.Black),
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Тест UDP") }
-                    OutlinedButton(
-                        onClick = {
-                            diagRunning = true
-                            scope.launch {
-                                api.runSelfTest(serverUrl, token, "tls")
-                                    .onSuccess { diagStatus = it }
-                                    .onFailure { diagStatus = "Ошибка: ${it.message}" }
-                                diagRunning = false
-                            }
-                        },
-                        enabled = !diagRunning,
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Тест TLS 1.3", color = GoldLight) }
-                }
-                if (diagStatus.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(diagStatus, color = EmeraldOk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
     }
 }
 
@@ -1717,6 +1560,18 @@ private fun NodesTab(
     }
 }
 
+private fun starsAmountLabel(amount: Int): String {
+    val absolute = kotlin.math.abs(amount)
+    val lastTwo = absolute % 100
+    val unit = when {
+        lastTwo in 11..14 -> "звёзд"
+        absolute % 10 == 1 -> "звезда"
+        absolute % 10 in 2..4 -> "звезды"
+        else -> "звёзд"
+    }
+    return "$amount $unit"
+}
+
 @Composable
 private fun MarketingBillingTab(
     orders: List<AdminOrderItem>,
@@ -1731,15 +1586,41 @@ private fun MarketingBillingTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var subTab by remember { mutableIntStateOf(0) } // 0=Promos, 1=Broadcast, 2=Orders
+    var subTab by remember { mutableIntStateOf(2) } // 0=Promos, 1=Broadcast, 2=Payments, 3=Pricing
     var promoCode by remember { mutableStateOf("") }
     var bonusDays by remember { mutableStateOf("7") }
     var maxUses by remember { mutableStateOf("100") }
     var broadcastMsg by remember { mutableStateOf("") }
+    var monthlyRub by remember { mutableStateOf("") }
+    var monthlyStars by remember { mutableStateOf("") }
+    var monthlyUsdt by remember { mutableStateOf("") }
+    var threeMonthDiscount by remember { mutableStateOf("") }
+    var annualDiscount by remember { mutableStateOf("") }
+    var pricingLoading by remember { mutableStateOf(false) }
+    var pricingSaving by remember { mutableStateOf(false) }
+    var pricingError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(serverUrl, token) {
+        pricingLoading = true
+        pricingError = null
+        api.fetchBillingPricing(serverUrl, token)
+            .onSuccess { snapshot ->
+                monthlyRub = snapshot.pricing.monthlyPriceRub.toString()
+                monthlyStars = snapshot.pricing.monthlyPriceStars.toString()
+                monthlyUsdt = String.format(Locale.US, "%.2f", snapshot.pricing.monthlyPriceUsdt)
+                threeMonthDiscount = snapshot.pricing.threeMonthDiscountPercent.toString()
+                annualDiscount = snapshot.pricing.annualDiscountPercent.toString()
+            }
+            .onFailure { pricingError = it.message ?: "Не удалось загрузить тарифы" }
+        pricingLoading = false
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            listOf("🎁 Промокоды", "📢 Рассылка в Бот", "💳 Касса (${orders.size})").forEachIndexed { idx, title ->
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+        ) {
+            listOf("🎁 Промокоды", "📢 Рассылка", "💳 Заказы (${orders.size})", "⚙ Тарифы").forEachIndexed { idx, title ->
                 FilterChip(
                     selected = subTab == idx,
                     onClick = { subTab = idx },
@@ -1953,6 +1834,190 @@ private fun MarketingBillingTab(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            3 -> {
+                val baseRub = monthlyRub.toIntOrNull()
+                val baseStars = monthlyStars.toIntOrNull()
+                val baseUsdt = monthlyUsdt.replace(',', '.').toDoubleOrNull()
+                val discount3 = threeMonthDiscount.toIntOrNull()
+                val discount12 = annualDiscount.toIntOrNull()
+
+                fun calcWhole(base: Int?, months: Int, discount: Int?): Int? {
+                    if (base == null || discount == null || discount !in 0..90) return null
+                    return (base.toDouble() * months * (100 - discount) / 100.0).roundToInt()
+                }
+                fun calcUsdt(base: Double?, months: Int, discount: Int?): Double? {
+                    if (base == null || discount == null || discount !in 0..90) return null
+                    return (base * months * (100 - discount) / 100.0 * 100.0).roundToInt() / 100.0
+                }
+                fun money(value: Double?): String = value?.let { String.format(Locale.US, "%.2f", it) } ?: "—"
+
+                val threeRub = calcWhole(baseRub, 3, discount3)
+                val yearRub = calcWhole(baseRub, 12, discount12)
+                val threeStars = calcWhole(baseStars, 3, discount3)
+                val yearStars = calcWhole(baseStars, 12, discount12)
+                val threeUsdt = calcUsdt(baseUsdt, 3, discount3)
+                val yearUsdt = calcUsdt(baseUsdt, 12, discount12)
+
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(BgCard)
+                            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Цены тарифов", color = GoldLight, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            "Укажите цену за 1 месяц для каждого способа оплаты. Цены за 3 месяца и год рассчитаются автоматически по скидкам ниже.",
+                            color = TextMuted,
+                            fontSize = 12.sp
+                        )
+                        OutlinedTextField(
+                            value = monthlyRub,
+                            onValueChange = { monthlyRub = it.filter(Char::isDigit).take(7) },
+                            label = { Text("1 месяц — рубли (карта / СБП)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = monthlyStars,
+                            onValueChange = { monthlyStars = it.filter(Char::isDigit).take(7) },
+                            label = { Text("1 месяц — звёзды Telegram") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = monthlyUsdt,
+                            onValueChange = { value ->
+                                monthlyUsdt = value.filter { it.isDigit() || it == '.' || it == ',' }.take(12)
+                            },
+                            label = { Text("1 месяц — USDT") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(BgCard)
+                            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Скидки от месячной базы", color = GoldLight, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        OutlinedTextField(
+                            value = threeMonthDiscount,
+                            onValueChange = { threeMonthDiscount = it.filter(Char::isDigit).take(2) },
+                            label = { Text("Скидка за 3 месяца (%)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = annualDiscount,
+                            onValueChange = { annualDiscount = it.filter(Char::isDigit).take(2) },
+                            label = { Text("Скидка за 1 год (%)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("Скидка должна быть от 0 до 90%. Цена месяца всегда без скидки.", color = TextMuted, fontSize = 11.sp)
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(BgCard)
+                            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("Автоматический расчёт", color = GoldLight, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            "1 месяц: ${baseRub?.let { "$it ₽" } ?: "—"} · ${baseStars?.let { starsAmountLabel(it) } ?: "—"} · ${money(baseUsdt)} USDT",
+                            color = TextWhite,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "3 месяца: ${threeRub?.let { "$it ₽" } ?: "—"} · ${threeStars?.let { starsAmountLabel(it) } ?: "—"} · ${money(threeUsdt)} USDT",
+                            color = TextWhite,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "1 год: ${yearRub?.let { "$it ₽" } ?: "—"} · ${yearStars?.let { starsAmountLabel(it) } ?: "—"} · ${money(yearUsdt)} USDT",
+                            color = TextWhite,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "Изменения повлияют на новые счета. Уже созданные счета сохранят прежнюю сумму.",
+                            color = TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    pricingError?.let {
+                        Text("Не удалось загрузить цены: $it", color = CoralRed, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = {
+                            val rub = monthlyRub.toIntOrNull()
+                            val stars = monthlyStars.toIntOrNull()
+                            val usdt = monthlyUsdt.replace(',', '.').toDoubleOrNull()
+                            val discount3Value = threeMonthDiscount.toIntOrNull()
+                            val discount12Value = annualDiscount.toIntOrNull()
+                            val invalid = rub == null || stars == null || usdt == null ||
+                                discount3Value == null || discount3Value !in 0..90 ||
+                                discount12Value == null || discount12Value !in 0..90
+                            if (invalid) {
+                                Toast.makeText(context, "Проверьте цены и скидки (0–90%)", Toast.LENGTH_LONG).show()
+                            } else {
+                                pricingSaving = true
+                                scope.launch {
+                                    api.updateBillingPricing(
+                                        serverUrl,
+                                        token,
+                                        BillingPricing(
+                                            monthlyPriceRub = rub!!,
+                                            monthlyPriceStars = stars!!,
+                                            monthlyPriceUsdt = usdt!!,
+                                            threeMonthDiscountPercent = discount3Value!!,
+                                            annualDiscountPercent = discount12Value!!
+                                        )
+                                    ).onSuccess { saved ->
+                                        monthlyRub = saved.pricing.monthlyPriceRub.toString()
+                                        monthlyStars = saved.pricing.monthlyPriceStars.toString()
+                                        monthlyUsdt = String.format(Locale.US, "%.2f", saved.pricing.monthlyPriceUsdt)
+                                        threeMonthDiscount = saved.pricing.threeMonthDiscountPercent.toString()
+                                        annualDiscount = saved.pricing.annualDiscountPercent.toString()
+                                        pricingError = null
+                                        Toast.makeText(context, "Сохранено. Бот подхватит цены примерно за 20 секунд.", Toast.LENGTH_LONG).show()
+                                    }.onFailure { error ->
+                                        Toast.makeText(context, "Не удалось сохранить тарифы: ${error.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                    pricingSaving = false
+                                }
+                            }
+                        },
+                        enabled = !pricingLoading && !pricingSaving,
+                        colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = Color.Black),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (pricingLoading) "Загружаем цены…" else if (pricingSaving) "Сохраняем…" else "Сохранить тарифы", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -2323,21 +2388,6 @@ private fun PeerExportQrDialog(
             TextButton(onClick = onDismiss) { Text("Закрыть", color = GoldPrimary) }
         }
     )
-}
-
-@Composable
-private fun StatCard(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(BgCard)
-            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
-            .padding(14.dp)
-    ) {
-        Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextMuted, letterSpacing = 0.8.sp)
-        Spacer(Modifier.height(6.dp))
-        Text(value, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = accent)
-    }
 }
 
 private fun copyText(context: Context, label: String, text: String) {

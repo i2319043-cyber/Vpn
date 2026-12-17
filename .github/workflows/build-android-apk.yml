@@ -25,6 +25,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Validate deployment scripts and APK publish rollback
+        run: |
+          set -euo pipefail
+          for script in scripts/auto-update.sh scripts/publish-apk.sh scripts/release.sh scripts/status.sh scripts/tests/test-publish-apk.sh; do
+            bash -n "$script"
+          done
+          scripts/tests/test-publish-apk.sh
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -69,6 +77,83 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      - name: Run Android unit tests
+        working-directory: apps/android-client
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          gradle :app:testDemoReleaseUnitTest --no-daemon --stacktrace > /tmp/android-unit-tests.log 2>&1
+          status=$?
+          tail -n 60 /tmp/android-unit-tests.log
+          if [ "$status" -eq 0 ]; then
+            exit 0
+          fi
+
+          ERRORS=$(grep -E "^e: |^error: |Unresolved reference|Execution failed for task|What went wrong|AssertionError|FAILED" \
+            /tmp/android-unit-tests.log | tail -n 50)
+          if [ -z "$ERRORS" ]; then
+            ERRORS=$(tail -n 80 /tmp/android-unit-tests.log)
+          fi
+          {
+            echo '### Android unit-test/build failure'
+            echo
+            echo '```text'
+            printf '%s\n' "$ERRORS"
+            echo '```'
+          } > /tmp/android-unit-tests-comment.md
+          gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
+            -f body="$(cat /tmp/android-unit-tests-comment.md)" > /dev/null 2>&1 || true
+          exit "$status"
+
+      - name: Run Android visual screenshot checks
+        id: android-visual-screenshots
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          emulator-boot-timeout: 300
+          disable-animations: true
+          script: |
+            cd apps/android-client
+            set +e
+            gradle :app:connectedCommercialDebugAndroidTest --no-daemon --stacktrace > /tmp/android-visual-tests.log 2>&1
+            test_status=$?
+            tail -n 80 /tmp/android-visual-tests.log
+            mkdir -p "$GITHUB_WORKSPACE/android-visual-snapshots"
+            adb pull \
+              /sdcard/Android/data/com.astravpn.pro/files/visual-snapshots \
+              "$GITHUB_WORKSPACE/android-visual-snapshots"
+            pull_status=$?
+            if [ "$test_status" -eq 0 ] && [ "$pull_status" -eq 0 ]; then
+              echo "ASTRA_SCREENSHOT_TEST_STATUS=passed" >> "$GITHUB_ENV"
+            else
+              echo "ASTRA_SCREENSHOT_TEST_STATUS=failed" >> "$GITHUB_ENV"
+              echo "::error::Android visual instrumentation tests or screenshot collection failed."
+            fi
+            exit 0
+
+      - name: Warn when the emulator could not start
+        if: ${{ steps.android-visual-screenshots.outcome == 'failure' && env.ASTRA_SCREENSHOT_TEST_STATUS != 'failed' }}
+        run: echo "::warning::Android emulator did not boot; screenshot tests were not executed. APK build may continue."
+
+      - name: Fail CI when visual instrumentation tests fail
+        if: ${{ env.ASTRA_SCREENSHOT_TEST_STATUS == 'failed' }}
+        run: |
+          echo "::error::Android screenshot assertions or screenshot collection failed."
+          exit 1
+
+      - name: Upload Android visual screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: astra-android-visual-snapshots
+          path: android-visual-snapshots/
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Restore or Generate Persistent Release Signing Keystore
         run: |
           KEYSTORE_FILE="$RUNNER_TEMP/astravpn-release.jks"
@@ -79,10 +164,15 @@ jobs:
             echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> $GITHUB_ENV
             echo "ANDROID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" >> $GITHUB_ENV
           else
-            # Reuse the exact persistent signing key across all builds via the existing release tag so updates install seamlessly in-place!
+            # Reuse the same signing key so installed clients can update in place. Keep this
+            # legacy restore path until the key is stored in Actions secrets; never publish the
+            # private keystore as a new release asset.
             if gh release download latest-apk --pattern "astravpn-signing-key.jks" --dir "$RUNNER_TEMP" --clobber 2>/dev/null; then
               echo "Restored persistent signing keystore from latest-apk release"
               mv "$RUNNER_TEMP/astravpn-signing-key.jks" "$KEYSTORE_FILE"
+            elif gh release view latest-apk >/dev/null 2>&1; then
+              echo "::error::The existing latest-apk release has no downloadable signing keystore; refusing to create a new key and break in-place updates."
+              exit 1
             else
               echo "Creating initial persistent signing keystore..."
               keytool -genkeypair -v \
@@ -93,7 +183,6 @@ jobs:
                 -keypass astravpn123 \
                 -dname "CN=AstraVPN, OU=Mobile, O=AstraVPN, L=Stockholm, ST=Stockholm, C=SE"
             fi
-            cp "$KEYSTORE_FILE" astravpn-signing-key.jks
             echo "ANDROID_KEYSTORE_PASSWORD=astravpn123" >> $GITHUB_ENV
             echo "ANDROID_KEY_ALIAS=astravpn" >> $GITHUB_ENV
             echo "ANDROID_KEY_PASSWORD=astravpn123" >> $GITHUB_ENV
@@ -109,7 +198,8 @@ jobs:
           # Never give a test APK a versionCode higher than the production APK: Android
           # would then reject the next official build as a downgrade on the same phone.
           # Keep the code aligned with production and distinguish test builds by versionName.
-          echo "ASTRA_TEST_VERSION_NAME=2.10.4-test" >> "$GITHUB_ENV"
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' apps/android-client/app/build.gradle.kts | head -n 1)"
+          echo "ASTRA_TEST_VERSION_NAME=${VERSION_NAME}-test" >> "$GITHUB_ENV"
 
       - name: Assemble Signed Release APKs (Demo Lab + Commercial editions)
         working-directory: apps/android-client
@@ -169,16 +259,67 @@ jobs:
           ls -lh ../../AstraVPN-Commercial.apk ../../AstraVPN-Admin-Commercial.apk \
                  ../../AstraVPN-Android.apk ../../AstraVPN-Admin.apk
 
-      - name: Verify package ids, labels and Lab launcher icons of all 4 APKs
+      - name: Verify Commercial APK can update the published Pro build
+        if: ${{ !inputs.test_only && !contains(github.event.head_commit.message, '[build-only]') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -o pipefail
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS="$SDK_ROOT/build-tools/34.0.0"
+          AAPT="$BUILD_TOOLS/aapt"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          OLD_DIR="$RUNNER_TEMP/previous-commercial"
+          mkdir -p "$OLD_DIR"
+
+          # Compare against the currently distributed Pro APK before replacing latest-apk.
+          # This catches package-id, downgrade, and signing-key mistakes before release upload.
+          gh release download latest-apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "AstraVPN-Commercial.apk" \
+            --dir "$OLD_DIR"
+          OLD_APK="$OLD_DIR/AstraVPN-Commercial.apk"
+          NEW_APK="AstraVPN-Commercial.apk"
+
+          apk_package() {
+            "$AAPT" dump badging "$1" | awk -F"'" 'NR == 1 { print $2 }'
+          }
+          apk_version_code() {
+            "$AAPT" dump badging "$1" | awk -F"'" 'NR == 1 { print $4 }'
+          }
+          apk_signers() {
+            "$APKSIGNER" verify --print-certs "$1" \
+              | awk -F': ' '/Signer #[0-9]+ certificate SHA-256 digest:/ { print $NF }' \
+              | tr -d ':' | tr '[:upper:]' '[:lower:]' | sort
+          }
+
+          OLD_PACKAGE="$(apk_package "$OLD_APK")"
+          NEW_PACKAGE="$(apk_package "$NEW_APK")"
+          OLD_CODE="$(apk_version_code "$OLD_APK")"
+          NEW_CODE="$(apk_version_code "$NEW_APK")"
+          OLD_SIGNERS="$(apk_signers "$OLD_APK")"
+          NEW_SIGNERS="$(apk_signers "$NEW_APK")"
+
+          if [[ "$OLD_PACKAGE" != "com.astravpn.pro" || "$NEW_PACKAGE" != "$OLD_PACKAGE" ]]; then
+            echo "::error::Commercial package mismatch: existing=$OLD_PACKAGE new=$NEW_PACKAGE"
+            exit 1
+          fi
+          if [[ -z "$OLD_CODE" || -z "$NEW_CODE" || "$NEW_CODE" -le "$OLD_CODE" ]]; then
+            echo "::error::Commercial versionCode must increase: existing=$OLD_CODE new=$NEW_CODE"
+            exit 1
+          fi
+          if [[ -z "$OLD_SIGNERS" || "$OLD_SIGNERS" != "$NEW_SIGNERS" ]]; then
+            echo "::error::Commercial signing certificate differs from the published Pro APK"
+            exit 1
+          fi
+          echo "Compatible Pro update verified: package=$NEW_PACKAGE versionCode=$NEW_CODE; signing certificate matches."
+
+      - name: Verify package ids, labels and baked server URLs of all 4 APKs
+        run: |
+          set -euo pipefail
           AAPT2="$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/*/aapt2 | sort -V | tail -n 1)"
           chmod +x scripts/verify-apks.sh
-          if ./scripts/verify-apks.sh . "$AAPT2" 2>&1 | tee /tmp/verify-apks.log; then
-            echo "APK_VERIFY_STATUS=pass" >> $GITHUB_ENV
-          else
-            echo "APK_VERIFY_STATUS=fail" >> $GITHUB_ENV
-          fi
+          ./scripts/verify-apks.sh . "$AAPT2" 2>&1 | tee /tmp/verify-apks.log
 
       - name: Upload AstraVPN APKs Artifact
         uses: actions/upload-artifact@v4
@@ -196,23 +337,131 @@ jobs:
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: lab-test-2.10.4
+          tag_name: lab-test-2.10.11
           target_commitish: ${{ github.sha }}
-          name: "AstraVPN Lab 2.10.4 — test only"
+          name: "AstraVPN Lab 2.10.11 — test only"
           prerelease: true
-          body: "Test build: handles server-initiated tunnel disconnects without blocking the receive loop and retries the VPN session. Does not run the live demo server."
+          body: "Test build: sends periodic RFC 6455 WebSocket control pings alongside encrypted VPN keepalives, and verifies idle WSS traffic past the watchdog window. Includes the private on-device diagnostic journal. Does not run the live demo server."
           files: AstraVPN-Android.apk
           fail_on_unmatched_files: true
 
+      - name: Publish Pro preview APK separately
+        if: ${{ inputs.test_only }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: pro-preview-2.10.21
+          target_commitish: ${{ github.sha }}
+          name: "AstraVPN Pro 2.10.21 — visual preview"
+          prerelease: true
+          body: |
+            Test-only APK for visual review; not the current production release.
+            [versionCode=59]
+          files: AstraVPN-Commercial.apk
+          fail_on_unmatched_files: true
+
       - name: Publish Ready APKs to GitHub Releases
-        if: ${{ !inputs.test_only }}
+        # Build-only commits still compile and upload the Actions artifact, but must not alter a release.
+        if: ${{ !inputs.test_only && !contains(github.event.head_commit.message, '[build-only]') }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.4 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.25 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=40]
-            [adminVersionCode=8]
+            [versionCode=61]
+            [adminVersionCode=12]
+
+            ## AstraVPN Admin 2.5.0 — управление ценами тарифов
+            - В «Касса → Тарифы» задаются месячные базы для RUB, Telegram Stars и USDT.
+            - Скидки за 3 месяца и год настраиваются отдельно; цены периодов пересчитываются автоматически.
+            - Telegram-бот подтягивает актуальные суммы с сервера.
+
+            ## AstraVPN Admin 2.4.1 — более ясная обзорная панель
+            - Упрощена иерархия главного экрана: статус сервера на первом плане, показатели собраны в одну панель, график трафика стал читабельнее.
+            - Системные детали и тесты туннеля объединены в раскрываемую диагностику.
+            - CRM, управление узлами, касса, безопасность, вход и API сохранены.
+
+            ## AstraVPN Admin 2.4.0 — обновлённый мобильный пульт
+            - Добавлены обзор Control Plane, ключевые показатели, график трафика и быстрый доступ.
+            - Сохранены действующие CRM, управление узлами, касса, безопасность и настройки.
+
+            ## 2.10.25 — RTT активного туннеля и компактный экран состояния
+            - Задержка работающего VPN измеряется по ответу на зашифрованный keepalive; отсутствие независимого замера до подключения больше не показывается как сбой.
+            - Подробные проверки сервера управления, подписки и локации открываются по кнопке «Состояние соединения»; основной статус туннеля остаётся на главном экране.
+            - Удалён TCP connect к UDP-порту и HTTP HEAD к туннельному TLS endpoint как псевдо-ping; оценки от сервера явно обозначаются как оценки.
+
+            ## 2.10.24 — Admin подключается к серверу с первого запуска
+            - Коммерческий Admin сразу использует встроенный HTTPS-адрес панели; ручной адрес сервера по-прежнему можно задать самостоятельно.
+            - Версии Admin обновлены до 2.3.1 (versionCode 9), чтобы установленная версия могла получить исправление.
+            - Проверка всех APK теперь останавливает публикацию, если package id, подпись/метки, иконки Lab или встроенный адрес сервера не соответствуют ожиданиям.
+
+            ## 2.10.21 — исправлена ложная ошибка диагностики локации
+            - Если VPN-туннель активно подключён, отдельный TCP/HTTPS-тест порта больше не объявляет локацию недоступной; диагностика показывает, что туннель сам подтверждает связь.
+            - При неподтверждённом подключении совет сменить локацию теперь уточняет это условие.
+
+            ## 2.10.20 — диагностика, выбор серверов и удобные настройки
+            - Добавлена проверка интернета, сервера управления, подписки и выбранной локации с короткими рекомендациями без вывода ключа.
+            - Можно отмечать серверы избранными, показывать только избранные и быстро выбрать локацию с лучшим текущим пингом; последний выбор сохраняется.
+            - В настройках можно отключить вращение кубика; VPN по нажатию запускается сразу.
+            - Появилась карточка версии приложения с проверкой и установкой обновления.
+            - Добавлен поиск по группам настроек.
+
+            ## 2.10.19 — уменьшен промежуток между кольцами на грани «2»
+            - Два кольца расположены ближе друг к другу; диагональная ориентация грани сохранена.
+
+            ## 2.10.18 — восстановлено открытие настроек
+            - Экран настроек больше не заменяет контейнер приложения: полноэкранное меню отображается поверх него с непрозрачным фоном.
+            - Стартовая заставка скрывается при открытых настройках и больше не перекрывает меню логотипом.
+
+            ## 2.10.17 — разное направление точек на гранях кубика
+            - Две точки на грани «2» расположены по диагонали, противоположной трём точкам грани «3», чтобы видимые грани не выглядели параллельными.
+            - Масштаб кубика, область нажатия, цвета статусов и мгновенное переключение VPN сохранены.
+
+            ## 2.10.16 — читаемые настройки и меню
+            - Стеклянные полупрозрачные карточки заменены непрозрачными панелями по всем разделам интерфейса.
+            - Настройки открываются вместо основного экрана, поэтому фоновые надписи больше не просвечивают и не накладываются на пункты меню.
+            - Центральный кубик Pro и его поведение подключения сохранены.
+
+            ## 2.10.15 — обновление кубика AstraVPN Pro
+            - Повышен versionCode до 51, чтобы устройства на версии 50 увидели обновление.
+            - Кубик стал на 30% компактнее, при этом область нажатия осталась прежней.
+            - Точки на гранях упорядочены и не перекрываются соседними панелями.
+            - До подключения кубик ярко-циановый, после — заметно зелёный; подтверждение под кубиком скрывается через 3 секунды.
+            - Lab сохранён, VPN переключается сразу и не ждёт анимацию кубика.
+
+            ## 2.10.13 — большой кубик из неонового стекла
+            - Кубик занимает почти всю кнопку Pro: дымчатые прозрачные грани, округлённые панели и переливающаяся цианово-фиолетово-розовая окантовка.
+            - Вместо залитых точек — пустотелые светящиеся кольца. До подключения кубик держит единую циановую гамму, после — оттенок меняется лишь слегка.
+            - Убрана надпись «ПУСК»; вращение остаётся плавным, а VPN переключается сразу по нажатию. Иконка Lab сохранена.
+
+            ## 2.10.12 — более мягкий стеклянный кубик AstraVPN Pro
+            - Кубик стал компактнее и темнее, с округлёнными стеклянными гранями, циановым свечением и точками в стиле OLED-интерфейса.
+            - Вместо независимого вращения осей используется единый таймлайн с плавным замедлением; VPN-переключение по-прежнему запускается сразу.
+
+            ## 2.10.11 — анимированный кубик в кнопке AstraVPN Pro
+            - Центральный символ кнопки подключения заменён на объёмный кубик с классическими гранями 1–6.
+            - При нажатии кубик прокручивается и случайно останавливается; действие подключения или отключения VPN запускается сразу и не ждёт анимацию.
+
+            ## 2.10.10 — обход Pinggy Free и защита от заведомо нерабочего WSS
+            - WSS-проверка и Go-клиент отправляют `X-Pinggy-No-Splash: true` также на `*.free.pinggy.net`.
+            - Приложение не запускает VPN, если GitHub-зеркало явно ответило не `101 Switching Protocols`; повторные попытки не будут бесконечно ходить на HTTP 200.
+
+            ## 2.10.9 — DNS и диагностика WSS
+            - Go-клиент VPN использует системный Android DNS для TCP/WSS-соединений, как и WSS preflight.
+            - Ошибка чтения HTTP-ответа WSS сохраняет исходную причину (например, EOF или timeout).
+
+            ## 2.10.8 — Диагностика GitHub и VPN-подключения
+            - В настройках доступна отправка локального диагностического журнала: Device Flow, сохранение/повторное использование токена, запуск workflow и HTTP-ответы, WSS preflight, `preHandshake`, создание TUN, `activateTUN`, обрыв и reconnect.
+            - Журнал ограничен по размеру и не сохраняет коды авторизации, OAuth/подписочные токены, полный WSS URI или секретный WSS-путь; экспорт запускается только пользователем.
+
+            ## 2.10.7 — WSS через Pinggy Free и повторная авторизация
+            - WSS preflight и Go VPN-клиент добавляют `X-Pinggy-No-Splash: true` для `*.pinggy-free.link`, чтобы обойти возможную warning/interstitial-страницу вместо HTTP 101.
+            - OAuth-токен GitHub синхронно сохраняется перед запуском workflow; при HTTP 401 приложение сообщает, почему потребуется новый вход.
+
+            ## 2.10.6 — диагностика WSS на телефоне
+            - При HTTP-ответе вместо `101` приложение показывает хост зеркала, manifest/legacy маршрут и безопасные заголовки `Server`/`Content-Type`, не раскрывая секретный WSS path.
+
+            ## 2.10.5 — согласованный ALPN для WSS preflight
+            - Discovery явно предлагает ALPN `http/1.1` для WebSocket Upgrade, как и Go-клиент.
 
             ## 2.10.4 — восстановление после серверного разрыва туннеля
             - Аутентифицированный серверный disconnect теперь помечает туннель как потерянный и запускает переподключение.
@@ -364,7 +613,7 @@ jobs:
 
             ## Коммерческая версия (для клиентов) — `com.astravpn.pro`
             1. **AstraVPN-Commercial.apk (v2.4.0)** — чистый клиент без демо-кнопок: вход одним ключом из Telegram-бота (или QR/буфер обмена), реальный пинг с вашего телефона, пресет банков РФ в 1 тап, статус подписки с кнопками «Продлить» и «Поддержка», обновление с вашего собственного сервера.
-            2. **AstraVPN-Admin-Commercial.apk (v2.3.0)** — пульт владельца без демо-стендов, настройка ссылок «Продлить»/«Поддержка»/«Оферта», живые метрики канала без переносов текста.
+            2. **AstraVPN-Admin-Commercial.apk (v2.3.1)** — пульт владельца без демо-стендов, настройка ссылок «Продлить»/«Поддержка»/«Оферта», живые метрики канала без переносов текста.
 
             ## Демо-версия для владельца (лаборатория) — `com.astravpn.client`
             3. **AstraVPN-Android.apk (v2.4.0-lab)** — тот же клиент, но с кнопкой «Живой облачный демо-сервер».
@@ -377,7 +626,6 @@ jobs:
             AstraVPN-Admin-Commercial.apk
             AstraVPN-Android.apk
             AstraVPN-Admin.apk
-            astravpn-signing-key.jks
           fail_on_unmatched_files: false
 
   live-demo-server:

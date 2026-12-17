@@ -26,7 +26,7 @@ enum class AstraIconKind {
     // Transport / speed
     ARROW_DOWN, ARROW_UP, GAUGE,
     // Actions
-    COPY, REFRESH, LINK, QR, CHECK, CHEVRON_RIGHT, CLOSE,
+    COPY, REFRESH, LINK, QR, CHECK, INFO, CHEVRON_RIGHT, CLOSE,
     // Features
     SPLIT, LOCK, BOOT, SUN, DOC, POWER, WIFI, CLOCK, KEY, DOWNLOAD, FILTER, GEAR
 }
@@ -192,6 +192,12 @@ private fun DrawScope.drawAstraGlyph(kind: AstraIconKind, tint: Color, sw: Float
         AstraIconKind.CHECK -> {
             drawLine(tint, Offset(w * 0.18f, h * 0.54f), Offset(w * 0.42f, h * 0.78f), sw * 1.2f, cap = cap)
             drawLine(tint, Offset(w * 0.42f, h * 0.78f), Offset(w * 0.84f, h * 0.24f), sw * 1.2f, cap = cap)
+        }
+
+        AstraIconKind.INFO -> {
+            drawCircle(color = tint, radius = w * 0.40f, center = Offset(w * 0.50f, h * 0.50f), style = stroke())
+            drawCircle(color = tint, radius = sw * 0.8f, center = Offset(w * 0.50f, h * 0.31f))
+            drawLine(tint, Offset(w * 0.50f, h * 0.45f), Offset(w * 0.50f, h * 0.70f), sw * 1.1f, cap = cap)
         }
 
         AstraIconKind.CHEVRON_RIGHT -> {

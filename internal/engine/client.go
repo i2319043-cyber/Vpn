@@ -55,18 +55,22 @@ type Client struct {
 	mtu             uint16
 	cipher          *crypto.CipherSession
 
-	rxBytes    atomic.Uint64
-	txBytes    atomic.Uint64
-	lastPongNs atomic.Int64
+	rxBytes                atomic.Uint64
+	txBytes                atomic.Uint64
+	lastPongNs             atomic.Int64
+	lastKeepaliveSentNs    atomic.Int64
+	lastKeepaliveRTTMillis atomic.Int64
+	wsConn                 *wsBinaryConn
 
 	// deadCh fires exactly once when the tunnel is declared dead: the read loop hit an
 	// unrecoverable transport error, the server sent an authenticated disconnect, or no
 	// keepalive pong arrived within deadAfter. Android's VpnService watches IsDead()
 	// and rebuilds the tunnel, because a VPN that silently stops forwarding must
 	// never keep reporting "ЗАЩИЩЕНО".
-	deadCh    chan struct{}
-	deadOnce  sync.Once
-	deadAfter time.Duration
+	deadCh     chan struct{}
+	deadOnce   sync.Once
+	deadReason atomic.Uint32
+	deadAfter  time.Duration
 
 	// wsEndpoint is the stealth WebSocket tunnel advertised by the Control Plane: real domain,
 	// real certificate, random path. Used only when UDP and direct TLS both fail.
@@ -78,6 +82,14 @@ type Client struct {
 
 // ErrTunnelDead is reported by forwarding loops that gave up on a broken transport.
 var ErrTunnelDead = errors.New("tunnel transport is dead")
+
+const (
+	deadReasonNone uint32 = iota
+	deadReasonServerDisconnect
+	deadReasonTransportReadError
+	deadReasonSilenceTimeout
+	deadReasonKeepaliveWriteError
+)
 
 // keepaliveInterval is how often the client pings the server on an idle tunnel.
 //
@@ -598,7 +610,11 @@ func (c *Client) handshakeTLS(
 		}
 	}
 
-	rawTCP, err := dialer.Dial("tcp", dialTargetAddr(tlsEP))
+	dialTarget, err := c.dialTargetForEndpoint(tlsEP, timeout)
+	if err != nil {
+		return fmt.Errorf("resolve TCP/TLS fallback host: %w", err)
+	}
+	rawTCP, err := dialer.Dial("tcp", dialTarget)
 	if err != nil {
 		return fmt.Errorf("dial TCP/TLS fallback %s: %w", tlsEP, err)
 	}
@@ -664,6 +680,7 @@ func (c *Client) handshakeTLS(
 
 	_ = streamConn.SetDeadline(time.Time{})
 	c.tlsStream = fc
+	c.wsConn, _ = streamConn.(*wsBinaryConn)
 	c.activeTransport = "tls"
 	return nil
 }
@@ -675,12 +692,35 @@ func dialTargetAddr(ep string) string {
 				return u.Host
 			}
 			if u.Scheme == "wss" {
-				return u.Hostname() + ":443"
+				return net.JoinHostPort(u.Hostname(), "443")
 			}
-			return u.Hostname() + ":80"
+			return net.JoinHostPort(u.Hostname(), "80")
 		}
 	}
 	return ep
+}
+
+// resolveTCPDialTarget resolves the TCP address used for a TLS/WSS dial through the
+// platform-native resolver when one is available. Android's Java preflight uses the
+// carrier's DNS configuration; the Go WSS dial must use that same answer rather than
+// independently resolving a temporary mirror to a different edge address.
+func resolveTCPDialTarget(endpoint string, nativeResolve func(string) string, timeout time.Duration) (string, error) {
+	target := dialTargetAddr(endpoint)
+	if nativeResolve == nil {
+		return target, nil
+	}
+	return resolveHostPortWithFallback(target, nativeResolve, timeout)
+}
+
+// dialTargetForEndpoint temporarily restores the pre-2cc176a WSS hostname-dial behavior
+// for a controlled Android A/B test. Direct TLS keeps the native resolver path. If the
+// previous hostname-based WSS dial was stable, the public tunnel should survive the same
+// idle test with this mode; otherwise this test variant will fail at DNS/dial instead.
+func (c *Client) dialTargetForEndpoint(endpoint string, timeout time.Duration) (string, error) {
+	if strings.HasPrefix(endpoint, "wss://") || strings.HasPrefix(endpoint, "ws://") {
+		return dialTargetAddr(endpoint), nil
+	}
+	return resolveTCPDialTarget(endpoint, c.resolveHost, timeout)
 }
 
 // resolveHostPortWithFallback resolves host:port cleanly across Linux, Desktop, and Android CGO-disabled gomobile builds
@@ -733,6 +773,18 @@ func resolveHostPortWithFallback(hostPort string, nativeResolve func(string) str
 		return "", fmt.Errorf("cannot resolve %s: %v", host, err)
 	}
 	return net.JoinHostPort(ips[0].IP.String(), port), nil
+}
+
+// pinggyNoSplashHeader asks Pinggy Free to skip its HTML warning/interstitial page.
+// That edge response can otherwise appear as ordinary HTTP 200 before the request
+// reaches AstraVPN's /ws/<secret> or legacy upgrade handler.
+func pinggyNoSplashHeader(host string) string {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "pinggy-free.link" || strings.HasSuffix(host, ".pinggy-free.link") ||
+		host == "free.pinggy.net" || strings.HasSuffix(host, ".free.pinggy.net") {
+		return "X-Pinggy-No-Splash: true\r\n"
+	}
+	return ""
 }
 
 func performWSUpgrade(rawTCP net.Conn, rawURL string, timeout time.Duration) (net.Conn, error) {
@@ -795,8 +847,9 @@ func performWSUpgrade(rawTCP net.Conn, rawURL string, timeout time.Duration) (ne
 			"Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7\r\n"+
 			"Sec-WebSocket-Key: %s\r\n"+
 			"Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n"+
+			"%s"+
 			"\r\n",
-		path, u.Host, origin, wsKey,
+		path, u.Host, origin, wsKey, pinggyNoSplashHeader(u.Hostname()),
 	)
 	if _, err := conn.Write([]byte(reqStr)); err != nil {
 		return nil, err
@@ -804,7 +857,10 @@ func performWSUpgrade(rawTCP net.Conn, rawURL string, timeout time.Duration) (ne
 
 	br := bufio.NewReader(conn)
 	statusLine, err := br.ReadString('\n')
-	if err != nil || !strings.Contains(statusLine, "101") {
+	if err != nil {
+		return nil, fmt.Errorf("read WSS upgrade response: %w", err)
+	}
+	if !strings.Contains(statusLine, "101") {
 		return nil, fmt.Errorf("WSS upgrade rejected: %s", strings.TrimSpace(statusLine))
 	}
 	for {
@@ -976,16 +1032,18 @@ func (c *Client) processInboundWire(raw []byte) {
 		return
 	}
 	c.rxBytes.Add(uint64(len(raw)))
-	c.lastPongNs.Store(time.Now().UnixNano())
+	receivedAt := time.Now()
+	c.lastPongNs.Store(receivedAt.UnixNano())
 
 	switch hdr.Type {
 	case protocol.PacketKeepalive:
+		c.recordKeepalivePong(receivedAt)
 		return
 	case protocol.PacketDisconnect:
 		// The server may revoke a session (for example, after expiry or quota enforcement).
 		// Do not call Close here: this runs inside udpReadLoop/tlsReadLoop, and Close waits
 		// for that same reader in c.wg, deadlocking it before Android can reconnect.
-		c.markDead()
+		c.markDead(deadReasonServerDisconnect)
 		return
 	case protocol.PacketData:
 		ipPkt, err := protocol.UnpackInnerPayload(plaintext)
@@ -1010,7 +1068,7 @@ func (c *Client) udpReadLoop() {
 			default:
 			}
 			if isPermanentTransportError(err) {
-				c.markDead()
+				c.markDead(deadReasonTransportReadError)
 				return
 			}
 			time.Sleep(10 * time.Millisecond)
@@ -1037,7 +1095,7 @@ func (c *Client) tlsReadLoop() {
 			// A TCP/TLS stream cannot be resumed once ReadFrame fails: the old code returned
 			// here and left Android showing "ЗАЩИЩЕНО" over a dead tunnel. Report it instead so
 			// the service can rebuild the session.
-			c.markDead()
+			c.markDead(deadReasonTransportReadError)
 			return
 		}
 		c.processInboundWire(buf[:n])
@@ -1059,11 +1117,28 @@ func isPermanentTransportError(err error) bool {
 	return false
 }
 
-// markDead latches the dead flag exactly once and wakes every watcher.
-func (c *Client) markDead() {
+// markDead latches the dead flag and first cause exactly once, then wakes every watcher.
+func (c *Client) markDead(reason uint32) {
 	c.deadOnce.Do(func() {
+		c.deadReason.Store(reason)
 		close(c.deadCh)
 	})
+}
+
+// DeadReason returns a stable diagnostic label for why the watchdog declared the tunnel dead.
+func (c *Client) DeadReason() string {
+	switch c.deadReason.Load() {
+	case deadReasonServerDisconnect:
+		return "server_disconnect"
+	case deadReasonTransportReadError:
+		return "transport_read_error"
+	case deadReasonSilenceTimeout:
+		return "watchdog_silence"
+	case deadReasonKeepaliveWriteError:
+		return "keepalive_write_error"
+	default:
+		return "none"
+	}
 }
 
 // IsDead reports whether the tunnel lost its transport and must be rebuilt.
@@ -1088,6 +1163,28 @@ func (c *Client) LastPong() time.Time {
 		return time.Time{}
 	}
 	return time.Unix(0, ns)
+}
+
+// PingRTTMillis returns the latest round-trip time of an authenticated tunnel keepalive.
+// Zero means no keepalive reply has been measured in this session yet.
+func (c *Client) PingRTTMillis() int64 {
+	return c.lastKeepaliveRTTMillis.Load()
+}
+
+func (c *Client) recordKeepalivePong(receivedAt time.Time) {
+	sentAt := c.lastKeepaliveSentNs.Swap(0)
+	if sentAt == 0 {
+		return
+	}
+	elapsed := receivedAt.UnixNano() - sentAt
+	if elapsed <= 0 {
+		return
+	}
+	millis := elapsed / int64(time.Millisecond)
+	if millis < 1 {
+		millis = 1
+	}
+	c.lastKeepaliveRTTMillis.Store(millis)
 }
 
 func (c *Client) tunReadLoop() {
@@ -1185,6 +1282,16 @@ func (c *Client) sendControlPacket(pktType byte) error {
 	return c.writeOutboundWire(wire)
 }
 
+func (c *Client) sendKeepalivePing() error {
+	sentAt := time.Now().UnixNano()
+	c.lastKeepaliveSentNs.Store(sentAt)
+	if err := c.sendControlPacket(protocol.PacketKeepalive); err != nil {
+		c.lastKeepaliveSentNs.CompareAndSwap(sentAt, 0)
+		return err
+	}
+	return nil
+}
+
 func (c *Client) keepaliveLoop() {
 	defer c.wg.Done()
 	ticker := time.NewTicker(keepaliveInterval)
@@ -1200,16 +1307,31 @@ func (c *Client) keepaliveLoop() {
 			// data frame also refreshes lastPongNs. Silence for deadAfter means the path died
 			// (carrier NAT timeout, cell handover, Wi-Fi switch) even though the socket is open.
 			if last := c.LastPong(); !last.IsZero() && time.Since(last) > c.deadAfter {
-				c.markDead()
+				c.markDead(deadReasonSilenceTimeout)
 				return
 			}
-			if err := c.sendControlPacket(protocol.PacketKeepalive); err != nil {
+			// Keep the outer WebSocket hop active too. The encrypted VPN keepalive below is a
+			// binary message inside WebSocket; the control ping is a separate protocol layer.
+			if c.wsConn != nil {
+				var pingPayload [8]byte
+				binary.BigEndian.PutUint64(pingPayload[:], uint64(time.Now().UnixNano()))
+				if err := c.wsConn.SendPing(pingPayload[:]); err != nil {
+					select {
+					case <-c.stopCh:
+						return
+					default:
+					}
+					c.markDead(deadReasonKeepaliveWriteError)
+					return
+				}
+			}
+			if err := c.sendKeepalivePing(); err != nil {
 				select {
 				case <-c.stopCh:
 					return
 				default:
 				}
-				c.markDead()
+				c.markDead(deadReasonKeepaliveWriteError)
 				return
 			}
 		}

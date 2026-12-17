@@ -10,8 +10,9 @@ android {
     defaultConfig {
         minSdk = 26
         targetSdk = 34
-        versionCode = 40
-        versionName = "2.10.4"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        versionCode = 61
+        versionName = "2.10.25"
         // CI-only test builds may vary the displayed name, but must keep the production
         // versionCode so a later official APK can always replace the test APK.
         System.getenv("ASTRA_TEST_VERSION_NAME")?.takeIf { it.isNotBlank() }?.let { versionName = it }
@@ -145,4 +146,13 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // QR Code Scanner (Google Play Services Code Scanner - zero camera boilerplate)
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+
+    testImplementation("junit:junit:4.13.2")
+
+    androidTestImplementation("androidx.test:runner:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

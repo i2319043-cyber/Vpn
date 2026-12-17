@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bufio"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -332,6 +333,9 @@ func TestKeepaliveWatchdogMarksTunnelDead(t *testing.T) {
 	if !cli.IsDead() {
 		t.Fatal("IsDead() must report true after the watchdog fired")
 	}
+	if got := cli.DeadReason(); got != "watchdog_silence" {
+		t.Fatalf("DeadReason() = %q, want watchdog_silence", got)
+	}
 }
 
 // TestTLSReadLoopFailureMarksTunnelDead ensures a broken framed stream is reported instead of
@@ -352,6 +356,9 @@ func TestTLSReadLoopFailureMarksTunnelDead(t *testing.T) {
 	case <-cli.DeadCh():
 	case <-time.After(5 * time.Second):
 		t.Fatal("tlsReadLoop did not report a dead tunnel on a broken stream")
+	}
+	if got := cli.DeadReason(); got != "transport_read_error" {
+		t.Fatalf("DeadReason() = %q, want transport_read_error", got)
 	}
 }
 
@@ -398,6 +405,25 @@ func TestTLSCandidatesKeepsWSS(t *testing.T) {
 	got := cli.tlsCandidates()
 	if len(got) != 1 || got[0] != "wss://demo.example.com/api/tunnel/ws" {
 		t.Fatalf("candidates = %v, want the original wss entry", got)
+	}
+}
+
+func TestPinggyNoSplashHeader(t *testing.T) {
+	for _, tc := range []struct {
+		host string
+		want string
+	}{
+		{"ziusx-104-40-47-152.run.pinggy-free.link", "X-Pinggy-No-Splash: true\r\n"},
+		{"PINGGY-FREE.LINK", "X-Pinggy-No-Splash: true\r\n"},
+		{"lovtx-135-232-208-178.free.pinggy.net", "X-Pinggy-No-Splash: true\r\n"},
+		{"free.pinggy.net", "X-Pinggy-No-Splash: true\r\n"},
+		{"demo.example.com", ""},
+		{"notpinggy-free.link.example.com", ""},
+		{"notfree.pinggy.net.example.com", ""},
+	} {
+		if got := pinggyNoSplashHeader(tc.host); got != tc.want {
+			t.Errorf("pinggyNoSplashHeader(%q) = %q, want %q", tc.host, got, tc.want)
+		}
 	}
 }
 
@@ -449,6 +475,66 @@ func TestTLSPeerIdentity(t *testing.T) {
 		if sni != c.wantSNI || verify != c.wantVerify {
 			t.Errorf("tlsPeerIdentity(%q) = (%q,%v), want (%q,%v)", c.ep, sni, verify, c.wantSNI, c.wantVerify)
 		}
+	}
+}
+
+func TestWSSDialAUsesLegacyHostnameResolution(t *testing.T) {
+	resolverCalled := false
+	cli := &Client{resolveHost: func(string) string {
+		resolverCalled = true
+		return "192.0.2.17"
+	}}
+	target, err := cli.dialTargetForEndpoint("wss://mirror.example.test/ws/private", time.Second)
+	if err != nil {
+		t.Fatalf("get WSS dial target: %v", err)
+	}
+	if resolverCalled {
+		t.Fatal("legacy WSS A/B path unexpectedly used the native resolver")
+	}
+	if target != "mirror.example.test:443" {
+		t.Fatalf("WSS dial target = %q, want hostname mirror.example.test:443", target)
+	}
+}
+
+func TestDirectTLSDialStillUsesNativeResolver(t *testing.T) {
+	var resolvedHost string
+	cli := &Client{resolveHost: func(host string) string {
+		resolvedHost = host
+		return "192.0.2.18"
+	}}
+	target, err := cli.dialTargetForEndpoint("vpn.example.test:8443", time.Second)
+	if err != nil {
+		t.Fatalf("resolve direct TLS dial target: %v", err)
+	}
+	if resolvedHost != "vpn.example.test" {
+		t.Fatalf("native resolver received host %q, want vpn.example.test", resolvedHost)
+	}
+	if target != "192.0.2.18:8443" {
+		t.Fatalf("TLS dial target = %q, want 192.0.2.18:8443", target)
+	}
+}
+
+func TestPerformWSUpgradeReportsStatusReadError(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	defer clientConn.Close()
+
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		defer serverConn.Close()
+		reader := bufio.NewReader(serverConn)
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil || line == "\r\n" {
+				return
+			}
+		}
+	}()
+
+	_, err := performWSUpgrade(clientConn, "ws://mirror.example.test/ws/private", time.Second)
+	<-serverDone
+	if err == nil || !strings.Contains(err.Error(), "read WSS upgrade response: EOF") {
+		t.Fatalf("upgrade error = %v, want underlying EOF to be preserved", err)
 	}
 }
 

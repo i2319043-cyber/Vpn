@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.astravpn.client.data.ClientPreferences
+import com.astravpn.client.data.DiagnosticLog
 import mobilecore.HostResolver
 import mobilecore.MobileTunnel
 import mobilecore.Mobilecore
@@ -42,7 +43,9 @@ data class TunnelRuntimeStats(
     val killSwitchActive: Boolean = false,
     // Seconds since the last frame arrived from the server (-1 = none yet).
     // Surfaced so the UI can warn before the watchdog tears the tunnel down.
-    val serverSilenceSec: Long = -1L
+    val serverSilenceSec: Long = -1L,
+    // RTT of the latest authenticated keepalive over the actual active tunnel transport (0 = not measured yet).
+    val pingRttMs: Int = 0
 )
 
 /**
@@ -97,19 +100,64 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         // Retry loop remains active across network changes; it does not race a new handshake
         // against an existing one when Android reports several networks at once.
+        override fun onAvailable(network: Network) {
+            DiagnosticLog.record(this@AstraVpnService, "vpn.network.available")
+        }
+
+        override fun onLost(network: Network) {
+            DiagnosticLog.record(this@AstraVpnService, "vpn.network.lost")
+        }
+
+        override fun onUnavailable() {
+            DiagnosticLog.record(this@AstraVpnService, "vpn.network.unavailable")
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            DiagnosticLog.record(
+                this@AstraVpnService,
+                "vpn.network.capabilities_changed",
+                "validated" to networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                "wifi" to networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+                "cellular" to networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                "ethernet" to networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            )
+        }
     }
 
-    private fun beginConnectLoop() {
+    private fun beginConnectLoop(trigger: String = "initial") {
         connectJob?.cancel()
         connectJob = serviceScope.launch {
+            DiagnosticLog.record(this@AstraVpnService, "vpn.connect_loop.started", "trigger" to trigger)
             var delayMs = 2000L
+            var attempt = 0
             while (isActive && !userRequestedStop) {
+                attempt++
+                DiagnosticLog.record(
+                    this@AstraVpnService,
+                    "vpn.attempt.started",
+                    "attempt" to attempt,
+                    "trigger" to trigger,
+                    "requested_transport" to activeTransportMode
+                )
                 val connected = tunnelMutex.withLock {
                     coroutineContext.ensureActive()
                     establishTunnel(activeAstraUri, activeTransportMode, activeKillSwitch, activeExcludedApps, activeSplitAllowlist)
                 }
                 coroutineContext.ensureActive()
+                DiagnosticLog.record(
+                    this@AstraVpnService,
+                    "vpn.attempt.result",
+                    "attempt" to attempt,
+                    "connected" to connected
+                )
                 if (connected || userRequestedStop) break
+                DiagnosticLog.record(
+                    this@AstraVpnService,
+                    "vpn.reconnect.scheduled",
+                    "attempt" to attempt,
+                    "delay_ms" to delayMs,
+                    "trigger" to trigger
+                )
                 _runtimeState.value = TunnelRuntimeStats(
                     state = "CONNECTING", detail = "Нет соединения — повтор через ${delayMs / 1000} с",
                     transport = activeTransportMode, killSwitchActive = false
@@ -133,10 +181,18 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
     override fun resolveIPv4(host: String?): String {
         val h = host?.trim().orEmpty()
         if (h.isEmpty()) return ""
-        return runCatching {
+        val resolution = runCatching {
             val addrs = InetAddress.getAllByName(h)
             (addrs.firstOrNull { it is Inet4Address } ?: addrs.firstOrNull())?.hostAddress.orEmpty()
-        }.getOrDefault("")
+        }
+        DiagnosticLog.record(
+            this,
+            "vpn.host_resolution",
+            "host" to DiagnosticLog.host(h),
+            "resolved" to !resolution.getOrNull().isNullOrBlank(),
+            "error_type" to resolution.exceptionOrNull()?.javaClass?.simpleName.orEmpty()
+        )
+        return resolution.getOrDefault("")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -154,6 +210,16 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                     prefs.cachedWsEndpoint = incomingWs
                 }
                 activeWsEndpoint = incomingWs.ifBlank { prefs.cachedWsEndpoint }
+                DiagnosticLog.record(
+                    this,
+                    "vpn.service.connect_received",
+                    "transport" to activeTransportMode,
+                    "kill_switch" to activeKillSwitch,
+                    "split_app_count" to activeExcludedApps.size,
+                    "astra_uri_present" to activeAstraUri.isNotBlank(),
+                    "ws_endpoint_configured" to activeWsEndpoint.isNotBlank(),
+                    "ws_host" to if (activeWsEndpoint.isNotBlank()) DiagnosticLog.host(activeWsEndpoint) else "none"
+                )
 
                 if (Build.VERSION.SDK_INT >= 34) {
                     startForeground(
@@ -169,6 +235,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 beginConnectLoop()
             }
             ACTION_DISCONNECT -> {
+                DiagnosticLog.record(this, "vpn.user_disconnect_requested")
                 userRequestedStop = true
                 connectJob?.cancel()
                 connectJob = null
@@ -202,6 +269,15 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
         disallowedPackages: List<String>,
         splitAllowlist: Boolean = false
     ): Boolean {
+        var stage = "initialize"
+        DiagnosticLog.record(
+            this,
+            "vpn.establish.started",
+            "requested_transport" to transportMode,
+            "kill_switch" to killSwitch,
+            "split_app_count" to disallowedPackages.size,
+            "wss_endpoint_configured" to activeWsEndpoint.isNotBlank()
+        )
         try {
             _runtimeState.value = TunnelRuntimeStats(
                 state = "CONNECTING",
@@ -214,17 +290,34 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
             runCatching { vpnInterface?.close() }
             vpnInterface = null
 
+            stage = "parse_profile"
             val preview = Mobilecore.parseProfileForBuilder(astraUri)
             val tunEngine = mobileTunnel ?: throw IllegalStateException("MobileTunnel engine not initialized")
+            DiagnosticLog.record(this, "vpn.profile.parsed", "mtu" to preview.mtu)
 
             // The stealth WebSocket path is the last rung of the ladder (UDP -> TLS -> WSS).
             // It must be set before the handshake, otherwise the engine cannot escalate to it.
             // START_STICKY restarts skip onStartCommand, so fall back to the cached value.
             val wsForAttempt = activeWsEndpoint.ifBlank { ClientPreferences(this).cachedWsEndpoint }
+            stage = "configure_engine"
             tunEngine.setWSEndpoint(wsForAttempt)
 
             // Step 1: Complete X25519 + WSS/TLS/UDP handshake over real network BEFORE Builder.establish()!
+            stage = "preHandshake"
+            DiagnosticLog.record(
+                this,
+                "vpn.preHandshake.started",
+                "requested_transport" to transportMode,
+                "ws_endpoint_configured" to wsForAttempt.isNotBlank(),
+                "ws_host" to if (wsForAttempt.isNotBlank()) DiagnosticLog.host(wsForAttempt) else "none",
+                "wss_dial_strategy" to "legacy_hostname_ab"
+            )
             tunEngine.preHandshake(astraUri, "", transportMode)
+            DiagnosticLog.record(
+                this,
+                "vpn.preHandshake.completed",
+                "active_transport" to tunEngine.activeTransport().ifBlank { transportMode }
+            )
             try {
                 coroutineContext.ensureActive()
             } catch (e: CancellationException) {
@@ -233,6 +326,8 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
             }
 
             // Step 2: Handshake succeeded! Now create Android TUN interface & exclude our own app sockets
+            stage = "configure_tun"
+            DiagnosticLog.record(this, "vpn.tun.configuration_started")
             val builder = Builder()
                 .setSession("AstraVPN (${preview.profileName})")
                 .setMtu(preview.mtu.toInt())
@@ -274,19 +369,45 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 }
             }
 
+            stage = "create_tun"
+            DiagnosticLog.record(this, "vpn.tun.establish_started")
             val pfd = builder.establish()
                 ?: throw IllegalStateException("Android VpnService.Builder.establish() returned null")
             vpnInterface = pfd
+            DiagnosticLog.record(this, "vpn.tun.established")
 
             // Step 3: Attach the established TUN FD and start bidirectional encrypted packet forwarding
+            stage = "activate_tun"
+            DiagnosticLog.record(this, "vpn.activateTUN.started")
             tunEngine.activateTUN(pfd.fd.toLong())
+            DiagnosticLog.record(this, "vpn.activateTUN.completed")
+            stage = "start_telemetry"
             val negotiated = tunEngine.activeTransport().uppercase()
             updateNotification("Защищено ($negotiated) · ${preview.assignedIP}")
             startTelemetryLoop(preview.assignedIP, negotiated)
+            DiagnosticLog.record(
+                this,
+                "vpn.connection.established",
+                "transport" to negotiated,
+                "kill_switch" to killSwitch
+            )
             return true
         } catch (e: CancellationException) {
+            DiagnosticLog.record(
+                this,
+                "vpn.establish.cancelled",
+                "stage" to stage,
+                "error_type" to e.javaClass.simpleName
+            )
             throw e
         } catch (e: Throwable) {
+            DiagnosticLog.record(
+                this,
+                "vpn.establish.failed",
+                "stage" to stage,
+                "error_type" to e.javaClass.simpleName,
+                "reason" to e.message
+            )
             telemetryJob?.cancel()
             telemetryJob = null
             runCatching { mobileTunnel?.stop() }
@@ -298,7 +419,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 detail = errMsg,
                 killSwitchActive = false
             )
-            updateNotification("Ошибка подключения: $errMsg")
+            updateNotification("Не удалось подключить VPN. Проверьте интернет и повторите подключение.")
             return false
         }
     }
@@ -311,6 +432,14 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
         runCatching {
             connectivityManager?.registerNetworkCallback(req, networkCallback)
             networkCallbackRegistered = true
+        }.onSuccess {
+            DiagnosticLog.record(this, "vpn.network_monitor.registered")
+        }.onFailure { error ->
+            DiagnosticLog.record(
+                this,
+                "vpn.network_monitor.registration_failed",
+                "error_type" to error.javaClass.simpleName
+            )
         }
     }
 
@@ -338,6 +467,21 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 // unexpectedly cleared native session. Previously the loop condition exited
                 // silently when IsConnected became false, so no reconnect was ever scheduled.
                 if (tunnelDead || !tun.isConnected) {
+                    DiagnosticLog.record(
+                        this@AstraVpnService,
+                        "vpn.connection.lost",
+                        "transport_dead" to tunnelDead,
+                        "transport_connected" to tun.isConnected,
+                        "dead_reason" to runCatching { tun.deadReason() }.getOrDefault("unknown"),
+                        "active_transport" to runCatching { tun.activeTransport() }.getOrDefault("unknown"),
+                        "server_silence_sec" to runCatching { tun.secondsSinceServerFrame() }.getOrDefault(-1L),
+                        // txBytes includes encrypted keepalives; rxBytes counts only server frames
+                        // that passed AEAD validation. Together they distinguish a client write
+                        // stall from an unanswered/unread server reply on the next device report.
+                        "client_tx_bytes" to tun.txBytes,
+                        "client_rx_bytes" to tun.rxBytes,
+                        "connection_uptime_sec" to runCatching { tun.uptimeSeconds() }.getOrDefault(-1L)
+                    )
                     runCatching { tun.stop() }
                     runCatching { vpnInterface?.close() }
                     vpnInterface = null
@@ -351,7 +495,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                     val shouldRebuild = !userRequestedStop && activeAstraUri.isNotEmpty()
                     telemetryJob = null
                     if (shouldRebuild) {
-                        beginConnectLoop()
+                        beginConnectLoop(trigger = "transport_lost")
                     }
                     return@launch
                 }
@@ -375,13 +519,15 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                     txBps = dTx,
                     uptimeSec = tun.uptimeSeconds(),
                     killSwitchActive = activeKillSwitch,
-                    serverSilenceSec = silence
+                    serverSilenceSec = silence,
+                    pingRttMs = runCatching { tun.pingRTTMillis().toInt().coerceAtLeast(0) }.getOrDefault(0)
                 )
             }
         }
     }
 
     private fun stopTunnel() {
+        DiagnosticLog.record(this, "vpn.tunnel.stopping", "user_requested" to userRequestedStop)
         telemetryJob?.cancel()
         telemetryJob = null
         mobileTunnel?.stop()
@@ -396,19 +542,34 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
 
     override fun onStateChanged(state: String?, detail: String?) {
         val tun = mobileTunnel
+        val nextState = state ?: "DISCONNECTED"
+        val nextDetail = detail.orEmpty()
+        val previous = _runtimeState.value
+        if (previous.state != nextState || previous.detail != nextDetail) {
+            DiagnosticLog.record(
+                this,
+                "vpn.native_state_changed",
+                "previous_state" to previous.state,
+                "state" to nextState,
+                "transport" to tun?.activeTransport().orEmpty().ifEmpty { activeTransportMode },
+                "detail" to nextDetail
+            )
+        }
         _runtimeState.value = TunnelRuntimeStats(
-            state = state ?: "DISCONNECTED",
-            detail = detail.orEmpty(),
+            state = nextState,
+            detail = nextDetail,
             transport = tun?.activeTransport().orEmpty().ifEmpty { activeTransportMode },
             rxBytes = tun?.rxBytes ?: 0L,
             txBytes = tun?.txBytes ?: 0L,
             uptimeSec = tun?.uptimeSeconds() ?: 0L,
             killSwitchActive = activeKillSwitch,
-            serverSilenceSec = runCatching { tun?.secondsSinceServerFrame() ?: -1L }.getOrDefault(-1L)
+            serverSilenceSec = runCatching { tun?.secondsSinceServerFrame() ?: -1L }.getOrDefault(-1L),
+            pingRttMs = runCatching { tun?.pingRTTMillis()?.toInt()?.coerceAtLeast(0) ?: 0 }.getOrDefault(0)
         )
     }
 
     override fun onRevoke() {
+        DiagnosticLog.record(this, "vpn.permission.revoked")
         userRequestedStop = true
         connectJob?.cancel()
         connectJob = null
@@ -428,6 +589,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
     }
 
     override fun onDestroy() {
+        DiagnosticLog.record(this, "vpn.service.destroyed", "state" to _runtimeState.value.state)
         connectJob?.cancel()
         connectJob = null
         unregisterAutoReconnectMonitor()

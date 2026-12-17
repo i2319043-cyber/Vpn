@@ -412,6 +412,17 @@ func (m *MobileTunnel) IsDead() bool {
 	return cli.IsDead()
 }
 
+// DeadReason exposes a non-sensitive enum-like cause for the latest tunnel loss.
+func (m *MobileTunnel) DeadReason() string {
+	m.mu.Lock()
+	cli := m.client
+	m.mu.Unlock()
+	if cli == nil {
+		return "none"
+	}
+	return cli.DeadReason()
+}
+
 // SecondsSinceServerFrame returns how long the server has been silent, or -1 when no frame
 // has arrived yet in this session.
 func (m *MobileTunnel) SecondsSinceServerFrame() int64 {
@@ -426,6 +437,18 @@ func (m *MobileTunnel) SecondsSinceServerFrame() int64 {
 		return -1
 	}
 	return int64(time.Since(last).Seconds())
+}
+
+// PingRTTMillis returns the latest authenticated keepalive round-trip time, or zero before the
+// first reply in this tunnel session.
+func (m *MobileTunnel) PingRTTMillis() int64 {
+	m.mu.Lock()
+	cli := m.client
+	m.mu.Unlock()
+	if cli == nil {
+		return 0
+	}
+	return cli.PingRTTMillis()
 }
 
 // GetRxBytes returns total decrypted bytes received from server in the current session.

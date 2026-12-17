@@ -147,19 +147,14 @@ curl -s http://127.0.0.1:8080/api/auth/status
 `public_endpoint = вашдомен:51820`, `public_tls_endpoint = вашдомен:8443`.
 Если там `127.0.0.1` — клиенты не смогут подключиться, задайте адреса вручную.
 
-### 3. Каждый день (эксплуатация)
+### 3. Обслуживание и ручной резервный запуск
 
 ```bash
-# обновить код, пересобрать и перезапустить (одна команда)
-sudo /opt/astravpn/scripts/update-vps.sh
+# безопасно обновить серверный код; Android-релиз без готовых APK автоматически отложится
+sudo /opt/astravpn/scripts/auto-update.sh
 
 # сертификат Let's Encrypt для TLS-фолбэка туннеля (порт 8443)
 sudo /opt/astravpn/scripts/tls-cert.sh вашдомен.duckdns.org
-
-# то же вручную, если скрипт недоступен
-cd /opt/astravpn && git pull
-CGO_ENABLED=1 go build -o bin/vpn-server ./cmd/vpn-server
-systemctl restart astravpn-server
 
 # логи
 journalctl -u astravpn-server -f
@@ -176,16 +171,56 @@ cp /opt/astravpn/data/astravpn.db /root/backup-$(date +%F).db
 Сервер поднимается автоматически при загрузке VPS (`systemctl enable`) и перезапускается
 при падении (`Restart=always`). Руками его запускать не нужно — только после правок кода.
 
-### 4. Раздача APK со своего сервера
+### 4. Автоматическая публикация APK на VPS
 
-Положите подписанные файлы в `/opt/astravpn/downloads/`:
+После успешной CI-сборки и публикации GitHub Release `build-android-apk.yml` автоматически отправляет **точно те подписанные
+Commercial APK**, которые прошли CI, на VPS. Job развёртывания обновляет точный commit сборки, публикует оба APK и проверяет API версии и публичные
+ссылки; если health-check не проходит, возвращает прежние APK, бинарник сервера и systemd unit.
+Устаревший queued deploy прерывается, если ветка уже продвинулась; ежедневный updater ждёт CI, когда
+меняются Android-исходники. Остановленный VPS скрипт автоматически не запускает.
 
-```bash
-scp AstraVPN.apk AstraVPN-Admin.apk root@вашдомен:/opt/astravpn/downloads/
+Для включения добавьте в **GitHub → Settings → Secrets and variables → Actions**:
+
+**Repository secrets**
+
+- `VPS_SSH_HOST` — DNS-имя или IPv4 VPS.
+- `VPS_SSH_USER` — отдельный SSH-пользователь для деплоя.
+- `VPS_SSH_PRIVATE_KEY` — приватный ключ этого пользователя без парольной фразы для unattended CI
+  (не добавляйте его в Git или чат; храните отдельным Actions secret).
+- `VPS_SSH_KNOWN_HOSTS` — заранее и независимо проверенная запись ключа хоста; включён
+  `StrictHostKeyChecking`. Для нестандартного порта используйте формат `[host]:port`.
+
+**Repository variables (необязательно)**
+
+- `VPS_SSH_PORT` — порт SSH, по умолчанию `22`.
+- `ASTRAVPN_DEPLOY_BRANCH` — ветка автоматического выпуска; если не задана, используется
+  `arena/782dbd1d-vpn`. Для постоянной production-ветки задайте её, например, как `main`.
+  `scripts/release.sh` берёт текущую ветку checkout; запускайте его из той же ветки (или задайте
+  `ASTRAVPN_BRANCH`), чтобы push вызвал deploy-job.
+
+SSH-пользователь должен иметь возможность без интерактивного пароля вызвать deploy-скрипт через
+`sudo -n`. Например, в `/etc/sudoers.d/astravpn-deploy` (проверьте через `visudo`):
+
+```sudoers
+astravpn-deploy ALL=(root) NOPASSWD: /opt/astravpn/scripts/auto-update.sh *
 ```
 
-Клиенты скачивают их с `https://вашдомен/download/AstraVPN.apk` и обновляются оттуда же —
-без GitHub и сторонних магазинов.
+Ручной резервный запуск на VPS после успешной сборки:
+
+```bash
+sudo /opt/astravpn/scripts/auto-update.sh --force --require-apk --branch <release-branch>
+```
+
+Публикация проверяет `/api/auth/status`, объявленный `versionCode` и размер/тип каждого APK по
+публичной ссылке. При обычном ручном обновлении файлов можно также выполнить:
+
+```bash
+sudo /opt/astravpn/scripts/publish-apk.sh
+```
+
+Файлы доступны клиентам по `https://вашдомен/download/AstraVPN.apk` и
+`https://вашдомен/download/AstraVPN-Admin.apk`; обычный `publish-apk.sh` загружает Commercial APK
+из последнего GitHub-релиза и тоже откатывает публикацию, если health-check не проходит.
 
 ---
 
@@ -233,6 +268,10 @@ curl -X PUT https://vpn.example.com/api/settings \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"bot_renew_url":"https://t.me/your_bot","support_url":"https://t.me/your_support","privacy_url":"https://vpn.example.com/privacy"}'
 ```
+
+### Настройка цен подписки
+
+В актуальном AstraVPN Admin: **«Касса» → «Тарифы»**. Укажите месячную базу отдельно для RUB, Telegram Stars и USDT, затем задайте скидку для 3 месяцев и 1 года. Итоговые суммы для сроков 3 и 12 месяцев рассчитываются автоматически; RUB и Stars округляются до целого, USDT — до центов. Настройка хранится в серверной базе, а бот подтягивает обновлённые цены из `/api/billing/v1/plans`. Уже созданные счета сохраняют свою сумму; новые счета используют новые цены.
 
 ### Самообновление APK без сторонних магазинов
 

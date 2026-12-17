@@ -21,6 +21,56 @@ func FindPlan(planID string) (TariffPlan, bool) {
 	return TariffPlan{}, false
 }
 
+func (s *Store) GetBillingPricing() BillingPricing {
+	s.mu.RLock()
+	pricing := s.settings.BillingPricing
+	s.mu.RUnlock()
+	if pricing.Validate() != nil {
+		return DefaultBillingPricing()
+	}
+	return pricing
+}
+
+func (s *Store) GetTariffPlans() []TariffPlan {
+	return s.GetBillingPricing().TariffPlans()
+}
+
+func (s *Store) GetTariffPlan(planID string) (TariffPlan, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.findTariffPlanLocked(planID)
+}
+
+func (s *Store) findTariffPlanLocked(planID string) (TariffPlan, bool) {
+	pricing := s.settings.BillingPricing
+	if pricing.Validate() != nil {
+		pricing = DefaultBillingPricing()
+	}
+	for _, plan := range pricing.TariffPlans() {
+		if plan.ID == planID {
+			return plan, true
+		}
+	}
+	return TariffPlan{}, false
+}
+
+func (s *Store) UpdateBillingPricing(pricing BillingPricing) error {
+	if err := pricing.Validate(); err != nil {
+		return err
+	}
+	pricing.MonthlyPriceUSDT = roundMoney(pricing.MonthlyPriceUSDT)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.settings.BillingPricing
+	s.settings.BillingPricing = pricing
+	if err := s.saveLocked(); err != nil {
+		s.settings.BillingPricing = previous
+		return err
+	}
+	return nil
+}
+
 // GetPeerByTelegramID looks up an existing user subscription linked to a Telegram account.
 func (s *Store) GetPeerByTelegramID(telegramID int64) (*Peer, bool) {
 	if telegramID == 0 {
@@ -123,7 +173,7 @@ func (s *Store) ActivateTelegramTrial(telegramID int64, username string, display
 
 // CreatePaymentOrder creates a pending payment invoice (YooKassa, CryptoBot, or Telegram Stars).
 func (s *Store) CreatePaymentOrder(telegramID int64, username string, displayName string, planID string, provider string) (*PaymentOrder, error) {
-	plan, ok := FindPlan(planID)
+	plan, ok := s.GetTariffPlan(planID)
 	if !ok || plan.IsTrial {
 		return nil, errors.New("некорректный платный тариф")
 	}
@@ -225,7 +275,7 @@ func (s *Store) CompletePaymentOrder(orderID string) (*Peer, *PaymentOrder, erro
 		return &cpP, &cpO, nil
 	}
 
-	plan, found := FindPlan(ord.PlanID)
+	plan, found := s.findTariffPlanLocked(ord.PlanID)
 	if !found {
 		return nil, nil, errors.New("plan definition missing")
 	}

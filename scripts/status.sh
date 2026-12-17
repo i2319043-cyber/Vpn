@@ -122,14 +122,27 @@ if systemctl cat astravpn-autoupdate.timer >/dev/null 2>&1; then
     RESULT="$(sed -nE 's/^result=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
     WHEN="$(sed -nE 's/^timestamp=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
     COMMIT="$(sed -nE 's/^commit=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
+    TRIED_COMMIT="$(sed -nE 's/^tried_commit=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
+    EXPECTED_COMMIT="$(sed -nE 's/^expected_commit=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
+    APK_PUBLISH="$(sed -nE 's/^apk_publish=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
     case "${RESULT}" in
-      ok)                      ok "последняя проверка ${WHEN}: обновлено до ${COMMIT:0:8}" ;;
+      ok)
+        ok "последняя проверка ${WHEN}: обновлено до ${COMMIT:0:8}"
+        [[ "${APK_PUBLISH}" != "warning" ]] || warn "APK не прошли публикационный health-check; проверьте /tmp/astravpn-publish.log"
+        ;;
       up-to-date)              ok "последняя проверка ${WHEN}: обновлений не было" ;;
       updated-service-stopped) ok "последняя проверка ${WHEN}: обновлено до ${COMMIT:0:8}, служба была остановлена" ;;
+      release-skipped-service-stopped) warn "последний релиз не опубликован: VPS остановлен, служба не запускалась" ;;
+      release-awaiting-ci)      warn "обновление сервера отложено до успешной CI-сборки Android APK (${TRIED_COMMIT:0:8})" ;;
+      release-superseded)        warn "CI-деплой ${EXPECTED_COMMIT:0:8} отменён: ветка уже на ${COMMIT:0:8}; ожидайте новый запуск" ;;
       build-failed)            warn "последняя проверка ${WHEN}: СБОРКА НЕ УДАЛАСЬ — остались на прежней версии" ;;
       binary-unusable)         warn "последняя проверка ${WHEN}: собранный бинарник не запускается — откат" ;;
-      rolled-back)             warn "последняя проверка ${WHEN}: панель не поднялась, выполнен ОТКАТ" ;;
-      rollback-failed)         warn "последняя проверка ${WHEN}: КРИТИЧНО — откат не помог, нужен ручной разбор" ;;
+      rolled-back|unit-update-failed-rolled-back|install-failed-rolled-back|apk-deploy-failed-rolled-back)
+        warn "последняя проверка ${WHEN}: релиз не прошёл health-check, выполнен ОТКАТ на ${COMMIT:0:8}"
+        ;;
+      rollback-failed|unit-update-failed-rollback-failed|install-failed-rollback-failed|apk-deploy-failed-rollback-failed)
+        warn "последняя проверка ${WHEN}: КРИТИЧНО — откат не подтвердился, нужен ручной разбор"
+        ;;
       *)                       echo "      последняя проверка: ${RESULT:-?} (${WHEN:-?})" ;;
     esac
   else
