@@ -355,7 +355,7 @@ jobs:
           prerelease: true
           body: |
             Test-only APK for visual review; not the current production release.
-            [versionCode=59]
+            [versionCode=62]
           files: AstraVPN-Commercial.apk
           fail_on_unmatched_files: true
 
@@ -365,9 +365,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.25 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.26 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=61]
+            [versionCode=62]
             [adminVersionCode=12]
 
             ## AstraVPN Admin 2.5.0 — управление ценами тарифов
