@@ -511,8 +511,30 @@ func (b *BotService) refreshBillingPlans() {
 		}
 	}
 	b.pricingMu.Lock()
+	changed := len(b.tariffPlans) != len(payload.Plans)
+	if !changed {
+		for i, plan := range payload.Plans {
+			if b.tariffPlans[i] != plan {
+				changed = true
+				break
+			}
+		}
+	}
 	b.tariffPlans = append([]botTariffPlan(nil), payload.Plans...)
 	b.pricingMu.Unlock()
+	if changed {
+		byID := make(map[string]botTariffPlan, len(payload.Plans))
+		for _, plan := range payload.Plans {
+			byID[plan.ID] = plan
+		}
+		month := byID["pro_30d"]
+		quarter := byID["pro_90d"]
+		year := byID["pro_365d"]
+		log.Printf("Billing plans refreshed by pid=%d from Control Plane: %s=%d RUB/%d Stars/%.2f USDT; %s=%d RUB/%d Stars/%.2f USDT; %s=%d RUB/%d Stars/%.2f USDT",
+			os.Getpid(), month.Name, month.PriceRUB, month.PriceStars, month.PriceUSDT,
+			quarter.Name, quarter.PriceRUB, quarter.PriceStars, quarter.PriceUSDT,
+			year.Name, year.PriceRUB, year.PriceStars, year.PriceUSDT)
+	}
 }
 
 func planByID(plans []botTariffPlan, id string) botTariffPlan {

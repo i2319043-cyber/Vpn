@@ -66,7 +66,7 @@ for f in auto-update.sh; do
   fi
 done
 
-# Go обязателен: обновление пересобирает сервер, а не качает готовый бинарник.
+# Go обязателен: автообновление пересобирает сервер и Telegram-бота.
 if ! command -v go >/dev/null 2>&1; then
   echo "[✗] Go не найден в PATH — пересборка при обновлении невозможна"
   echo "    Установка: https://go.dev/dl/  или apt install golang-go"

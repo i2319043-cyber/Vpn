@@ -8,8 +8,8 @@ Wants=network-online.target
 Type=oneshot
 User=root
 WorkingDirectory=/opt/astravpn
-# The script itself handles: flock (single instance), staging the build, rollback on a
-# failed panel check, and refusing to start a service that the operator had stopped.
+# The script itself handles: flock (single instance), staged server/bot builds, rollback
+# on failed health checks, and preserving services that the operator had stopped.
 ExecStart=/opt/astravpn/scripts/auto-update.sh
 # Generous: a cold Go build with cgo/sqlite on a 1-vCPU VPS is not fast.
 TimeoutStartSec=1800

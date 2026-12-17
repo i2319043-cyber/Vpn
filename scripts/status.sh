@@ -125,22 +125,41 @@ if systemctl cat astravpn-autoupdate.timer >/dev/null 2>&1; then
     TRIED_COMMIT="$(sed -nE 's/^tried_commit=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
     EXPECTED_COMMIT="$(sed -nE 's/^expected_commit=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
     APK_PUBLISH="$(sed -nE 's/^apk_publish=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
+    PRICING_STATE="$(sed -nE 's/^pricing=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
+    BOT_STATE="$(sed -nE 's/^bot=(.*)$/\1/p' "${STATE_FILE}" | head -n1)"
     case "${RESULT}" in
-      ok)
-        ok "последняя проверка ${WHEN}: обновлено до ${COMMIT:0:8}"
+      ok|ok-with-warnings)
+        if [[ "${RESULT}" == "ok" ]]; then
+          ok "последняя проверка ${WHEN}: обновлено до ${COMMIT:0:8}"
+        else
+          warn "последняя проверка ${WHEN}: сервер обновлён до ${COMMIT:0:8}, но есть предупреждения"
+        fi
         [[ "${APK_PUBLISH}" != "warning" ]] || warn "APK не прошли публикационный health-check; проверьте /tmp/astravpn-publish.log"
+        case "${PRICING_STATE}" in
+          verified) ok "тарифный API подтверждает целевые цены и скидки" ;;
+          admin-change-preserved) warn "цены отличаются от целевых: изменения админ-панели сохранены; целевую сетку можно вернуть командой sudo ${INSTALL_DIR}/scripts/ensure-billing-pricing.sh --force" ;;
+          warning|helper-missing) warn "тарифное API не подтверждено; проверьте ensure-billing-pricing.sh --check" ;;
+          *) echo "      тарифное API: ${PRICING_STATE:-не проверено}" ;;
+        esac
+        case "${BOT_STATE}" in
+          restarted) ok "Telegram-бот пересобран, перезапущен и загрузил тарифы из API" ;;
+          stopped-preserved) warn "Telegram-бот остановлен; его состояние сохранено" ;;
+          restarted-server-stopped) warn "бот перезапущен, но серверная служба была остановлена; API-тарифы не проверялись" ;;
+          not-installed) echo "      Telegram-бот не установлен" ;;
+          *) echo "      Telegram-бот: ${BOT_STATE:-не проверен}" ;;
+        esac
         ;;
       up-to-date)              ok "последняя проверка ${WHEN}: обновлений не было" ;;
-      updated-service-stopped) ok "последняя проверка ${WHEN}: обновлено до ${COMMIT:0:8}, служба была остановлена" ;;
+      updated-service-stopped) warn "последняя проверка ${WHEN}: обновлены бинарники, серверная служба оставлена остановленной; bot=${BOT_STATE:-?}" ;;
       release-skipped-service-stopped) warn "последний релиз не опубликован: VPS остановлен, служба не запускалась" ;;
       release-awaiting-ci)      warn "обновление сервера отложено до успешной CI-сборки Android APK (${TRIED_COMMIT:0:8})" ;;
       release-superseded)        warn "CI-деплой ${EXPECTED_COMMIT:0:8} отменён: ветка уже на ${COMMIT:0:8}; ожидайте новый запуск" ;;
-      build-failed)            warn "последняя проверка ${WHEN}: СБОРКА НЕ УДАЛАСЬ — остались на прежней версии" ;;
+      build-failed|bot-build-failed|bot-binary-unusable) warn "последняя проверка ${WHEN}: сборка сервера или Telegram-бота не прошла — рабочие бинарники не заменены" ;;
       binary-unusable)         warn "последняя проверка ${WHEN}: собранный бинарник не запускается — откат" ;;
-      rolled-back|unit-update-failed-rolled-back|install-failed-rolled-back|apk-deploy-failed-rolled-back)
+      rolled-back|unit-update-failed-rolled-back|install-failed-rolled-back|apk-deploy-failed-rolled-back|bot-unit-update-failed-rolled-back|bot-install-failed-rolled-back|bot-restart-failed-rolled-back)
         warn "последняя проверка ${WHEN}: релиз не прошёл health-check, выполнен ОТКАТ на ${COMMIT:0:8}"
         ;;
-      rollback-failed|unit-update-failed-rollback-failed|install-failed-rollback-failed|apk-deploy-failed-rollback-failed)
+      rollback-failed|unit-update-failed-rollback-failed|install-failed-rollback-failed|apk-deploy-failed-rollback-failed|bot-unit-update-failed-rollback-failed|bot-install-failed-rollback-failed|bot-restart-failed-rollback-failed)
         warn "последняя проверка ${WHEN}: КРИТИЧНО — откат не подтвердился, нужен ручной разбор"
         ;;
       *)                       echo "      последняя проверка: ${RESULT:-?} (${WHEN:-?})" ;;

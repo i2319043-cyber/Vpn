@@ -43,10 +43,16 @@ func TestBillingPricingUpdateDrivesPublicPlans(t *testing.T) {
 	for _, plan := range result.Plans {
 		plans[plan.ID] = plan
 	}
-	if plans["pro_90d"].PriceRUB != 456 || plans["pro_365d"].PriceRUB != 1596 {
-		t.Fatalf("public plans did not use configured RUB pricing: 3m=%d year=%d", plans["pro_90d"].PriceRUB, plans["pro_365d"].PriceRUB)
+	month := plans["pro_30d"]
+	if month.PriceRUB != 190 || month.PriceStars != 100 || math.Abs(month.PriceUSDT-2.20) > 1e-9 {
+		t.Fatalf("public API returned unexpected monthly prices: %+v", month)
 	}
-	if plans["pro_365d"].PriceStars != 840 || math.Abs(plans["pro_365d"].PriceUSDT-18.48) > 1e-9 {
-		t.Fatalf("public plans did not use configured non-RUB pricing: %+v", plans["pro_365d"])
+	quarter := plans["pro_90d"]
+	if quarter.PriceRUB != 456 || quarter.PriceStars != 240 || math.Abs(quarter.PriceUSDT-5.28) > 1e-9 || !strings.Contains(quarter.Name, "-20%") {
+		t.Fatalf("public API returned unexpected three-month plan: %+v", quarter)
+	}
+	year := plans["pro_365d"]
+	if year.PriceRUB != 1596 || year.PriceStars != 840 || math.Abs(year.PriceUSDT-18.48) > 1e-9 || !strings.Contains(year.Name, "-30%") {
+		t.Fatalf("public API returned unexpected annual plan: %+v", year)
 	}
 }

@@ -23,6 +23,8 @@ set -euo pipefail
 #   • если служба была ОСТАНОВЛЕНА (ты платишь почасово и выключил сервер) —
 #     бинарник обновится, но служба НЕ поднимется сама;
 #   • после рестарта проверяется, что панель отвечает; если нет — откат;
+#   • Telegram-бот собирается и (если был активен) перезапускается вместе с API-тарифами;
+#     при неудаче откатываются оба бинарника;
 #   • одновременно может работать только один экземпляр (flock);
 #   • всё пишется в журнал, состояние видно в ./scripts/status.sh.
 # ==============================================================================
@@ -31,6 +33,7 @@ INSTALL_DIR="${ASTRAVPN_DIR:-/opt/astravpn}"
 CURRENT_BRANCH="$(git -C "${INSTALL_DIR}" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
 BRANCH="${ASTRAVPN_BRANCH:-${CURRENT_BRANCH:-arena/782dbd1d-vpn}}"
 SERVICE="astravpn-server.service"
+BOT_SERVICE="astravpn-bot.service"
 STAGE_DIR="${INSTALL_DIR}/.autoupdate"
 STATE_FILE="${INSTALL_DIR}/data/autoupdate.state"
 LOG_TAG="astravpn-autoupdate"
@@ -203,12 +206,34 @@ if [[ -f "${BIN}" ]]; then
   cp -f "${BIN}" "${BACKUP_DIR}/vpn-server.prev"
   say "    бинарник сохранён: ${BACKUP_DIR}/vpn-server.prev"
 fi
+BOT_BIN="${INSTALL_DIR}/bin/telegram-bot"
+BOT_BACKUP="${BACKUP_DIR}/telegram-bot.prev"
+BOT_UNIT_FILE="/etc/systemd/system/${BOT_SERVICE}"
+BOT_PREV_UNIT_FILE="${BACKUP_DIR}/${BOT_SERVICE}.prev"
+BOT_PREV_EXISTS=0
+BOT_UNIT_PREV_EXISTS=0
+BOT_WAS_ACTIVE=0
+if systemctl is-active --quiet "${BOT_SERVICE}"; then
+  BOT_WAS_ACTIVE=1
+fi
+if [[ -f "${BOT_BIN}" ]]; then
+  cp -f "${BOT_BIN}" "${BOT_BACKUP}"
+  BOT_PREV_EXISTS=1
+  say "    бинарник Telegram-бота сохранён: ${BOT_BACKUP}"
+fi
+if [[ -f "${BOT_UNIT_FILE}" ]]; then
+  cp -p "${BOT_UNIT_FILE}" "${BOT_PREV_UNIT_FILE}"
+  BOT_UNIT_PREV_EXISTS=1
+fi
 say "    коммит для отката: ${PREV_COMMIT:0:8} (${PREV_SUBJECT})"
 
 rollback_deployment() {
   local reason="$1" rollback_ok=1
   say "ОТКАТ: ${reason} — возвращаю ${PREV_COMMIT:0:8}"
   systemctl stop "${SERVICE}" 2>/dev/null || true
+  if [[ "${BOT_WAS_ACTIVE}" == "1" ]]; then
+    systemctl stop "${BOT_SERVICE}" 2>/dev/null || true
+  fi
 
   if [[ -f "${BACKUP_DIR}/vpn-server.prev" ]]; then
     if cp -f "${BACKUP_DIR}/vpn-server.prev" "${BIN}" && chmod 755 "${BIN}"; then
@@ -222,6 +247,26 @@ rollback_deployment() {
     rollback_ok=0
   fi
 
+  if [[ "${BOT_PREV_EXISTS}" == "1" ]]; then
+    if cp -f "${BOT_BACKUP}" "${BOT_BIN}" && chmod 755 "${BOT_BIN}"; then
+      say "    восстановлен предыдущий бинарник Telegram-бота"
+    else
+      say "КРИТИЧНО: не удалось восстановить предыдущий бинарник Telegram-бота"
+      rollback_ok=0
+    fi
+  elif [[ -n "${BOT_BIN}" ]]; then
+    rm -f "${BOT_BIN}" || rollback_ok=0
+  fi
+
+  if [[ "${BOT_UNIT_PREV_EXISTS}" == "1" ]]; then
+    if ! install -m 644 "${BOT_PREV_UNIT_FILE}" "${BOT_UNIT_FILE}"; then
+      say "КРИТИЧНО: не удалось восстановить systemd unit Telegram-бота"
+      rollback_ok=0
+    fi
+  elif [[ -n "${BOT_UNIT_FILE}" ]]; then
+    rm -f "${BOT_UNIT_FILE}" || rollback_ok=0
+  fi
+
   if [[ "${PREV_UNIT_EXISTS}" == "1" ]]; then
     if ! install -m 644 "${PREV_UNIT_FILE}" "/etc/systemd/system/${SERVICE}"; then
       say "КРИТИЧНО: не удалось восстановить systemd unit"
@@ -232,7 +277,22 @@ rollback_deployment() {
   fi
   systemctl daemon-reload 2>/dev/null || rollback_ok=0
   git checkout -q -B "${BRANCH}" "${PREV_COMMIT}" 2>/dev/null || rollback_ok=0
-  systemctl start "${SERVICE}" 2>/dev/null || rollback_ok=0
+  if [[ "${WAS_ACTIVE:-0}" == "1" ]]; then
+    systemctl start "${SERVICE}" 2>/dev/null || rollback_ok=0
+  fi
+  if [[ "${BOT_WAS_ACTIVE}" == "1" ]]; then
+    systemctl start "${BOT_SERVICE}" 2>/dev/null || rollback_ok=0
+    systemctl is-active --quiet "${BOT_SERVICE}" || rollback_ok=0
+  fi
+
+  if [[ "${WAS_ACTIVE:-0}" != "1" ]]; then
+    if [[ "${rollback_ok}" == "1" ]]; then
+      say "откат выполнен; службы оставлены в прежнем остановленном состоянии"
+      return 0
+    fi
+    say "КРИТИЧНО: часть отката не удалась, хотя серверная служба была остановлена"
+    return 1
+  fi
 
   local healthy=0 expected_code actual_code update_json
   expected_code="$(sed -nE 's/^[[:space:]]*CurrentAndroidVersionCode[[:space:]]*=[[:space:]]*([0-9]+).*$/\1/p' \
@@ -285,12 +345,29 @@ else
   exit 5
 fi
 
-# Дымовой тест собранного бинарника. `go build` может успеть, а бинарник — падать на
-# старте (несовместимая libsqlite3, битая линковка). Ловим это ДО подмены рабочего файла:
-# иначе сервер ляжет уже после рестарта, и откатываться придётся по факту простоя.
-#
-# --help у vpn-server возвращает 0 и печатает флаги; это единственный безопасный способ
-# потрогать бинарник, не открывая портов и не трогая базу.
+if CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+     -o "${STAGE_DIR}/telegram-bot" ./cmd/telegram-bot > "${STAGE_DIR}/bot-build.log" 2>&1; then
+  say "    [✓] Telegram-бот собран"
+else
+  say "ОШИБКА: сборка Telegram-бота не удалась. Старая версия продолжает работать."
+  tail -n 8 "${STAGE_DIR}/bot-build.log" | sed 's/^/        /'
+  git checkout -q -B "${BRANCH}" "${PREV_COMMIT}" 2>/dev/null || true
+  mkdir -p "$(dirname "${STATE_FILE}")"
+  printf 'timestamp=%s\nresult=bot-build-failed\ntried_commit=%s\nkept_commit=%s\n' \
+    "$(date -u +%FT%TZ)" "${REMOTE_SHA}" "${PREV_COMMIT}" > "${STATE_FILE}"
+  exit 5
+fi
+if ! "${STAGE_DIR}/telegram-bot" --help >/dev/null 2>&1; then
+  say "ОШИБКА: собранный Telegram-бот не проходит запуск (--help). Старая версия продолжает работать."
+  git checkout -q -B "${BRANCH}" "${PREV_COMMIT}" 2>/dev/null || true
+  mkdir -p "$(dirname "${STATE_FILE}")"
+  printf 'timestamp=%s\nresult=bot-binary-unusable\ntried_commit=%s\nkept_commit=%s\n' \
+    "$(date -u +%FT%TZ)" "${REMOTE_SHA}" "${PREV_COMMIT}" > "${STATE_FILE}"
+  exit 5
+fi
+
+# Дымовой тест собранных бинарников выполняется ДО подмены рабочих файлов.
+# --help не открывает портов и не трогает базу.
 if ! "${STAGE_DIR}/vpn-server" --help >/dev/null 2>&1; then
   say "ОШИБКА: собранный бинарник не запускается (--help не сработал). Откатываюсь."
   git checkout -q -B "${BRANCH}" "${PREV_COMMIT}" 2>/dev/null || true
@@ -300,6 +377,34 @@ if ! "${STAGE_DIR}/vpn-server" --help >/dev/null 2>&1; then
   exit 5
 fi
 say "    [✓] бинарник запускается"
+
+restart_bot_service() {
+  local verify_pricing="${1:-0}" start_time bot_pid bot_log
+  start_time="$(date -u +%FT%TZ)"
+  systemctl restart "${BOT_SERVICE}" || return 1
+  for _ in $(seq 1 20); do
+    if systemctl is-active --quiet "${BOT_SERVICE}"; then
+      if [[ "${verify_pricing}" != "1" ]]; then
+        return 0
+      fi
+      bot_pid="$(systemctl show -p MainPID --value "${BOT_SERVICE}" 2>/dev/null || true)"
+      if [[ "${bot_pid}" =~ ^[1-9][0-9]*$ ]]; then
+        bot_log="$(journalctl -u "${BOT_SERVICE}" --since "${start_time}" --no-pager -o cat 2>/dev/null || true)"
+        if printf '%s' "${bot_log}" | grep -Fq "Billing plans refreshed by pid=${bot_pid} from Control Plane"; then
+          if [[ "${PRICING_STATE}" != "verified" ]] || {
+            printf '%s' "${bot_log}" | grep -Fq '190 RUB/100 Stars/2.20 USDT' &&
+            printf '%s' "${bot_log}" | grep -Fq '456 RUB/240 Stars/5.28 USDT' &&
+            printf '%s' "${bot_log}" | grep -Fq '1596 RUB/840 Stars/18.48 USDT'
+          }; then
+            return 0
+          fi
+        fi
+      fi
+    fi
+    sleep 2
+  done
+  return 1
+}
 
 # ---------------------------------------------------------------- подмена бинарника
 say "[5/6] Установка бинарника..."
@@ -340,6 +445,25 @@ if [[ -f ./deploy/astravpn-server.service ]] && \
   fi
 fi
 
+if [[ "${BOT_UNIT_PREV_EXISTS}" == "1" && -f ./deploy/astravpn-bot.service ]] && \
+   ! cmp -s ./deploy/astravpn-bot.service "${BOT_UNIT_FILE}"; then
+  say "    обновляю unit-файл Telegram-бота"
+  if ! install -m 644 ./deploy/astravpn-bot.service "${BOT_UNIT_FILE}" ||
+     ! systemctl daemon-reload; then
+    if rollback_deployment "не удалось установить systemd unit Telegram-бота"; then
+      RESULT="bot-unit-update-failed-rolled-back"
+      EXIT_CODE=6
+    else
+      RESULT="bot-unit-update-failed-rollback-failed"
+      EXIT_CODE=8
+    fi
+    mkdir -p "$(dirname "${STATE_FILE}")"
+    printf 'timestamp=%s\nresult=%s\ncommit=%s\ntried_commit=%s\n' \
+      "$(date -u +%FT%TZ)" "${RESULT}" "${PREV_COMMIT}" "${REMOTE_SHA}" > "${STATE_FILE}"
+    exit "${EXIT_CODE}"
+  fi
+fi
+
 mkdir -p "$(dirname "${BIN}")"
 if ! mv -f "${STAGE_DIR}/vpn-server" "${BIN}" || ! chmod 755 "${BIN}"; then
   if rollback_deployment "не удалось установить новый бинарник"; then
@@ -355,15 +479,52 @@ if ! mv -f "${STAGE_DIR}/vpn-server" "${BIN}" || ! chmod 755 "${BIN}"; then
   exit "${EXIT_CODE}"
 fi
 
-if [[ "${WAS_ACTIVE}" -eq 0 ]]; then
-  # The daily updater may stage a new binary while the operator has stopped the service.
-  # A required release deploy was rejected above because it must not publish a new version
-  # while the endpoint is offline.
-  say "    служба была остановлена — бинарник обновлён, но запускать её я не буду"
-  say "    поднимешь сам: systemctl start ${SERVICE}"
+mkdir -p "$(dirname "${BOT_BIN}")"
+if ! mv -f "${STAGE_DIR}/telegram-bot" "${BOT_BIN}" || ! chmod 755 "${BOT_BIN}"; then
+  if rollback_deployment "не удалось установить новый бинарник Telegram-бота"; then
+    RESULT="bot-install-failed-rolled-back"
+    EXIT_CODE=6
+  else
+    RESULT="bot-install-failed-rollback-failed"
+    EXIT_CODE=8
+  fi
   mkdir -p "$(dirname "${STATE_FILE}")"
-  printf 'timestamp=%s\nresult=updated-service-stopped\ncommit=%s\nwas_commit=%s\n' \
-    "$(date -u +%FT%TZ)" "${REMOTE_SHA}" "${PREV_COMMIT}" > "${STATE_FILE}"
+  printf 'timestamp=%s\nresult=%s\ncommit=%s\ntried_commit=%s\n' \
+    "$(date -u +%FT%TZ)" "${RESULT}" "${PREV_COMMIT}" "${REMOTE_SHA}" > "${STATE_FILE}"
+  exit "${EXIT_CODE}"
+fi
+say "    [✓] бинарник Telegram-бота установлен"
+
+if [[ "${WAS_ACTIVE}" -eq 0 ]]; then
+  # Preserve the operator's stopped state. If the bot itself was running, restart it so
+  # the process also switches to the new binary; it will keep retrying the unavailable API.
+  BOT_STATE="not-installed"
+  if [[ "${BOT_UNIT_PREV_EXISTS}" == "1" || "${BOT_WAS_ACTIVE}" == "1" ]]; then
+    BOT_STATE="stopped-preserved"
+  fi
+  if [[ "${BOT_WAS_ACTIVE}" == "1" ]]; then
+    if restart_bot_service; then
+      BOT_STATE="restarted-server-stopped"
+      say "    [✓] Telegram-бот перезапущен; серверная служба оставлена остановленной"
+    else
+      if rollback_deployment "Telegram-бот не запустился при остановленной серверной службе"; then
+        RESULT="bot-restart-failed-rolled-back"
+        EXIT_CODE=6
+      else
+        RESULT="bot-restart-failed-rollback-failed"
+        EXIT_CODE=8
+      fi
+      mkdir -p "$(dirname "${STATE_FILE}")"
+      printf 'timestamp=%s\nresult=%s\ncommit=%s\ntried_commit=%s\n' \
+        "$(date -u +%FT%TZ)" "${RESULT}" "${PREV_COMMIT}" "${REMOTE_SHA}" > "${STATE_FILE}"
+      exit "${EXIT_CODE}"
+    fi
+  fi
+  say "    серверная служба была остановлена — обновлены бинарники, сервер не запускал"
+  say "    для запуска: systemctl start ${SERVICE}"
+  mkdir -p "$(dirname "${STATE_FILE}")"
+  printf 'timestamp=%s\nresult=updated-service-stopped\ncommit=%s\nwas_commit=%s\nbot=%s\n' \
+    "$(date -u +%FT%TZ)" "${REMOTE_SHA}" "${PREV_COMMIT}" "${BOT_STATE}" > "${STATE_FILE}"
   exit 0
 fi
 
@@ -391,6 +552,52 @@ if [[ "${PANEL_OK}" == "1" ]]; then
     say "ОШИБКА: панель объявляет versionCode ${ADVERTISED:-?}, ожидался ${EXPECTED_ANDROID_CODE}"
     PANEL_OK=0
   fi
+fi
+
+# The one-time pricing migration checks the persisted API values before the bot restarts.
+# Its marker preserves later intentional edits made from the Admin Panel.
+PRICING_STATE="not-checked"
+if [[ "${PANEL_OK}" == "1" && -x "${INSTALL_DIR}/scripts/ensure-billing-pricing.sh" ]]; then
+  if ASTRAVPN_DIR="${INSTALL_DIR}" "${INSTALL_DIR}/scripts/ensure-billing-pricing.sh"; then
+    PRICING_STATE="verified"
+  else
+    PRICING_RC=$?
+    if [[ "${PRICING_RC}" == "10" ]]; then
+      PRICING_STATE="admin-change-preserved"
+      say "    [!] в админ-панели уже меняли тарифы после первичной настройки — оставил эти цены без изменений"
+    else
+      PRICING_STATE="warning"
+      say "    [!] тарифное API не удалось привести/проверить; см. запуск ensure-billing-pricing.sh --check"
+    fi
+  fi
+elif [[ "${PANEL_OK}" == "1" ]]; then
+  PRICING_STATE="helper-missing"
+  say "    [!] ensure-billing-pricing.sh отсутствует — тарифное API отдельно не проверено"
+fi
+
+BOT_STATE="not-installed"
+if [[ "${BOT_UNIT_PREV_EXISTS}" == "1" || "${BOT_WAS_ACTIVE}" == "1" ]]; then
+  BOT_STATE="stopped-preserved"
+fi
+if [[ "${PANEL_OK}" == "1" && "${BOT_WAS_ACTIVE}" == "1" ]]; then
+  say "    перезапуск Telegram-бота для обновления тарифного меню..."
+  if ! restart_bot_service 1; then
+    if rollback_deployment "Telegram-бот не запустился или не подтвердил тарифы из API"; then
+      RESULT="bot-restart-failed-rolled-back"
+      EXIT_CODE=6
+    else
+      RESULT="bot-restart-failed-rollback-failed"
+      EXIT_CODE=8
+    fi
+    mkdir -p "$(dirname "${STATE_FILE}")"
+    printf 'timestamp=%s\nresult=%s\ncommit=%s\ntried_commit=%s\n' \
+      "$(date -u +%FT%TZ)" "${RESULT}" "${PREV_COMMIT}" "${REMOTE_SHA}" > "${STATE_FILE}"
+    exit "${EXIT_CODE}"
+  fi
+  BOT_STATE="restarted"
+  say "    [✓] Telegram-бот перезапущен и подтвердил загрузку тарифов из API"
+elif [[ "${BOT_STATE}" == "stopped-preserved" ]]; then
+  say "    Telegram-бот был остановлен — сохранил его состояние, перезапуск не выполнялся"
 fi
 
 # ---------------------------------------------------------------- проверка и откат
@@ -434,10 +641,14 @@ if [[ "${PANEL_OK}" == "1" ]]; then
   RESULT="ok"
   APK_STATE="verified"
   if [[ "${APK_PUBLISH_OK}" != "1" ]]; then APK_STATE="warning"; fi
-  say "[✓] обновление сервера завершено: ${REMOTE_SHA:0:8}, versionCode=${ADVERTISED:-?}, APK=${APK_STATE}"
+  if [[ "${PRICING_STATE}" == "warning" || "${PRICING_STATE}" == "helper-missing" ]]; then
+    RESULT="ok-with-warnings"
+    say "[!] сервер обновлён, но тарифное API не подтверждено: pricing=${PRICING_STATE}, bot=${BOT_STATE}, APK=${APK_STATE}"
+  else
+    say "[✓] обновление сервера завершено: ${REMOTE_SHA:0:8}, versionCode=${ADVERTISED:-?}, pricing=${PRICING_STATE}, bot=${BOT_STATE}, APK=${APK_STATE}"
+  fi
   mkdir -p "$(dirname "${STATE_FILE}")"
-  printf 'timestamp=%s\nresult=%s\ncommit=%s\nwas_commit=%s\nadvertised=%s\napk_publish=%s\n' \
-    "$(date -u +%FT%TZ)" "${RESULT}" "${REMOTE_SHA}" "${PREV_COMMIT}" "${ADVERTISED:-?}" "${APK_STATE}" > "${STATE_FILE}"
+  printf 'timestamp=%s\nresult=%s\ncommit=%s\nwas_commit=%s\nadvertised=%s\napk_publish=%s\npricing=%s\nbot=%s\n' "$(date -u +%FT%TZ)" "${RESULT}" "${REMOTE_SHA}" "${PREV_COMMIT}" "${ADVERTISED:-?}" "${APK_STATE}" "${PRICING_STATE}" "${BOT_STATE}" > "${STATE_FILE}"
   exit 0
 fi
 

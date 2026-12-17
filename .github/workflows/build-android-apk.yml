@@ -25,13 +25,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Validate deployment scripts and APK publish rollback
+      - name: Validate deployment scripts, pricing migration and APK publish rollback
         run: |
           set -euo pipefail
-          for script in scripts/auto-update.sh scripts/publish-apk.sh scripts/release.sh scripts/status.sh scripts/tests/test-publish-apk.sh; do
+          for script in scripts/auto-update.sh scripts/update-vps.sh scripts/ensure-billing-pricing.sh scripts/publish-apk.sh scripts/release.sh scripts/status.sh scripts/tests/test-publish-apk.sh; do
             bash -n "$script"
           done
           scripts/tests/test-publish-apk.sh
+          python3 scripts/tests/test-ensure-billing-pricing.py
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
