@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -52,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,6 +68,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private val BgDeep = Color(0xFF080B13)
 private val BgCard = Color(0xFF111622)
@@ -1557,6 +1560,18 @@ private fun NodesTab(
     }
 }
 
+private fun starsAmountLabel(amount: Int): String {
+    val absolute = kotlin.math.abs(amount)
+    val lastTwo = absolute % 100
+    val unit = when {
+        lastTwo in 11..14 -> "звёзд"
+        absolute % 10 == 1 -> "звезда"
+        absolute % 10 in 2..4 -> "звезды"
+        else -> "звёзд"
+    }
+    return "$amount $unit"
+}
+
 @Composable
 private fun MarketingBillingTab(
     orders: List<AdminOrderItem>,
@@ -1571,15 +1586,41 @@ private fun MarketingBillingTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var subTab by remember { mutableIntStateOf(2) } // 0=Promos, 1=Broadcast, 2=Payments; open on payments
+    var subTab by remember { mutableIntStateOf(2) } // 0=Promos, 1=Broadcast, 2=Payments, 3=Pricing
     var promoCode by remember { mutableStateOf("") }
     var bonusDays by remember { mutableStateOf("7") }
     var maxUses by remember { mutableStateOf("100") }
     var broadcastMsg by remember { mutableStateOf("") }
+    var monthlyRub by remember { mutableStateOf("") }
+    var monthlyStars by remember { mutableStateOf("") }
+    var monthlyUsdt by remember { mutableStateOf("") }
+    var threeMonthDiscount by remember { mutableStateOf("") }
+    var annualDiscount by remember { mutableStateOf("") }
+    var pricingLoading by remember { mutableStateOf(false) }
+    var pricingSaving by remember { mutableStateOf(false) }
+    var pricingError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(serverUrl, token) {
+        pricingLoading = true
+        pricingError = null
+        api.fetchBillingPricing(serverUrl, token)
+            .onSuccess { snapshot ->
+                monthlyRub = snapshot.pricing.monthlyPriceRub.toString()
+                monthlyStars = snapshot.pricing.monthlyPriceStars.toString()
+                monthlyUsdt = String.format(Locale.US, "%.2f", snapshot.pricing.monthlyPriceUsdt)
+                threeMonthDiscount = snapshot.pricing.threeMonthDiscountPercent.toString()
+                annualDiscount = snapshot.pricing.annualDiscountPercent.toString()
+            }
+            .onFailure { pricingError = it.message ?: "Не удалось загрузить тарифы" }
+        pricingLoading = false
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            listOf("🎁 Промокоды", "📢 Рассылка в Бот", "💳 Касса (${orders.size})").forEachIndexed { idx, title ->
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+        ) {
+            listOf("🎁 Промокоды", "📢 Рассылка", "💳 Заказы (${orders.size})", "⚙ Тарифы").forEachIndexed { idx, title ->
                 FilterChip(
                     selected = subTab == idx,
                     onClick = { subTab = idx },
@@ -1793,6 +1834,190 @@ private fun MarketingBillingTab(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            3 -> {
+                val baseRub = monthlyRub.toIntOrNull()
+                val baseStars = monthlyStars.toIntOrNull()
+                val baseUsdt = monthlyUsdt.replace(',', '.').toDoubleOrNull()
+                val discount3 = threeMonthDiscount.toIntOrNull()
+                val discount12 = annualDiscount.toIntOrNull()
+
+                fun calcWhole(base: Int?, months: Int, discount: Int?): Int? {
+                    if (base == null || discount == null || discount !in 0..90) return null
+                    return (base.toDouble() * months * (100 - discount) / 100.0).roundToInt()
+                }
+                fun calcUsdt(base: Double?, months: Int, discount: Int?): Double? {
+                    if (base == null || discount == null || discount !in 0..90) return null
+                    return (base * months * (100 - discount) / 100.0 * 100.0).roundToInt() / 100.0
+                }
+                fun money(value: Double?): String = value?.let { String.format(Locale.US, "%.2f", it) } ?: "—"
+
+                val threeRub = calcWhole(baseRub, 3, discount3)
+                val yearRub = calcWhole(baseRub, 12, discount12)
+                val threeStars = calcWhole(baseStars, 3, discount3)
+                val yearStars = calcWhole(baseStars, 12, discount12)
+                val threeUsdt = calcUsdt(baseUsdt, 3, discount3)
+                val yearUsdt = calcUsdt(baseUsdt, 12, discount12)
+
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(BgCard)
+                            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Цены тарифов", color = GoldLight, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            "Укажите цену за 1 месяц для каждого способа оплаты. Цены за 3 месяца и год рассчитаются автоматически по скидкам ниже.",
+                            color = TextMuted,
+                            fontSize = 12.sp
+                        )
+                        OutlinedTextField(
+                            value = monthlyRub,
+                            onValueChange = { monthlyRub = it.filter(Char::isDigit).take(7) },
+                            label = { Text("1 месяц — рубли (карта / СБП)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = monthlyStars,
+                            onValueChange = { monthlyStars = it.filter(Char::isDigit).take(7) },
+                            label = { Text("1 месяц — звёзды Telegram") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = monthlyUsdt,
+                            onValueChange = { value ->
+                                monthlyUsdt = value.filter { it.isDigit() || it == '.' || it == ',' }.take(12)
+                            },
+                            label = { Text("1 месяц — USDT") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(BgCard)
+                            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Скидки от месячной базы", color = GoldLight, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        OutlinedTextField(
+                            value = threeMonthDiscount,
+                            onValueChange = { threeMonthDiscount = it.filter(Char::isDigit).take(2) },
+                            label = { Text("Скидка за 3 месяца (%)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = annualDiscount,
+                            onValueChange = { annualDiscount = it.filter(Char::isDigit).take(2) },
+                            label = { Text("Скидка за 1 год (%)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("Скидка должна быть от 0 до 90%. Цена месяца всегда без скидки.", color = TextMuted, fontSize = 11.sp)
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(BgCard)
+                            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("Автоматический расчёт", color = GoldLight, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            "1 месяц: ${baseRub?.let { "$it ₽" } ?: "—"} · ${baseStars?.let { starsAmountLabel(it) } ?: "—"} · ${money(baseUsdt)} USDT",
+                            color = TextWhite,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "3 месяца: ${threeRub?.let { "$it ₽" } ?: "—"} · ${threeStars?.let { starsAmountLabel(it) } ?: "—"} · ${money(threeUsdt)} USDT",
+                            color = TextWhite,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "1 год: ${yearRub?.let { "$it ₽" } ?: "—"} · ${yearStars?.let { starsAmountLabel(it) } ?: "—"} · ${money(yearUsdt)} USDT",
+                            color = TextWhite,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "Изменения повлияют на новые счета. Уже созданные счета сохранят прежнюю сумму.",
+                            color = TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    pricingError?.let {
+                        Text("Не удалось загрузить цены: $it", color = CoralRed, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = {
+                            val rub = monthlyRub.toIntOrNull()
+                            val stars = monthlyStars.toIntOrNull()
+                            val usdt = monthlyUsdt.replace(',', '.').toDoubleOrNull()
+                            val discount3Value = threeMonthDiscount.toIntOrNull()
+                            val discount12Value = annualDiscount.toIntOrNull()
+                            val invalid = rub == null || stars == null || usdt == null ||
+                                discount3Value == null || discount3Value !in 0..90 ||
+                                discount12Value == null || discount12Value !in 0..90
+                            if (invalid) {
+                                Toast.makeText(context, "Проверьте цены и скидки (0–90%)", Toast.LENGTH_LONG).show()
+                            } else {
+                                pricingSaving = true
+                                scope.launch {
+                                    api.updateBillingPricing(
+                                        serverUrl,
+                                        token,
+                                        BillingPricing(
+                                            monthlyPriceRub = rub!!,
+                                            monthlyPriceStars = stars!!,
+                                            monthlyPriceUsdt = usdt!!,
+                                            threeMonthDiscountPercent = discount3Value!!,
+                                            annualDiscountPercent = discount12Value!!
+                                        )
+                                    ).onSuccess { saved ->
+                                        monthlyRub = saved.pricing.monthlyPriceRub.toString()
+                                        monthlyStars = saved.pricing.monthlyPriceStars.toString()
+                                        monthlyUsdt = String.format(Locale.US, "%.2f", saved.pricing.monthlyPriceUsdt)
+                                        threeMonthDiscount = saved.pricing.threeMonthDiscountPercent.toString()
+                                        annualDiscount = saved.pricing.annualDiscountPercent.toString()
+                                        pricingError = null
+                                        Toast.makeText(context, "Сохранено. Бот подхватит цены примерно за 20 секунд.", Toast.LENGTH_LONG).show()
+                                    }.onFailure { error ->
+                                        Toast.makeText(context, "Не удалось сохранить тарифы: ${error.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                    pricingSaving = false
+                                }
+                            }
+                        },
+                        enabled = !pricingLoading && !pricingSaving,
+                        colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = Color.Black),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (pricingLoading) "Загружаем цены…" else if (pricingSaving) "Сохраняем…" else "Сохранить тарифы", fontWeight = FontWeight.Bold)
                     }
                 }
             }

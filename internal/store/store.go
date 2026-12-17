@@ -145,11 +145,12 @@ type ServerSettings struct {
 	// WSTunnelPath is the secret, non-guessable URL the WebSocket tunnel hides behind.
 	// A fixed /api/tunnel/ws is a signature: one probe and the path is known. A random path on
 	// a real domain looks like any other application endpoint.
-	WSTunnelPath string `json:"ws_tunnel_path,omitempty"`
-	BotRenewURL  string `json:"bot_renew_url,omitempty"`
-	SupportURL   string `json:"support_url,omitempty"`
-	PrivacyURL   string `json:"privacy_url,omitempty"`
-	Obfuscation  bool   `json:"obfuscation"`
+	WSTunnelPath   string         `json:"ws_tunnel_path,omitempty"`
+	BotRenewURL    string         `json:"bot_renew_url,omitempty"`
+	SupportURL     string         `json:"support_url,omitempty"`
+	PrivacyURL     string         `json:"privacy_url,omitempty"`
+	BillingPricing BillingPricing `json:"billing_pricing,omitempty"`
+	Obfuscation    bool           `json:"obfuscation"`
 }
 
 type persistedState struct {
@@ -401,6 +402,7 @@ func Open(filePath string, defaultUDPAddr string, defaultAdminPassword string) (
 		PublicKeyHex:      kp.PublicHex(),
 		AdminPassHashHex:  HashPassword(defaultAdminPassword),
 		WebhookSecret:     "whsec_" + whSecret,
+		BillingPricing:    DefaultBillingPricing(),
 		Obfuscation:       true,
 	}
 
@@ -456,6 +458,10 @@ func (s *Store) ensurePeerTokensAndLocalNodeLocked() bool {
 			s.settings.WSTunnelPath = "/ws/" + sec
 			changed = true
 		}
+	}
+	if s.settings.BillingPricing.Validate() != nil {
+		s.settings.BillingPricing = DefaultBillingPricing()
+		changed = true
 	}
 	for _, p := range s.peers {
 		if p.SubscriptionToken == "" {
@@ -1323,8 +1329,8 @@ const (
 	// Self-hosted fallback: served by the Control Plane itself from ./downloads
 	DefaultApkDownloadURL = "/download/AstraVPN.apk"
 
-	CurrentAdminVersionCode = 11
-	CurrentAdminVersionName = "2.4.1"
+	CurrentAdminVersionCode = 12
+	CurrentAdminVersionName = "2.5.0"
 	DefaultAdminApkURL      = "/download/AstraVPN-Admin.apk"
 )
 

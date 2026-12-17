@@ -269,6 +269,10 @@ curl -X PUT https://vpn.example.com/api/settings \
   -d '{"bot_renew_url":"https://t.me/your_bot","support_url":"https://t.me/your_support","privacy_url":"https://vpn.example.com/privacy"}'
 ```
 
+### Настройка цен подписки
+
+В актуальном AstraVPN Admin: **«Касса» → «Тарифы»**. Укажите месячную базу отдельно для RUB, Telegram Stars и USDT, затем задайте скидку для 3 месяцев и 1 года. Итоговые суммы для сроков 3 и 12 месяцев рассчитываются автоматически; RUB и Stars округляются до целого, USDT — до центов. Настройка хранится в серверной базе, а бот подтягивает обновлённые цены из `/api/billing/v1/plans`. Уже созданные счета сохраняют свою сумму; новые счета используют новые цены.
+
 ### Самообновление APK без сторонних магазинов
 
 Сервер раздаёт подписанные APK сам (`GET /download/AstraVPN.apk`, `GET /download/AstraVPN-Admin.apk`)

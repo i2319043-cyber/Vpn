@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -74,6 +75,16 @@ type inlineButton struct {
 	URL          string `json:"url,omitempty"`
 }
 
+type botTariffPlan struct {
+	ID         string  `json:"id"`
+	Name       string  `json:"name"`
+	Days       int     `json:"days"`
+	PriceRUB   int     `json:"price_rub"`
+	PriceStars int     `json:"price_stars"`
+	PriceUSDT  float64 `json:"price_usdt"`
+	IsTrial    bool    `json:"is_trial"`
+}
+
 type BotService struct {
 	botToken        string
 	controlPlaneURL string
@@ -85,6 +96,8 @@ type BotService struct {
 	cryptobotToken  string
 	botUsername     string
 	httpClient      *http.Client
+	pricingMu       sync.RWMutex
+	tariffPlans     []botTariffPlan
 }
 
 // connectPageURL builds the one-tap activation link that opens the app with the key pre-filled.
@@ -103,7 +116,6 @@ func (b *BotService) publicBaseURL() string {
 	}
 	return b.controlPlaneURL
 }
-
 
 // keyDelivery renders the key block plus a keyboard whose first row is a one-tap
 // «Открыть AstraVPN» button (deep link `astravpn://connect?...` handled by the app).
@@ -168,13 +180,16 @@ func main() {
 	log.Printf("AstraVPN Telegram Sales Bot started (@%s -> Control Plane: %s)", svc.botUsername, svc.controlPlaneURL)
 	stopCh := make(chan os.Signal, 1)
 	signal.Notify(stopCh, syscall.SIGINT, syscall.SIGTERM)
+	shutdownCh := make(chan struct{})
 
-	go svc.pollBroadcastQueue(stopCh)
+	go svc.pollBroadcastQueue(shutdownCh)
+	go svc.pollBillingPlans(shutdownCh)
 
 	var offset int64
 	for {
 		select {
 		case <-stopCh:
+			close(shutdownCh)
 			log.Println("Stopping Telegram bot...")
 			return
 		default:
@@ -431,7 +446,116 @@ func (b *BotService) answerCallback(cbID, notice string) {
 	)
 }
 
+func defaultBotTariffPlans() []botTariffPlan {
+	return []botTariffPlan{
+		{ID: "trial_3d", Name: "Бесплатный тест (3 дня)", Days: 3, IsTrial: true},
+		{ID: "pro_30d", Name: "Astra Pro — 1 месяц", Days: 30, PriceRUB: 190, PriceStars: 100, PriceUSDT: 2.20},
+		{ID: "pro_90d", Name: "Astra Pro — 3 месяца (-20%)", Days: 90, PriceRUB: 456, PriceStars: 240, PriceUSDT: 5.28},
+		{ID: "pro_365d", Name: "Astra Max — 1 год (-30%)", Days: 365, PriceRUB: 1596, PriceStars: 840, PriceUSDT: 18.48},
+	}
+}
+
+func (b *BotService) currentTariffPlans() []botTariffPlan {
+	b.pricingMu.RLock()
+	plans := append([]botTariffPlan(nil), b.tariffPlans...)
+	b.pricingMu.RUnlock()
+	if len(plans) == 0 {
+		return defaultBotTariffPlans()
+	}
+	return plans
+}
+
+func (b *BotService) pollBillingPlans(stopCh <-chan struct{}) {
+	b.refreshBillingPlans()
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			b.refreshBillingPlans()
+		}
+	}
+}
+
+func (b *BotService) refreshBillingPlans() {
+	url := strings.TrimRight(b.controlPlaneURL, "/") + "/api/billing/v1/plans"
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return
+	}
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return
+	}
+	var payload struct {
+		Plans []botTariffPlan `json:"plans"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return
+	}
+	available := make(map[string]bool, len(payload.Plans))
+	for _, plan := range payload.Plans {
+		if plan.ID != "" {
+			available[plan.ID] = true
+		}
+	}
+	for _, id := range []string{"pro_30d", "pro_90d", "pro_365d"} {
+		if !available[id] {
+			return
+		}
+	}
+	b.pricingMu.Lock()
+	b.tariffPlans = append([]botTariffPlan(nil), payload.Plans...)
+	b.pricingMu.Unlock()
+}
+
+func planByID(plans []botTariffPlan, id string) botTariffPlan {
+	for _, plan := range plans {
+		if plan.ID == id {
+			return plan
+		}
+	}
+	for _, plan := range defaultBotTariffPlans() {
+		if plan.ID == id {
+			return plan
+		}
+	}
+	return botTariffPlan{ID: id}
+}
+
+func formatUSDTAmount(amount float64) string {
+	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", amount), "0"), ".")
+}
+
+func formatStarsAmount(amount int) string {
+	absAmount := amount
+	if absAmount < 0 {
+		absAmount = -absAmount
+	}
+	lastTwo := absAmount % 100
+	unit := "звёзд"
+	if lastTwo < 11 || lastTwo > 14 {
+		switch absAmount % 10 {
+		case 1:
+			unit = "звезда"
+		case 2, 3, 4:
+			unit = "звезды"
+		}
+	}
+	return fmt.Sprintf("%d %s", amount, unit)
+}
+
 func (b *BotService) mainMenuKeyboard() [][]inlineButton {
+	plans := b.currentTariffPlans()
+	month := planByID(plans, "pro_30d")
+	quarter := planByID(plans, "pro_90d")
+	year := planByID(plans, "pro_365d")
 	return [][]inlineButton{
 		{{Text: "🎁 Бесплатный тест (3 дня)", CallbackData: "trial"}},
 		{
@@ -439,16 +563,21 @@ func (b *BotService) mainMenuKeyboard() [][]inlineButton {
 			{Text: "📱 Сбросить устройства", CallbackData: "reset_devices"},
 		},
 		{
-			{Text: "⭐ 1 мес (130 Stars)", CallbackData: "buy:pro_30d:tg_stars"},
-			{Text: "⭐ 3 мес (310 Stars)", CallbackData: "buy:pro_90d:tg_stars"},
+			{Text: fmt.Sprintf("⭐ 1 мес (%s)", formatStarsAmount(month.PriceStars)), CallbackData: "buy:pro_30d:tg_stars"},
+			{Text: fmt.Sprintf("⭐ 3 мес (%s)", formatStarsAmount(quarter.PriceStars)), CallbackData: "buy:pro_90d:tg_stars"},
+		},
+		{{Text: fmt.Sprintf("⭐ 1 год (%s)", formatStarsAmount(year.PriceStars)), CallbackData: "buy:pro_365d:tg_stars"}},
+		{
+			{Text: fmt.Sprintf("💳 1 мес — %d₽ (Карта/СБП)", month.PriceRUB), CallbackData: "buy:pro_30d:yookassa"},
+			{Text: fmt.Sprintf("🔥 3 мес — %d₽", quarter.PriceRUB), CallbackData: "buy:pro_90d:yookassa"},
 		},
 		{
-			{Text: "💳 1 мес — 249₽ (Карта/СБП)", CallbackData: "buy:pro_30d:yookassa"},
-			{Text: "🔥 3 мес — 599₽", CallbackData: "buy:pro_90d:yookassa"},
+			{Text: fmt.Sprintf("💎 1 год — %d₽", year.PriceRUB), CallbackData: "buy:pro_365d:yookassa"},
+			{Text: fmt.Sprintf("🪙 1 мес — %s USDT", formatUSDTAmount(month.PriceUSDT)), CallbackData: "buy:pro_30d:cryptobot"},
 		},
 		{
-			{Text: "💎 1 год — 1790₽", CallbackData: "buy:pro_365d:yookassa"},
-			{Text: "🪙 USDT (CryptoBot)", CallbackData: "buy:pro_30d:cryptobot"},
+			{Text: fmt.Sprintf("🪙 3 мес — %s USDT", formatUSDTAmount(quarter.PriceUSDT)), CallbackData: "buy:pro_90d:cryptobot"},
+			{Text: fmt.Sprintf("🪙 1 год — %s USDT", formatUSDTAmount(year.PriceUSDT)), CallbackData: "buy:pro_365d:cryptobot"},
 		},
 		{{Text: "📲 Скачать приложение Android (.APK)", URL: b.apkDownloadURL}},
 	}
@@ -478,7 +607,7 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 		}
 		_ = json.Unmarshal(raw, &paidRes)
 		keyText, keyKb := b.keyDelivery(paidRes.SubscriptionToken)
-		msg := "🎉 <b>Оплата Telegram Stars прошла успешно!</b>\n\n" +
+		msg := "🎉 <b>Оплата звёздами Telegram прошла успешно!</b>\n\n" +
 			"Ваша подписка активирована/продлена.\n" + keyText
 		b.sendMessage(chatID, msg, keyKb)
 		return
@@ -659,7 +788,7 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 			// Native Telegram Stars 1-tap invoice!
 			if provider == "tg_stars" {
 				if err := b.sendStarsInvoice(chatID, ord.ID, ord.PlanName, int(ord.Amount)); err != nil {
-					b.sendMessage(chatID, "Ошибка выставления счёта Stars: "+err.Error(), b.mainMenuKeyboard())
+					b.sendMessage(chatID, "Ошибка выставления счёта в звёздах Telegram: "+err.Error(), b.mainMenuKeyboard())
 				}
 				return
 			}
@@ -692,7 +821,7 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 	}
 }
 
-func (b *BotService) pollBroadcastQueue(stopCh <-chan os.Signal) {
+func (b *BotService) pollBroadcastQueue(stopCh <-chan struct{}) {
 	ticker := time.NewTicker(6 * time.Second)
 	defer ticker.Stop()
 	for {

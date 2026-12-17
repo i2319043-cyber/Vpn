@@ -75,6 +75,8 @@ func (s *Server) Handler() http.Handler {
 
 	// 3. Billing, Telegram Bot & Payment Webhook endpoints (Variant 1)
 	mux.HandleFunc("GET /api/billing/v1/plans", s.handleBillingPlans)
+	mux.HandleFunc("GET /api/billing/pricing", s.requireAuth(s.handleGetBillingPricing))
+	mux.HandleFunc("PUT /api/billing/pricing", s.requireAuth(s.handleUpdateBillingPricing))
 	mux.HandleFunc("GET /api/billing/v1/user", s.requireAuth(s.handleBotUserStatus))
 	mux.HandleFunc("POST /api/billing/v1/trial", s.requireAuth(s.handleBotActivateTrial))
 	mux.HandleFunc("POST /api/billing/v1/promo/redeem", s.requireAuth(s.handleBotRedeemPromo))

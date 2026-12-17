@@ -20,8 +20,8 @@ data class AdminAppUpdateInfo(
 
 object AdminApkUpdater {
 
-    const val ADMIN_VERSION_CODE = 11
-    const val ADMIN_VERSION_NAME = "2.4.1"
+    const val ADMIN_VERSION_CODE = 12
+    const val ADMIN_VERSION_NAME = "2.5.0"
 
     private const val GITHUB_LATEST_RELEASE_API =
         "https://api.github.com/repos/i2319043-cyber/Vpn/releases/tags/latest-apk"
