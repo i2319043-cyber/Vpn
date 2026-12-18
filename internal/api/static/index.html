@@ -225,7 +225,7 @@
             <div class="card-header">
               <div>
                 <h3>Интерактивный эмулятор Telegram-бота и Биллинга</h3>
-                <p class="muted">Протестируйте воронку продаж: выдачу 3-дневного Trial, выставление счёта и вебхук оплаты (YooKassa / CryptoBot / Stars)</p>
+                <p class="muted">Проверьте выдачу 3-дневного Trial и тестовые заказы. Crypto Pay проходит только через реальный Telegram-бот и подписанный вебхук.</p>
               </div>
             </div>
             <div class="form-row-2">
@@ -240,8 +240,7 @@
             </div>
             <div class="actions-cell" style="margin-top:14px;">
               <button id="sim-trial-btn" class="btn btn-secondary">🎁 Выдать Trial (3 дня)</button>
-              <button id="sim-order-rub-btn" class="btn btn-primary">💳 Создать заказ (ЮKassa)</button>
-              <button id="sim-order-usdt-btn" class="btn btn-secondary">🪙 Создать заказ (CryptoBot)</button>
+              <button id="sim-order-rub-btn" class="btn btn-primary">💳 Создать тестовый заказ (ЮKassa)</button>
             </div>
             <div id="sim-bot-output" style="margin-top:14px;"></div>
           </div>
@@ -260,7 +259,7 @@
               </div>
               <div class="spec-item">
                 <div class="spec-badge">Вебхуки автопродления</div>
-                <p>URL для платёжных шлюзов:<br/><code>POST /api/billing/v1/webhook/{yookassa|cryptobot|tg_stars}</code><br/>При оплате подписка продлевается автоматически (дни суммируются), хранение в транзакционной БД <strong>SQLite WAL</strong>.</p>
+                <p>Crypto Pay отправляет события на <code>POST /api/billing/v1/webhook/cryptobot</code>. Только подписанный <code>invoice_paid</code> для USDT-счёта с точной суммой заказа активирует подписку; токен задаётся серверу в root-only <code>/etc/astravpn/cryptopay.env</code>, не в настройках Admin.</p>
               </div>
             </div>
           </div>

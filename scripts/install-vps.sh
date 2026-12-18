@@ -73,6 +73,16 @@ ASTRAVPN_DOWNLOAD_DIR=${INSTALL_DIR}/downloads
 EOF
 chmod 600 "${INSTALL_DIR}/.env"
 
+# Optional Crypto Pay API token is kept outside the app directory in a root-only file.
+# Both systemd services load it; the file is intentionally empty until the operator configures Crypto Pay.
+install -d -o root -g root -m 700 /etc/astravpn
+if [[ ! -e /etc/astravpn/cryptopay.env ]]; then
+  install -o root -g root -m 600 /dev/null /etc/astravpn/cryptopay.env
+else
+  chown root:root /etc/astravpn/cryptopay.env
+  chmod 600 /etc/astravpn/cryptopay.env
+fi
+
 # Self-hosted APK distribution: put the signed commercial APKs here once.
 # Clients then auto-update straight from this VPS — no GitHub, no third-party stores.
 cat > "${INSTALL_DIR}/downloads/README.txt" <<'EOF'

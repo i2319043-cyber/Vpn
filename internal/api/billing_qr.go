@@ -146,6 +146,11 @@ func (s *Server) handleBotCreateOrder(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		return
 	}
+	body.Provider = strings.ToLower(strings.TrimSpace(body.Provider))
+	if body.Provider == "cryptobot" && strings.TrimSpace(s.cryptoPayAPIToken) == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Crypto Pay is not configured on the Control Plane"})
+		return
+	}
 
 	ord, err := s.store.CreatePaymentOrder(body.TelegramUserID, body.Username, body.DisplayName, body.PlanID, body.Provider)
 	if err != nil {
@@ -154,20 +159,43 @@ func (s *Server) handleBotCreateOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	scheme := "http"
-	if r.TLS != nil {
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 		scheme = "https"
 	}
-	// Provide checkout metadata + webhook URL for YooKassa / CryptoBot / Stars
+	// Provide checkout metadata + webhook URL for YooKassa / Crypto Pay / Telegram Stars.
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"order":       ord,
 		"webhook_url": fmt.Sprintf("%s://%s/api/billing/v1/webhook/%s", scheme, r.Host, ord.Provider),
 	})
 }
 
-// handlePaymentWebhook processes payment notifications from YooKassa, CryptoBot, Telegram Stars, or Admin test triggers.
-// Supports HMAC-SHA256 signature verification via `X-Webhook-Signature` when configured in production.
+func (s *Server) handleBotCancelOrder(w http.ResponseWriter, r *http.Request) {
+	ord, err := s.store.CancelPaymentOrder(r.PathValue("id"))
+	if err != nil {
+		status := http.StatusConflict
+		if errors.Is(err, store.ErrOrderNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"order": ord})
+}
+
+// handlePaymentWebhook processes non-Crypto Pay payment notifications. Crypto Pay has a separate
+// strict signature/event validation path and cannot be bypassed with Admin auth or the generic HMAC.
 func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
-	provider := r.PathValue("provider")
+	provider := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
+	if provider == "cryptobot" {
+		s.handleCryptoPayWebhook(w, r)
+		return
+	}
+	if provider != "yookassa" && provider != "tg_stars" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unsupported payment provider"})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	rawBody, err := io.ReadAll(r.Body)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "read body failed"})
@@ -186,7 +214,7 @@ func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Parse unified or YooKassa/CryptoBot payload structures
+	// Parse YooKassa metadata or the order_id used by the internal Telegram Stars callback.
 	var payload struct {
 		OrderID string `json:"order_id"`
 		Object  struct {
@@ -194,7 +222,6 @@ func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 				OrderID string `json:"order_id"`
 			} `json:"metadata"`
 		} `json:"object"`
-		Payload string `json:"payload"` // CryptoBot invoice payload
 	}
 	if err := json.Unmarshal(rawBody, &payload); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid webhook JSON"})
@@ -206,16 +233,37 @@ func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 		orderID = payload.Object.Metadata.OrderID
 	}
 	if orderID == "" {
-		orderID = payload.Payload
-	}
-	if orderID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing order_id in webhook payload"})
 		return
 	}
 
-	peer, ord, err := s.store.CompletePaymentOrder(orderID)
+	ord, err := s.store.GetPaymentOrder(orderID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		if errors.Is(err, store.ErrOrderNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not load payment order"})
+		return
+	}
+	if ord.Provider != provider {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "payment order provider does not match webhook"})
+		return
+	}
+	if ord.Status != "pending" && ord.Status != "paid" {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "payment order is not pending"})
+		return
+	}
+
+	peer, completed, err := s.store.CompletePaymentOrder(orderID)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, store.ErrOrderNotFound) || errors.Is(err, store.ErrPeerNotFound) {
+			status = http.StatusNotFound
+		} else if errors.Is(err, store.ErrOrderNotPending) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
 
@@ -223,7 +271,7 @@ func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"provider":    provider,
-		"order":       ord,
+		"order":       completed,
 		"peer":        s.toPeerView(peer),
 		"qr_data_url": qrDataURL,
 	})

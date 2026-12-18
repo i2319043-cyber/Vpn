@@ -7,6 +7,8 @@ Wants=network-online.target
 Type=simple
 User=root
 WorkingDirectory=/opt/astravpn
+# Optional Crypto Pay token used only for webhook signature verification; never stored in app settings.
+EnvironmentFile=-/etc/astravpn/cryptopay.env
 # Where /download/<name>.apk is served from. Set explicitly rather than relying on the code
 # default ("downloads" relative to WorkingDirectory): publish-apk.sh writes to this exact
 # path, and the two agreeing by accident is not something to bet the update loop on.

@@ -29,21 +29,24 @@ const authCookieName = "astra_admin_session"
 // Server exposes the Control Plane REST API (Admin + Client Subscription API + Node Sync API)
 // and the embedded Admin Management Panel.
 type Server struct {
-	store     *store.Store
-	vpnEngine *engine.Server
-	authOff   bool
+	store             *store.Store
+	vpnEngine         *engine.Server
+	authOff           bool
+	cryptoPayAPIToken string
 
 	tokMu  sync.RWMutex
 	tokens map[string]time.Time
 }
 
-// NewServer creates the HTTP Control Plane server.
+// NewServer creates the HTTP Control Plane server. The Crypto Pay API token is read only from
+// the server process environment and is never persisted in store settings or returned by an API.
 func NewServer(st *store.Store, vpn *engine.Server, disableAuth bool) *Server {
 	return &Server{
-		store:     st,
-		vpnEngine: vpn,
-		authOff:   disableAuth,
-		tokens:    make(map[string]time.Time),
+		store:             st,
+		vpnEngine:         vpn,
+		authOff:           disableAuth,
+		cryptoPayAPIToken: strings.TrimSpace(os.Getenv("CRYPTO_PAY_API_TOKEN")),
+		tokens:            make(map[string]time.Time),
 	}
 }
 
@@ -81,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/billing/v1/trial", s.requireAuth(s.handleBotActivateTrial))
 	mux.HandleFunc("POST /api/billing/v1/promo/redeem", s.requireAuth(s.handleBotRedeemPromo))
 	mux.HandleFunc("POST /api/billing/v1/orders", s.requireAuth(s.handleBotCreateOrder))
+	mux.HandleFunc("POST /api/billing/v1/orders/{id}/cancel", s.requireAuth(s.handleBotCancelOrder))
 	mux.HandleFunc("POST /api/billing/v1/webhook/{provider}", s.handlePaymentWebhook)
 
 	// 4. Admin Authentication endpoints

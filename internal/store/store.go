@@ -24,6 +24,7 @@ var (
 	ErrPeerNotFound       = errors.New("peer not found")
 	ErrNodeNotFound       = errors.New("vpn node not found")
 	ErrOrderNotFound      = errors.New("payment order not found")
+	ErrOrderNotPending    = errors.New("payment order is not pending")
 	ErrTrialAlreadyUsed   = errors.New("пробный период уже активирован для этого Telegram-аккаунта")
 	ErrDeviceLimitReached = errors.New("превышен лимит устройств на подписку (отвяжите старое устройство в профиле или Telegram-боте)")
 	ErrInvalidSubToken    = errors.New("subscription token not found")

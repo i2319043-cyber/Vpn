@@ -12,7 +12,7 @@
 
 2. **Автоматизация продаж: Telegram-бот, Вебхуки и QR-коды (`cmd/telegram-bot`, `internal/api/billing_qr.go`) (Вариант 1)**:
    - Демон бота `cmd/telegram-bot` (меню тарифов, выдача **бесплатного теста на 3 дня** 1 раз на Telegram ID, личный кабинет и кнопка скачивания `.apk`).
-   - Выставление счетов и HMAC-защищённые вебхуки `POST /api/billing/v1/webhook/{yookassa|cryptobot|tg_stars}` с автоматическим суммированием оплаченных дней.
+   - Проверка подписи Crypto Pay `crypto-pay-api-signature` и обработка только подтверждённых `invoice_paid` USDT-счетов; повторные вебхуки не начисляют дни повторно.
    - Генерация PNG QR-кодов подписок (`GET /api/peers/{id}/qr.png`).
 
 3. **Продвинутый Android-клиент (`apps/android-client` + `pkg/mobilecore` + `cmd/vpn-client-gui`) (Вариант 4)**:
@@ -146,6 +146,44 @@ curl -s http://127.0.0.1:8080/api/auth/status
 В панели (`https://вашдомен`) в настройках должно стоять:
 `public_endpoint = вашдомен:51820`, `public_tls_endpoint = вашдомен:8443`.
 Если там `127.0.0.1` — клиенты не смогут подключиться, задайте адреса вручную.
+
+### Crypto Pay (USDT): безопасная настройка (необязательно)
+
+Для реальных USDT-счетов создайте Crypto Pay app в `@CryptoBot` → **Crypto Pay → My Apps** и включите Webhooks. Укажите HTTPS URL:
+`https://вашдомен/api/billing/v1/webhook/cryptobot`.
+
+В `/etc/astravpn/cryptopay.env` задайте API token этого Crypto Pay app (тот же токен, которым бот вызывает `createInvoice`). Этот файл загружают сервер и Telegram-бот; он не хранится в базе настроек и не возвращается Admin API. Установщик создаёт файл с правами root-only; если настраиваете вручную:
+
+```bash
+sudo install -d -o root -g root -m 700 /etc/astravpn
+sudo touch /etc/astravpn/cryptopay.env
+sudo chown root:root /etc/astravpn/cryptopay.env
+sudo chmod 600 /etc/astravpn/cryptopay.env
+sudoedit /etc/astravpn/cryptopay.env
+```
+
+В редактор добавьте одну строку, заменив значение локально и не отправляя токен в Git или чат:
+
+```dotenv
+CRYPTO_PAY_API_TOKEN=PASTE_YOUR_CRYPTOPAY_APP_TOKEN_HERE
+```
+
+После сохранения перезапустите сервер и, если установлен, бот:
+
+```bash
+sudo systemctl restart astravpn-server
+sudo systemctl restart astravpn-bot
+```
+
+Crypto Pay подписывает **неразобранное тело HTTP-запроса** HMAC-SHA-256 с ключом `SHA256(CRYPTO_PAY_API_TOKEN)`; сервер проверяет заголовок `crypto-pay-api-signature`, тип `invoice_paid`, статус `paid`, crypto-деноминацию `USDT` и сумму счёта в сравнении с заказом. Повторная доставка безопасна и не начисляет дни дважды; неоплаченный/отменённый заказ, чужой provider, другая валюта или сумма не принимаются. Не заменяйте API token старым `WebhookSecret` из настроек: это разные ключи и форматы подписи. Если серверный токен не настроен, вебхук отклоняется; бот не сообщает о созданном Crypto Pay-счёте, если провайдер не вернул рабочую ссылку.
+
+Для Docker Compose передайте тот же защищённый файл в Compose (перезапускать контейнер нужно после изменения env):
+
+```bash
+docker compose --env-file /etc/astravpn/cryptopay.env up -d --force-recreate astravpn
+```
+
+Формат и правила подписи: [официальная документация Crypto Pay API](https://help.send.tg/en/articles/10279948-crypto-pay-api).
 
 ### 3. Обслуживание и ручной резервный запуск
 
