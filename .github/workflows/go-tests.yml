@@ -44,9 +44,16 @@ jobs:
           )
           unformatted="$(gofmt -l "${files[@]}")"
           if [[ -n "${unformatted}" ]]; then
-            printf 'These Go files need gofmt:\n%s\n' "${unformatted}" >&2
+            while IFS= read -r file; do
+              diff="$(gofmt -d "$file")"
+              escaped="${diff//'%'/'%25'}"
+              escaped="${escaped//$'\r'/'%0D'}"
+              escaped="${escaped//$'\n'/'%0A'}"
+              echo "::error file=${file},title=gofmt diff::${escaped}"
+            done <<< "${unformatted}"
             exit 1
           fi
 
       - name: Run all Go tests
+        if: always()
         run: go test ./...
