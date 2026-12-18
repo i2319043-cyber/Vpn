@@ -365,10 +365,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.25 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.27 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=61]
+            [versionCode=63]
             [adminVersionCode=12]
+
+            ## 2.10.27 — служебный выпуск
+            - Повышен versionCode до 63, чтобы Android мог установить APK поверх опубликованной версии 62.
+            - Функциональность Android-клиента не менялась; выпуск согласует APK и серверный релиз.
 
             ## AstraVPN Admin 2.5.0 — управление ценами тарифов
             - В «Касса → Тарифы» задаются месячные базы для RUB, Telegram Stars и USDT.
