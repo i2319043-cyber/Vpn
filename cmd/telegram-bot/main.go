@@ -433,8 +433,8 @@ func (b *BotService) createCryptoBotInvoice(orderID, planName string, amountUSDT
 		"currency_type": "crypto",
 		"asset":         "USDT",
 		"amount":        fmt.Sprintf("%.2f", amountUSDT),
-		"description": fmt.Sprintf("AstraVPN — %s", planName),
-		"payload":     orderID,
+		"description":   fmt.Sprintf("AstraVPN — %s", planName),
+		"payload":       orderID,
 	}
 	raw, _ := json.Marshal(bodyMap)
 	req, err := http.NewRequest(http.MethodPost, "https://pay.crypt.bot/api/createInvoice", bytes.NewReader(raw))

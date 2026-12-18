@@ -36,8 +36,8 @@ func newCryptoPayTestHandler(t *testing.T, st *store.Store, disableAuth bool) ht
 func cryptoPayTestEvent(t *testing.T, orderID, updateType, status, currencyType, asset, amount string) []byte {
 	t.Helper()
 	update := map[string]any{
-		"update_id":   123,
-		"update_type": updateType,
+		"update_id":    123,
+		"update_type":  updateType,
 		"request_date": "2026-12-01T12:00:00Z",
 		"payload": map[string]any{
 			"invoice_id":    880055535,
