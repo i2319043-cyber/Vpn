@@ -14,6 +14,10 @@ bin/
 # Self-hosted APK distribution (signed binaries never go into git)
 downloads/*.apk
 
+# Local secrets and environment configuration
+.env
+.env.*
+
 # Runtime data
 data/*.json
 data/*.db

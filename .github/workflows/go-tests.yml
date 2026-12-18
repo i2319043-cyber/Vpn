@@ -1,0 +1,52 @@
+name: Go tests
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go-tests:
+    name: Format and test Go code
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check gofmt on changed Go files
+        shell: bash
+        run: |
+          files=(
+            cmd/telegram-bot/main.go
+            cmd/telegram-bot/cryptopay_test.go
+            internal/api/billing_qr.go
+            internal/api/server.go
+            internal/api/cryptopay_webhook.go
+            internal/api/cryptopay_webhook_test.go
+            internal/store/billing.go
+            internal/store/billing_order_test.go
+            internal/store/billing_types.go
+            internal/store/store.go
+          )
+          unformatted="$(gofmt -l "${files[@]}")"
+          if [[ -n "${unformatted}" ]]; then
+            printf 'These Go files need gofmt:\n%s\n' "${unformatted}" >&2
+            exit 1
+          fi
+
+      - name: Run all Go tests
+        run: go test ./...

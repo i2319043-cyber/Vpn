@@ -171,7 +171,7 @@ func (s *Store) ActivateTelegramTrial(telegramID int64, username string, display
 	return &cpPeer, &cpOrd, nil
 }
 
-// CreatePaymentOrder creates a pending payment invoice (YooKassa, CryptoBot, or Telegram Stars).
+// CreatePaymentOrder creates a pending payment order (YooKassa, Crypto Pay, or Telegram Stars).
 func (s *Store) CreatePaymentOrder(telegramID int64, username string, displayName string, planID string, provider string) (*PaymentOrder, error) {
 	plan, ok := s.GetTariffPlan(planID)
 	if !ok || plan.IsTrial {
@@ -256,6 +256,50 @@ func (s *Store) CreatePaymentOrder(telegramID int64, username string, displayNam
 	return &cp, nil
 }
 
+// GetPaymentOrder returns a copy of an order by ID.
+func (s *Store) GetPaymentOrder(orderID string) (*PaymentOrder, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ord, ok := s.orders[orderID]
+	if !ok {
+		return nil, ErrOrderNotFound
+	}
+	cp := *ord
+	return &cp, nil
+}
+
+// CancelPaymentOrder cancels an invoice that failed to be created. Repeated cancellation is safe;
+// a paid order cannot be canceled.
+func (s *Store) CancelPaymentOrder(orderID string) (*PaymentOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	ord, ok := s.orders[orderID]
+	if !ok {
+		return nil, ErrOrderNotFound
+	}
+	if ord.Status == "paid" {
+		return nil, ErrOrderNotPending
+	}
+	if ord.Status == "canceled" {
+		cp := *ord
+		return &cp, nil
+	}
+	if ord.Status != "pending" {
+		return nil, ErrOrderNotPending
+	}
+
+	previousStatus := ord.Status
+	ord.Status = "canceled"
+	if err := s.saveLocked(); err != nil {
+		ord.Status = previousStatus
+		s.dirty = true
+		return nil, err
+	}
+	cp := *ord
+	return &cp, nil
+}
+
 // CompletePaymentOrder marks an invoice as paid and extends/activates the user's VPN subscription.
 // Idempotent: calling twice on an already paid order returns the peer and order without double-crediting.
 func (s *Store) CompletePaymentOrder(orderID string) (*Peer, *PaymentOrder, error) {
@@ -274,12 +318,17 @@ func (s *Store) CompletePaymentOrder(orderID string) (*Peer, *PaymentOrder, erro
 		cpP, cpO := *p, *ord
 		return &cpP, &cpO, nil
 	}
+	if ord.Status != "pending" {
+		return nil, nil, ErrOrderNotPending
+	}
 
 	plan, found := s.findTariffPlanLocked(ord.PlanID)
 	if !found {
 		return nil, nil, errors.New("plan definition missing")
 	}
 
+	previousPeer := *p
+	previousOrder := *ord
 	now := time.Now().UTC()
 	baseTime := now
 	if p.ExpiresAt != nil && p.ExpiresAt.After(now) {
@@ -305,6 +354,9 @@ func (s *Store) CompletePaymentOrder(orderID string) (*Peer, *PaymentOrder, erro
 	ord.SubscriptionToken = p.SubscriptionToken
 
 	if err := s.saveLocked(); err != nil {
+		*p = previousPeer
+		*ord = previousOrder
+		s.dirty = true
 		return nil, nil, err
 	}
 	cpP, cpO := *p, *ord

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -137,6 +138,12 @@ func (b *BotService) keyDelivery(subToken string) (string, [][]inlineButton) {
 }
 
 func main() {
+	cryptoPayAPIToken := strings.TrimSpace(os.Getenv("CRYPTO_PAY_API_TOKEN"))
+	if cryptoPayAPIToken == "" {
+		// Keep reading the legacy bot-only variable; production webhook verification still
+		// requires CRYPTO_PAY_API_TOKEN in the Control Plane's separate server environment.
+		cryptoPayAPIToken = strings.TrimSpace(os.Getenv("CRYPTOBOT_API_TOKEN"))
+	}
 	var (
 		botToken       = flag.String("bot-token", os.Getenv("TELEGRAM_BOT_TOKEN"), "Telegram Bot Token from @BotFather")
 		controlURL     = flag.String("control-url", "http://127.0.0.1:8080", "AstraVPN Control Plane base URL")
@@ -145,7 +152,7 @@ func main() {
 		apkDownloadURL = flag.String("apk-url", os.Getenv("ASTRAVPN_APK_URL"), "Direct link to download AstraVPN Android APK (defaults to <public-url>/download/AstraVPN.apk)")
 		yooShopID      = flag.String("yookassa-shop-id", os.Getenv("YOOKASSA_SHOP_ID"), "YooKassa Shop ID for real RUB checkout links")
 		yooSecret      = flag.String("yookassa-secret", os.Getenv("YOOKASSA_SECRET_KEY"), "YooKassa Secret Key")
-		cryptoToken    = flag.String("cryptobot-token", os.Getenv("CRYPTOBOT_API_TOKEN"), "CryptoBot (@CryptoBot) API Token for real USDT invoices")
+		cryptoToken    = flag.String("cryptobot-token", cryptoPayAPIToken, "Crypto Pay API token for real USDT invoices")
 	)
 	flag.Parse()
 
@@ -262,6 +269,29 @@ func (b *BotService) cpRequest(method, path string, body any) ([]byte, int, erro
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(resp.Body)
 	return out, resp.StatusCode, nil
+}
+
+func (b *BotService) cancelPaymentOrder(orderID string) error {
+	_, code, err := b.cpRequest(http.MethodPost, "/api/billing/v1/orders/"+orderID+"/cancel", nil)
+	if err != nil {
+		return err
+	}
+	if code != http.StatusOK {
+		return fmt.Errorf("cancel order returned HTTP %d", code)
+	}
+	return nil
+}
+
+func (b *BotService) notifyInvoiceFailure(chatID int64, orderID, provider string, invoiceErr error, keyboard [][]inlineButton) {
+	if invoiceErr != nil {
+		log.Printf("Could not create %s invoice for order %s: %v", provider, orderID, invoiceErr)
+	}
+	if err := b.cancelPaymentOrder(orderID); err != nil {
+		log.Printf("Could not cancel failed %s order %s: %v", provider, orderID, err)
+		b.sendMessage(chatID, "⚠️ Не удалось получить платёжный счёт и автоматически закрыть заказ. Оплата не подтверждена; не оплачивайте повторно, если видите списание, обратитесь в поддержку.", keyboard)
+		return
+	}
+	b.sendMessage(chatID, "⚠️ Не удалось создать платёжный счёт. Оплата не начата, заказ отменён. Попробуйте позже.", keyboard)
 }
 
 func (b *BotService) getUpdates(offset int64) ([]tgUpdate, error) {
@@ -394,14 +424,15 @@ func (b *BotService) createYooKassaPayment(orderID, planName string, amountRUB f
 }
 
 // createCryptoBotInvoice calls the real @CryptoBot Crypto Pay API (`POST https://pay.crypt.bot/api/createInvoice`)
-// when CRYPTOBOT_API_TOKEN is configured.
+// when the server-side Crypto Pay API token is configured.
 func (b *BotService) createCryptoBotInvoice(orderID, planName string, amountUSDT float64) (string, error) {
-	if b.cryptobotToken == "" {
-		return "", nil
+	if strings.TrimSpace(b.cryptobotToken) == "" {
+		return "", fmt.Errorf("Crypto Pay API token is not configured")
 	}
 	bodyMap := map[string]any{
-		"asset":       "USDT",
-		"amount":      fmt.Sprintf("%.2f", amountUSDT),
+		"currency_type": "crypto",
+		"asset":         "USDT",
+		"amount":        fmt.Sprintf("%.2f", amountUSDT),
 		"description": fmt.Sprintf("AstraVPN — %s", planName),
 		"payload":     orderID,
 	}
@@ -418,6 +449,9 @@ func (b *BotService) createCryptoBotInvoice(orderID, planName string, amountUSDT
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return "", fmt.Errorf("Crypto Pay createInvoice returned HTTP %d", resp.StatusCode)
+	}
 	var parsed struct {
 		OK     bool `json:"ok"`
 		Result struct {
@@ -425,13 +459,24 @@ func (b *BotService) createCryptoBotInvoice(orderID, planName string, amountUSDT
 			PayURL        string `json:"pay_url"`
 		} `json:"result"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil || !parsed.OK {
-		return "", fmt.Errorf("cryptobot invoice failed")
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return "", fmt.Errorf("decode Crypto Pay invoice response: %w", err)
 	}
-	if parsed.Result.BotInvoiceURL != "" {
-		return parsed.Result.BotInvoiceURL, nil
+	if !parsed.OK {
+		return "", fmt.Errorf("Crypto Pay rejected invoice creation")
 	}
-	return parsed.Result.PayURL, nil
+	invoiceURL := strings.TrimSpace(parsed.Result.BotInvoiceURL)
+	if invoiceURL == "" {
+		invoiceURL = strings.TrimSpace(parsed.Result.PayURL)
+	}
+	if invoiceURL == "" {
+		return "", fmt.Errorf("Crypto Pay created no payment URL")
+	}
+	parsedURL, err := url.ParseRequestURI(invoiceURL)
+	if err != nil || parsedURL.Scheme != "https" || parsedURL.Host == "" {
+		return "", fmt.Errorf("Crypto Pay returned an invalid payment URL")
+	}
+	return invoiceURL, nil
 }
 
 func (b *BotService) answerCallback(cbID, notice string) {
@@ -604,9 +649,16 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 		}
 		var paidRes struct {
 			SubscriptionToken string `json:"subscription_token"`
+			Peer              struct {
+				SubscriptionToken string `json:"subscription_token"`
+			} `json:"peer"`
 		}
 		_ = json.Unmarshal(raw, &paidRes)
-		keyText, keyKb := b.keyDelivery(paidRes.SubscriptionToken)
+		subscriptionToken := paidRes.SubscriptionToken
+		if subscriptionToken == "" {
+			subscriptionToken = paidRes.Peer.SubscriptionToken
+		}
+		keyText, keyKb := b.keyDelivery(subscriptionToken)
 		msg := "🎉 <b>Оплата звёздами Telegram прошла успешно!</b>\n\n" +
 			"Ваша подписка активирована/продлена.\n" + keyText
 		b.sendMessage(chatID, msg, keyKb)
@@ -761,6 +813,11 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 				return
 			}
 			planID, provider := parts[1], parts[2]
+			if provider == "cryptobot" && strings.TrimSpace(b.cryptobotToken) == "" {
+				b.answerCallback(cb.ID, "Crypto Pay пока не настроен")
+				b.sendMessage(chatID, "⚠️ Оплата в USDT временно недоступна: Crypto Pay не настроен. Заказ и счёт не созданы — попробуйте позже.", b.mainMenuKeyboard())
+				return
+			}
 			b.answerCallback(cb.ID, "Формируем счёт на оплату...")
 			raw, code, err := b.cpRequest(http.MethodPost, "/api/billing/v1/orders", map[string]any{
 				"telegram_user_id": user.ID,
@@ -788,25 +845,31 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 			// Native Telegram Stars 1-tap invoice!
 			if provider == "tg_stars" {
 				if err := b.sendStarsInvoice(chatID, ord.ID, ord.PlanName, int(ord.Amount)); err != nil {
-					b.sendMessage(chatID, "Ошибка выставления счёта в звёздах Telegram: "+err.Error(), b.mainMenuKeyboard())
+					b.notifyInvoiceFailure(chatID, ord.ID, provider, err, b.mainMenuKeyboard())
 				}
 				return
 			}
 
-			// Real YooKassa or CryptoBot checkout URL if merchant keys are set in .env
+			// An external checkout is not considered ready until the provider returns a usable URL.
 			var payURL string
-			if provider == "yookassa" {
-				payURL, _ = b.createYooKassaPayment(ord.ID, ord.PlanName, ord.Amount)
-			} else if provider == "cryptobot" {
-				payURL, _ = b.createCryptoBotInvoice(ord.ID, ord.PlanName, ord.Amount)
+			var invoiceErr error
+			switch provider {
+			case "yookassa":
+				payURL, invoiceErr = b.createYooKassaPayment(ord.ID, ord.PlanName, ord.Amount)
+			case "cryptobot":
+				payURL, invoiceErr = b.createCryptoBotInvoice(ord.ID, ord.PlanName, ord.Amount)
+			default:
+				invoiceErr = fmt.Errorf("unsupported payment provider")
+			}
+			if invoiceErr != nil || strings.TrimSpace(payURL) == "" {
+				b.notifyInvoiceFailure(chatID, ord.ID, provider, invoiceErr, b.mainMenuKeyboard())
+				return
 			}
 
 			kb := b.mainMenuKeyboard()
-			if payURL != "" {
-				kb = append([][]inlineButton{
-					{{Text: fmt.Sprintf("💳 Перейти к оплате (%.2f %s)", ord.Amount, ord.Currency), URL: payURL}},
-				}, kb...)
-			}
+			kb = append([][]inlineButton{
+				{{Text: fmt.Sprintf("💳 Перейти к оплате (%.2f %s)", ord.Amount, ord.Currency), URL: payURL}},
+			}, kb...)
 
 			msg := fmt.Sprintf(
 				"💳 <b>Счёт сформирован</b>\n\n"+

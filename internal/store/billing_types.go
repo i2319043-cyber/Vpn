@@ -123,7 +123,7 @@ type TariffPlan struct {
 	IsTrial        bool    `json:"is_trial"`
 }
 
-// PaymentOrder tracks an invoice/payment from Telegram Bot, YooKassa, CryptoBot, or Telegram Stars.
+// PaymentOrder tracks an invoice/payment from Telegram Bot, YooKassa, Crypto Pay, or Telegram Stars.
 type PaymentOrder struct {
 	ID                string     `json:"id"`
 	TelegramUserID    int64      `json:"telegram_user_id"`

@@ -601,9 +601,19 @@
           ${ordersCache
             .map((o) => {
               const paid = o.status === "paid";
+              const canceled = o.status === "canceled";
               const chip = paid
                 ? `<span class="status-chip chip-online">✓ Оплачен</span>`
-                : `<span class="status-chip chip-idle">Ожидает оплаты</span>`;
+                : canceled
+                  ? `<span class="status-chip chip-blocked">Отменён</span>`
+                  : `<span class="status-chip chip-idle">Ожидает оплаты</span>`;
+              const paymentAction = paid
+                ? `<span class="muted">Подписка продлена</span>`
+                : canceled
+                  ? `<span class="muted">Счёт не активен</span>`
+                  : o.provider === "cryptobot"
+                    ? `<span class="muted">Подтверждается подписанным вебхуком Crypto Pay</span>`
+                    : `<button class="btn btn-primary btn-sm" data-pay-order="${escapeHTML(o.id)}" data-provider="${escapeHTML(o.provider)}">Провести вебхук оплаты</button>`;
               return `
                 <tr>
                   <td><code>${escapeHTML(o.id)}</code></td>
@@ -611,13 +621,7 @@
                   <td><strong>${escapeHTML(o.plan_name)}</strong> (+${o.days} дн.)</td>
                   <td>${o.amount} ${escapeHTML(o.currency)} · <code>${escapeHTML(o.provider)}</code></td>
                   <td>${chip}</td>
-                  <td>
-                    ${
-                      paid
-                        ? `<span class="muted">Подписка продлена</span>`
-                        : `<button class="btn btn-primary btn-sm" data-pay-order="${escapeHTML(o.id)}" data-provider="${escapeHTML(o.provider)}">Провести вебхук оплаты</button>`
-                    }
-                  </td>
+                  <td>${paymentAction}</td>
                 </tr>`;
             })
             .join("")}
@@ -684,8 +688,8 @@
         }),
       });
       $("sim-bot-output").innerHTML = `<div class="diag-step">
-        <strong>💳 Счёт <code>${escapeHTML(res.order.id)}</code> выставлен (${res.order.amount} ${res.order.currency})</strong>
-        <div class="muted" style="margin-top:4px;">Нажмите «Провести вебхук оплаты» в таблице ниже, чтобы протестировать автопродление.</div>
+        <strong>🧪 Тестовый заказ <code>${escapeHTML(res.order.id)}</code> создан (${res.order.amount} ${res.order.currency})</strong>
+        <div class="muted" style="margin-top:4px;">Нажмите «Провести вебхук оплаты» в таблице ниже, чтобы симулировать тестовый RUB-платёж.</div>
       </div>`;
       await refreshAll();
     } catch (err) {
@@ -696,10 +700,6 @@
   if ($("sim-order-rub-btn")) {
     $("sim-order-rub-btn").addEventListener("click", () => createSimulatedOrder("pro_30d", "yookassa"));
   }
-  if ($("sim-order-usdt-btn")) {
-    $("sim-order-usdt-btn").addEventListener("click", () => createSimulatedOrder("pro_30d", "cryptobot"));
-  }
-
   async function loadSettings() {
     try {
       const st = await api("/api/settings");
