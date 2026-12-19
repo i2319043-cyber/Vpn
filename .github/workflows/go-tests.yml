@@ -59,4 +59,17 @@ jobs:
 
       - name: Run all Go tests
         if: always()
-        run: go test ./...
+        shell: bash
+        run: |
+          set +e
+          go test ./... > /tmp/go-test-output.txt 2>&1
+          status=$?
+          cat /tmp/go-test-output.txt
+          if [[ $status -ne 0 ]]; then
+            output="$(tail -n 80 /tmp/go-test-output.txt)"
+            output="${output//'%'/'%25'}"
+            output="${output//$'\r'/'%0D'}"
+            output="${output//$'\n'/'%0A'}"
+            echo "::error title=Go test failure::${output}"
+          fi
+          exit "$status"
