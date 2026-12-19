@@ -80,11 +80,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/billing/v1/plans", s.handleBillingPlans)
 	mux.HandleFunc("GET /api/billing/pricing", s.requireAuth(s.handleGetBillingPricing))
 	mux.HandleFunc("PUT /api/billing/pricing", s.requireAuth(s.handleUpdateBillingPricing))
+	mux.HandleFunc("GET /api/billing/v1/bank-transfer", s.requireAuth(s.handleGetBankTransferSettings))
+	mux.HandleFunc("PUT /api/billing/v1/bank-transfer", s.requireAuth(s.handleUpdateBankTransferSettings))
 	mux.HandleFunc("GET /api/billing/v1/user", s.requireAuth(s.handleBotUserStatus))
 	mux.HandleFunc("POST /api/billing/v1/trial", s.requireAuth(s.handleBotActivateTrial))
 	mux.HandleFunc("POST /api/billing/v1/promo/redeem", s.requireAuth(s.handleBotRedeemPromo))
 	mux.HandleFunc("POST /api/billing/v1/orders", s.requireAuth(s.handleBotCreateOrder))
 	mux.HandleFunc("POST /api/billing/v1/orders/{id}/cancel", s.requireAuth(s.handleBotCancelOrder))
+	mux.HandleFunc("POST /api/billing/v1/orders/{id}/transfer-submitted", s.requireAuth(s.handleBotReportBankTransfer))
 	mux.HandleFunc("POST /api/billing/v1/webhook/{provider}", s.handlePaymentWebhook)
 
 	// 4. Admin Authentication endpoints
@@ -95,6 +98,7 @@ func (s *Server) Handler() http.Handler {
 	// 5. Protected Admin Panel API endpoints
 	mux.HandleFunc("GET /api/overview", s.requireAuth(s.handleOverview))
 	mux.HandleFunc("GET /api/orders", s.requireAuth(s.handleAdminListOrders))
+	mux.HandleFunc("POST /api/orders/{id}/bank-transfer/approve", s.requireAuth(s.handleAdminApproveBankTransfer))
 	mux.HandleFunc("GET /api/promos", s.requireAuth(s.handleListPromos))
 	mux.HandleFunc("POST /api/promos", s.requireAuth(s.handleCreatePromo))
 	mux.HandleFunc("DELETE /api/promos/{id}", s.requireAuth(s.handleDeletePromo))

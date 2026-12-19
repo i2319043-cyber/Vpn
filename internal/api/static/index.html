@@ -267,8 +267,78 @@
 
         <div class="card">
           <div class="card-header">
+            <div>
+              <h3>Банковский перевод с ручной проверкой</h3>
+              <p class="muted">Заполните только реквизиты своего счёта и точные цены. Метод выключен, пока вы его не включите; страна, валюта, суммы и QR не подставляются автоматически.</p>
+            </div>
+            <span id="bank-transfer-state" class="status-chip chip-idle">Выключен</span>
+          </div>
+          <form id="bank-transfer-form" class="form-grid">
+            <div class="checkbox-row">
+              <input id="bt-enabled" type="checkbox" />
+              <label for="bt-enabled">Показывать банковский перевод в Telegram-боте после сохранения всех полей</label>
+            </div>
+            <div class="form-row-2">
+              <div>
+                <label class="field-label" for="bt-country">Страна банка / счёта</label>
+                <input id="bt-country" type="text" maxlength="100" placeholder="Укажите фактическую страну" />
+              </div>
+              <div>
+                <label class="field-label" for="bt-currency">Валюта (код ISO 4217)</label>
+                <input id="bt-currency" type="text" maxlength="3" placeholder="Введите код валюты" />
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div>
+                <label class="field-label" for="bt-bank-name">Банк (необязательно, если указан в QR)</label>
+                <input id="bt-bank-name" type="text" maxlength="1024" />
+              </div>
+              <div>
+                <label class="field-label" for="bt-recipient">Получатель платежа (необязательно, если указан в QR)</label>
+                <input id="bt-recipient" type="text" maxlength="1024" />
+              </div>
+            </div>
+            <div>
+              <label class="field-label" for="bt-account-details">Реквизиты для перевода (необязательно, если задан QR-код)</label>
+              <textarea id="bt-account-details" rows="3" maxlength="1024" placeholder="IBAN / номер счёта / другое — ровно по данным вашего банка"></textarea>
+            </div>
+            <div>
+              <label class="field-label" for="bt-instructions">Инструкция покупателю (необязательно)</label>
+              <textarea id="bt-instructions" rows="2" maxlength="1024" placeholder="Например, что указать в назначении перевода"></textarea>
+            </div>
+            <div>
+              <label class="field-label" for="bt-qr-payload">Данные QR-кода (необязательно)</label>
+              <textarea id="bt-qr-payload" rows="2" maxlength="4096" placeholder="Вставьте точный payload / текст для QR, предоставленный вашим банком"></textarea>
+              <p class="muted">Из этих данных бот сформирует изображение QR. Не используйте непроверенный или чужой платёжный QR.</p>
+            </div>
+            <div class="form-row-2">
+              <div>
+                <label class="field-label" for="bt-price-30d">Цена: 1 месяц</label>
+                <input id="bt-price-30d" type="number" min="0" step="any" placeholder="Сумма в выбранной валюте" />
+              </div>
+              <div>
+                <label class="field-label" for="bt-price-90d">Цена: 3 месяца</label>
+                <input id="bt-price-90d" type="number" min="0" step="any" placeholder="Сумма в выбранной валюте" />
+              </div>
+            </div>
+            <div>
+              <label class="field-label" for="bt-price-365d">Цена: 1 год</label>
+              <input id="bt-price-365d" type="number" min="0" step="any" placeholder="Сумма в выбранной валюте" />
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">Сохранить настройки перевода</button>
+              <span id="bank-transfer-saved-msg" class="save-toast hidden">Сохранено</span>
+            </div>
+          </form>
+          <p class="muted">Кнопка «Я перевёл» сразу выдаёт доступ по тарифу, но платёж остаётся на проверке. Если деньги не поступили, заблокируйте аккаунт вручную в истории заказов.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
             <h3>История заказов и платежей</h3>
-            <span id="billing-revenue-label" class="muted">Выручка: 0 ₽</span>
+            <span id="billing-revenue-label" class="muted">Выручка (RUB-эквивалент): 0 ₽</span>
+            <span class="muted">Банковские переводы в другой валюте без конвертации в сумму не включаются.</span>
+            <span id="billing-review-count" class="status-chip chip-idle hidden"></span>
           </div>
           <div id="orders-table-wrap" class="table-wrap"></div>
         </div>

@@ -35,6 +35,40 @@ func (s *Store) GetTariffPlans() []TariffPlan {
 	return s.GetBillingPricing().TariffPlans()
 }
 
+// GetBankTransferSettings returns the operator-configured manual transfer method.
+func (s *Store) GetBankTransferSettings() BankTransferSettings {
+	s.mu.RLock()
+	settings := s.settings.BankTransfer.Clone()
+	s.mu.RUnlock()
+	return settings
+}
+
+// UpdateBankTransferSettings saves bank details and pricing only after validating the full config
+// when the method is enabled. All fields are operator-supplied; no country, currency, or account
+// details are inferred by the server.
+func (s *Store) UpdateBankTransferSettings(settings BankTransferSettings) error {
+	settings.Country = strings.TrimSpace(settings.Country)
+	settings.Currency = strings.ToUpper(strings.TrimSpace(settings.Currency))
+	settings.BankName = strings.TrimSpace(settings.BankName)
+	settings.Recipient = strings.TrimSpace(settings.Recipient)
+	settings.AccountDetails = strings.TrimSpace(settings.AccountDetails)
+	settings.Instructions = strings.TrimSpace(settings.Instructions)
+	settings = settings.Clone()
+	if err := settings.Validate(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.settings.BankTransfer
+	s.settings.BankTransfer = settings
+	if err := s.saveLocked(); err != nil {
+		s.settings.BankTransfer = previous
+		return err
+	}
+	return nil
+}
+
 func (s *Store) GetTariffPlan(planID string) (TariffPlan, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -129,7 +163,7 @@ func (s *Store) ActivateTelegramTrial(telegramID int64, username string, display
 	p.TelegramUserID = telegramID
 	p.TelegramUsername = strings.TrimPrefix(username, "@")
 	p.TrialUsed = true
-	p.Enabled = true
+	p.Enabled = !p.ManuallyBlocked
 	p.PlanID = trialPlan.ID
 	p.PlanName = trialPlan.Name
 	p.PlanIsTrial = true
@@ -167,21 +201,55 @@ func (s *Store) ActivateTelegramTrial(telegramID int64, username string, display
 	}
 
 	cpPeer := *p
-	cpOrd := *order
-	return &cpPeer, &cpOrd, nil
+	return &cpPeer, clonePaymentOrder(order), nil
 }
 
-// CreatePaymentOrder creates a pending payment order (YooKassa, Crypto Pay, or Telegram Stars).
+// CreatePaymentOrder creates a pending order for an automatic gateway or a configured bank transfer.
 func (s *Store) CreatePaymentOrder(telegramID int64, username string, displayName string, planID string, provider string) (*PaymentOrder, error) {
-	plan, ok := s.GetTariffPlan(planID)
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	s.mu.RLock()
+	plan, ok := s.findTariffPlanLocked(planID)
+	bankTransfer := s.settings.BankTransfer.Clone()
+	existing, exists := s.byTelegramID[telegramID]
+	s.mu.RUnlock()
 	if !ok || plan.IsTrial {
 		return nil, errors.New("некорректный платный тариф")
 	}
 
+	amount := float64(plan.PriceRUB)
+	currency := "RUB"
+	var bankDetails *BankTransferPaymentDetails
+	switch provider {
+	case "cryptobot":
+		amount = plan.PriceUSDT
+		currency = "USDT"
+	case "tg_stars":
+		amount = float64(plan.PriceStars)
+		currency = "XTR"
+	case "bank_transfer":
+		if !bankTransfer.Enabled || bankTransfer.Validate() != nil {
+			return nil, ErrBankTransferUnavailable
+		}
+		var found bool
+		amount, found = bankTransfer.Prices[plan.ID]
+		if !found || amount <= 0 {
+			return nil, ErrBankTransferUnavailable
+		}
+		currency = bankTransfer.Currency
+		bankDetails = &BankTransferPaymentDetails{
+			Country:        bankTransfer.Country,
+			Currency:       bankTransfer.Currency,
+			BankName:       bankTransfer.BankName,
+			Recipient:      bankTransfer.Recipient,
+			AccountDetails: bankTransfer.AccountDetails,
+			Instructions:   bankTransfer.Instructions,
+			QRPayload:      bankTransfer.QRPayload,
+		}
+	default:
+		provider = "yookassa"
+	}
+
 	// Ensure peer record exists for this Telegram user (inactive until paid if brand-new)
-	s.mu.RLock()
-	existing, exists := s.byTelegramID[telegramID]
-	s.mu.RUnlock()
 
 	if !exists {
 		name := strings.TrimSpace(displayName)
@@ -204,26 +272,13 @@ func (s *Store) CreatePaymentOrder(telegramID int64, username string, displayNam
 		if p, ok := s.peers[created.ID]; ok {
 			p.TelegramUserID = telegramID
 			p.TelegramUsername = strings.TrimPrefix(username, "@")
-			p.Enabled = false // Activated automatically once webhook confirms payment
+			p.Enabled = false // Activated only after a payment gateway or an administrator confirms payment
 			s.rebuildIndexesLocked()
 			_ = s.saveLocked()
 			cp := *p
 			existing = &cp
 		}
 		s.mu.Unlock()
-	}
-
-	amount := float64(plan.PriceRUB)
-	currency := "RUB"
-	switch provider {
-	case "cryptobot":
-		amount = plan.PriceUSDT
-		currency = "USDT"
-	case "tg_stars":
-		amount = float64(plan.PriceStars)
-		currency = "XTR"
-	default:
-		provider = "yookassa"
 	}
 
 	s.mu.Lock()
@@ -247,13 +302,37 @@ func (s *Store) CreatePaymentOrder(telegramID int64, username string, displayNam
 		Days:              plan.Days,
 		Status:            "pending",
 		CreatedAt:         time.Now().UTC(),
+		BankTransfer:      bankDetails,
 	}
 	s.orders[order.ID] = order
 	if err := s.saveLocked(); err != nil {
 		return nil, err
 	}
+	return clonePaymentOrder(order), nil
+}
+
+func clonePaymentOrder(order *PaymentOrder) *PaymentOrder {
+	if order == nil {
+		return nil
+	}
 	cp := *order
-	return &cp, nil
+	if order.TransferReportedAt != nil {
+		t := *order.TransferReportedAt
+		cp.TransferReportedAt = &t
+	}
+	if order.AccessGrantedAt != nil {
+		t := *order.AccessGrantedAt
+		cp.AccessGrantedAt = &t
+	}
+	if order.PaidAt != nil {
+		t := *order.PaidAt
+		cp.PaidAt = &t
+	}
+	if order.BankTransfer != nil {
+		details := *order.BankTransfer
+		cp.BankTransfer = &details
+	}
+	return &cp
 }
 
 // GetPaymentOrder returns a copy of an order by ID.
@@ -264,8 +343,7 @@ func (s *Store) GetPaymentOrder(orderID string) (*PaymentOrder, error) {
 	if !ok {
 		return nil, ErrOrderNotFound
 	}
-	cp := *ord
-	return &cp, nil
+	return clonePaymentOrder(ord), nil
 }
 
 // CancelPaymentOrder cancels an invoice that failed to be created. Repeated cancellation is safe;
@@ -282,8 +360,7 @@ func (s *Store) CancelPaymentOrder(orderID string) (*PaymentOrder, error) {
 		return nil, ErrOrderNotPending
 	}
 	if ord.Status == "canceled" {
-		cp := *ord
-		return &cp, nil
+		return clonePaymentOrder(ord), nil
 	}
 	if ord.Status != "pending" {
 		return nil, ErrOrderNotPending
@@ -296,16 +373,121 @@ func (s *Store) CancelPaymentOrder(orderID string) (*PaymentOrder, error) {
 		s.dirty = true
 		return nil, err
 	}
-	cp := *ord
-	return &cp, nil
+	return clonePaymentOrder(ord), nil
 }
 
-// CompletePaymentOrder marks an invoice as paid and extends/activates the user's VPN subscription.
-// Idempotent: calling twice on an already paid order returns the peer and order without double-crediting.
-func (s *Store) CompletePaymentOrder(orderID string) (*Peer, *PaymentOrder, error) {
+// ReportBankTransferPayment grants access on the customer’s claim, without marking payment as received.
+// Repeated taps are idempotent; only one unverified bank transfer per user may grant access.
+func (s *Store) ReportBankTransferPayment(orderID string, telegramID int64) (*PaymentOrder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	ord, ok := s.orders[orderID]
+	if !ok {
+		return nil, ErrOrderNotFound
+	}
+	if ord.Provider != "bank_transfer" {
+		return nil, ErrOrderProviderMismatch
+	}
+	if telegramID == 0 || ord.TelegramUserID != telegramID {
+		return nil, ErrOrderNotOwned
+	}
+	p, ok := s.peers[ord.PeerID]
+	if !ok {
+		return nil, ErrPeerNotFound
+	}
+	if ord.Status == "awaiting_review" && ord.AccessGrantedAt != nil {
+		if !p.Enabled || p.ManuallyBlocked {
+			return nil, errors.New("Аккаунт заблокирован. Обратитесь в поддержку.")
+		}
+		return clonePaymentOrder(ord), nil
+	}
+	if ord.Status != "pending" && ord.Status != "awaiting_review" {
+		return nil, ErrOrderNotPending
+	}
+	// Do not allow new claims to bypass an unresolved review or a manually disabled account.
+	for _, other := range s.orders {
+		if other.ID != ord.ID && other.TelegramUserID == telegramID && other.Provider == "bank_transfer" && other.Status == "awaiting_review" {
+			return nil, errors.New("Предыдущий банковский перевод ещё проверяется. Обратитесь в поддержку.")
+		}
+	}
+	if p.ManuallyBlocked || (!p.Enabled && p.ExpiresAt != nil) {
+		return nil, errors.New("Аккаунт заблокирован. Обратитесь в поддержку.")
+	}
+	plan, found := s.findTariffPlanLocked(ord.PlanID)
+	if !found {
+		return nil, errors.New("plan definition missing")
+	}
+	previousPeer, previousOrder := *p, *ord
+	now := time.Now().UTC()
+	grantPaymentPlan(p, plan, ord.Days, now)
+	ord.Status = "awaiting_review"
+	ord.TransferReportedAt = &now
+	ord.AccessGrantedAt = &now
+	ord.SubscriptionToken = p.SubscriptionToken
+	if err := s.saveLocked(); err != nil {
+		*p, *ord = previousPeer, previousOrder
+		s.dirty = true
+		return nil, err
+	}
+	return clonePaymentOrder(ord), nil
+}
+
+// ApproveBankTransferPayment records a verified bank payment without granting the same access twice.
+func (s *Store) ApproveBankTransferPayment(orderID string) (*Peer, *PaymentOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	ord, ok := s.orders[orderID]
+	if !ok {
+		return nil, nil, ErrOrderNotFound
+	}
+	if ord.Provider != "bank_transfer" {
+		return nil, nil, ErrOrderProviderMismatch
+	}
+	if ord.Status == "paid" {
+		p, ok := s.peers[ord.PeerID]
+		if !ok {
+			return nil, nil, ErrPeerNotFound
+		}
+		cp := *p
+		return &cp, clonePaymentOrder(ord), nil
+	}
+	if ord.Status != "awaiting_review" {
+		return nil, nil, ErrOrderNotPending
+	}
+	// Older orders may have entered review before access-on-report was introduced.
+	if ord.AccessGrantedAt == nil {
+		return s.completePaymentOrderLocked(orderID, "awaiting_review")
+	}
+	p, ok := s.peers[ord.PeerID]
+	if !ok {
+		return nil, nil, ErrPeerNotFound
+	}
+	previous := *ord
+	now := time.Now().UTC()
+	ord.Status, ord.PaidAt = "paid", &now
+	if err := s.saveLocked(); err != nil {
+		*ord = previous
+		s.dirty = true
+		return nil, nil, err
+	}
+	cp := *p
+	return &cp, clonePaymentOrder(ord), nil
+}
+
+// CompletePaymentOrder marks an automatically confirmed invoice as paid and extends/activates the
+// user's VPN subscription. Idempotent: a repeated webhook cannot double-credit subscription days.
+func (s *Store) CompletePaymentOrder(orderID string) (*Peer, *PaymentOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ord, ok := s.orders[orderID]; ok && ord.Provider == "bank_transfer" {
+		return nil, nil, ErrOrderProviderMismatch
+	}
+	return s.completePaymentOrderLocked(orderID, "pending")
+}
+
+func (s *Store) completePaymentOrderLocked(orderID string, requiredStatus string) (*Peer, *PaymentOrder, error) {
 	ord, ok := s.orders[orderID]
 	if !ok {
 		return nil, nil, ErrOrderNotFound
@@ -315,10 +497,10 @@ func (s *Store) CompletePaymentOrder(orderID string) (*Peer, *PaymentOrder, erro
 		return nil, nil, ErrPeerNotFound
 	}
 	if ord.Status == "paid" {
-		cpP, cpO := *p, *ord
-		return &cpP, &cpO, nil
+		cpP := *p
+		return &cpP, clonePaymentOrder(ord), nil
 	}
-	if ord.Status != "pending" {
+	if ord.Status != requiredStatus {
 		return nil, nil, ErrOrderNotPending
 	}
 
@@ -330,24 +512,7 @@ func (s *Store) CompletePaymentOrder(orderID string) (*Peer, *PaymentOrder, erro
 	previousPeer := *p
 	previousOrder := *ord
 	now := time.Now().UTC()
-	baseTime := now
-	if p.ExpiresAt != nil && p.ExpiresAt.After(now) {
-		baseTime = *p.ExpiresAt // Stack subscription days on top of remaining active time
-	}
-	newExp := baseTime.Add(time.Duration(plan.Days) * 24 * time.Hour)
-	p.ExpiresAt = &newExp
-	p.TrafficLimitGB = plan.TrafficLimitGB
-	p.Enabled = true
-	p.PlanID = plan.ID
-	p.PlanName = plan.Name
-	p.PlanIsTrial = plan.IsTrial
-	// A paid upgrade starts a clean quota window — the customer should not inherit
-	// the trial's spent gigabytes on the first day of the new plan.
-	if !plan.IsTrial {
-		p.TrafficPeriodStart = &now
-		p.BytesRx = 0
-		p.BytesTx = 0
-	}
+	grantPaymentPlan(p, plan, ord.Days, now)
 
 	ord.Status = "paid"
 	ord.PaidAt = &now
@@ -359,8 +524,25 @@ func (s *Store) CompletePaymentOrder(orderID string) (*Peer, *PaymentOrder, erro
 		s.dirty = true
 		return nil, nil, err
 	}
-	cpP, cpO := *p, *ord
-	return &cpP, &cpO, nil
+	cpP := *p
+	return &cpP, clonePaymentOrder(ord), nil
+}
+
+// grantPaymentPlan applies a single order's subscription entitlement.
+func grantPaymentPlan(p *Peer, plan TariffPlan, days int, now time.Time) {
+	baseTime := now
+	if p.ExpiresAt != nil && p.ExpiresAt.After(now) {
+		baseTime = *p.ExpiresAt
+	}
+	newExp := baseTime.Add(time.Duration(days) * 24 * time.Hour)
+	p.ExpiresAt = &newExp
+	p.TrafficLimitGB = plan.TrafficLimitGB
+	p.Enabled = !p.ManuallyBlocked
+	p.PlanID, p.PlanName, p.PlanIsTrial = plan.ID, plan.Name, plan.IsTrial
+	if !plan.IsTrial {
+		p.TrafficPeriodStart = &now
+		p.BytesRx, p.BytesTx = 0, 0
+	}
 }
 
 // ListOrders returns recent payment orders sorted newest first, plus total revenue summary.
@@ -371,8 +553,7 @@ func (s *Store) ListOrders() ([]*PaymentOrder, float64) {
 	out := make([]*PaymentOrder, 0, len(s.orders))
 	var revenueRUBEquiv float64
 	for _, o := range s.orders {
-		cp := *o
-		out = append(out, &cp)
+		out = append(out, clonePaymentOrder(o))
 		if o.Status == "paid" && o.Provider != "trial" {
 			switch o.Currency {
 			case "RUB":
@@ -539,7 +720,7 @@ func (s *Store) RedeemPromoCode(telegramID int64, username, displayName, rawCode
 		}
 		exp := base.Add(time.Duration(matched.BonusDays) * 24 * time.Hour)
 		p.ExpiresAt = &exp
-		p.Enabled = true
+		p.Enabled = !p.ManuallyBlocked
 	}
 
 	matched.UsedCount++

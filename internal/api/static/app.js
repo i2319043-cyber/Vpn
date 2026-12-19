@@ -150,6 +150,9 @@
       $("login-overlay").classList.add("hidden");
       $("login-password").value = "";
       await refreshAll();
+      await loadSettings();
+      await loadBankTransferSettings();
+      startPolling();
     } catch (err) {
       $("login-error").textContent = err.message;
       $("login-error").classList.remove("hidden");
@@ -577,7 +580,13 @@
   // Billing & Telegram Simulator
   function renderOrdersTable(revRub) {
     if ($("billing-revenue-label")) {
-      $("billing-revenue-label").textContent = `Подтверждённая выручка: ${Math.round(revRub || 0)} ₽`;
+      $("billing-revenue-label").textContent = `Подтверждённая выручка (RUB-эквивалент): ${Math.round(revRub || 0)} ₽`;
+    }
+    const reviewCount = ordersCache.filter((o) => o.provider === "bank_transfer" && o.status === "awaiting_review").length;
+    const reviewBadge = $("billing-review-count");
+    if (reviewBadge) {
+      reviewBadge.textContent = reviewCount ? `Требуют проверки: ${reviewCount}` : "";
+      reviewBadge.classList.toggle("hidden", reviewCount === 0);
     }
     const wrap = $("orders-table-wrap");
     if (!wrap) return;
@@ -594,7 +603,7 @@
             <th>Тариф</th>
             <th>Сумма / Шлюз</th>
             <th>Статус</th>
-            <th>Действие (Симуляция вебхука)</th>
+            <th>Действие / ручная проверка</th>
           </tr>
         </thead>
         <tbody>
@@ -602,18 +611,25 @@
             .map((o) => {
               const paid = o.status === "paid";
               const canceled = o.status === "canceled";
+              const awaitingReview = o.status === "awaiting_review";
               const chip = paid
                 ? `<span class="status-chip chip-online">✓ Оплачен</span>`
                 : canceled
                   ? `<span class="status-chip chip-blocked">Отменён</span>`
-                  : `<span class="status-chip chip-idle">Ожидает оплаты</span>`;
+                  : awaitingReview
+                    ? `<span class="status-chip chip-idle">Ожидает проверки</span>`
+                    : `<span class="status-chip chip-idle">Ожидает оплаты</span>`;
               const paymentAction = paid
-                ? `<span class="muted">Подписка продлена</span>`
+                ? `<span class="muted">Подписка активирована / продлена</span>`
                 : canceled
-                  ? `<span class="muted">Счёт не активен</span>`
-                  : o.provider === "cryptobot"
-                    ? `<span class="muted">Подтверждается подписанным вебхуком Crypto Pay</span>`
-                    : `<button class="btn btn-primary btn-sm" data-pay-order="${escapeHTML(o.id)}" data-provider="${escapeHTML(o.provider)}">Провести вебхук оплаты</button>`;
+                  ? `<span class="muted">Заказ отменён</span>`
+                  : o.provider === "bank_transfer"
+                    ? awaitingReview
+                      ? `<div class="actions-cell"><span class="muted">Доступ выдан; сверьте поступление. При отсутствии оплаты заблокируйте аккаунт.</span><button class="btn btn-primary btn-sm" data-approve-bank-transfer="${escapeHTML(o.id)}">Подтвердить поступление</button><button class="btn btn-sm" data-block-transfer-peer="${escapeHTML(o.peer_id)}">Заблокировать аккаунт</button></div>`
+                      : `<span class="muted">Ожидается перевод пользователя. Нажатие кнопки не означает оплату.</span>`
+                    : o.provider === "cryptobot"
+                      ? `<span class="muted">Подтверждается подписанным вебхуком Crypto Pay</span>`
+                      : `<button class="btn btn-primary btn-sm" data-pay-order="${escapeHTML(o.id)}" data-provider="${escapeHTML(o.provider)}">Провести вебхук оплаты</button>`;
               return `
                 <tr>
                   <td><code>${escapeHTML(o.id)}</code></td>
@@ -646,6 +662,36 @@
           showToast("Оплата зачислена, подписка продлена!");
           await refreshAll();
         } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    wrap.querySelectorAll("button[data-block-transfer-peer]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!window.confirm("Заблокировать аккаунт? Доступ клиента будет отключён. Заказ останется на проверке.")) return;
+        btn.disabled = true;
+        try {
+          await api(`/api/peers/${encodeURIComponent(btn.dataset.blockTransferPeer)}`, { method: "PATCH", body: JSON.stringify({ enabled: false }) });
+          showToast("Аккаунт заблокирован; заказ остаётся на проверке");
+          await refreshAll();
+        } catch (err) { btn.disabled = false; showToast(err.message); }
+      });
+    });
+
+    wrap.querySelectorAll("button[data-approve-bank-transfer]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const verified = window.confirm(
+          "Подтвердите только после личной сверки банковской выписки: вся сумма по заказу действительно поступила на ваш счёт. Заказ будет отмечен оплаченным, повторное продление не произойдёт."
+        );
+        if (!verified) return;
+        btn.disabled = true;
+        try {
+          await api(`/api/orders/${btn.dataset.approveBankTransfer}/bank-transfer/approve`, { method: "POST" });
+          showToast("Перевод подтверждён администратором");
+          await refreshAll();
+        } catch (err) {
+          btn.disabled = false;
           showToast(err.message);
         }
       });
@@ -700,6 +746,66 @@
   if ($("sim-order-rub-btn")) {
     $("sim-order-rub-btn").addEventListener("click", () => createSimulatedOrder("pro_30d", "yookassa"));
   }
+
+  async function loadBankTransferSettings() {
+    try {
+      const data = await api("/api/billing/v1/bank-transfer");
+      const settings = data.bank_transfer || {};
+      $("bt-enabled").checked = !!settings.enabled;
+      $("bt-country").value = settings.country || "";
+      $("bt-currency").value = settings.currency || "";
+      $("bt-bank-name").value = settings.bank_name || "";
+      $("bt-recipient").value = settings.recipient || "";
+      $("bt-account-details").value = settings.account_details || "";
+      $("bt-instructions").value = settings.instructions || "";
+      $("bt-qr-payload").value = settings.qr_payload || "";
+      const prices = settings.prices || {};
+      $("bt-price-30d").value = prices.pro_30d > 0 ? prices.pro_30d : "";
+      $("bt-price-90d").value = prices.pro_90d > 0 ? prices.pro_90d : "";
+      $("bt-price-365d").value = prices.pro_365d > 0 ? prices.pro_365d : "";
+      $("bank-transfer-state").textContent = settings.enabled ? "Включён" : "Выключен";
+      $("bank-transfer-state").classList.toggle("chip-online", !!settings.enabled);
+      $("bank-transfer-state").classList.toggle("chip-idle", !settings.enabled);
+    } catch (err) {
+      showToast(`Не удалось загрузить настройки перевода: ${err.message}`);
+    }
+  }
+
+  $("bank-transfer-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const payload = {
+      enabled: $("bt-enabled").checked,
+      country: $("bt-country").value.trim(),
+      currency: $("bt-currency").value.trim().toUpperCase(),
+      bank_name: $("bt-bank-name").value.trim(),
+      recipient: $("bt-recipient").value.trim(),
+      account_details: $("bt-account-details").value.trim(),
+      instructions: $("bt-instructions").value.trim(),
+      qr_payload: $("bt-qr-payload").value,
+      prices: {},
+    };
+    for (const [planId, fieldId] of [
+      ["pro_30d", "bt-price-30d"],
+      ["pro_90d", "bt-price-90d"],
+      ["pro_365d", "bt-price-365d"],
+    ]) {
+      const amount = $(fieldId).value.trim();
+      if (amount !== "") payload.prices[planId] = Number(amount);
+    }
+    try {
+      await api("/api/billing/v1/bank-transfer", {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      await loadBankTransferSettings();
+      $("bank-transfer-saved-msg").classList.remove("hidden");
+      setTimeout(() => $("bank-transfer-saved-msg").classList.add("hidden"), 2500);
+      showToast(payload.enabled ? "Банковский перевод включён" : "Настройки сохранены, метод выключен");
+    } catch (err) {
+      showToast(`Ошибка: ${err.message}`);
+    }
+  });
+
   async function loadSettings() {
     try {
       const st = await api("/api/settings");
@@ -755,6 +861,18 @@
     renderOrdersTable(overview.total_revenue_rub);
   }
 
+  function startPolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(async () => {
+      if (!$("login-overlay").classList.contains("hidden")) return;
+      try {
+        await refreshAll();
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2000);
+  }
+
   async function boot() {
     try {
       const auth = await api("/api/auth/status");
@@ -767,19 +885,10 @@
       }
       await refreshAll();
       await loadSettings();
+      await loadBankTransferSettings();
+      startPolling();
     } catch {
       $("login-overlay").classList.remove("hidden");
-    }
-
-    if (!pollTimer) {
-      pollTimer = setInterval(async () => {
-        if (!$("login-overlay").classList.contains("hidden")) return;
-        try {
-          await refreshAll();
-        } catch {
-          // ignore transient poll error
-        }
-      }, 2000);
     }
   }
 

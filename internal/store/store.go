@@ -21,14 +21,17 @@ import (
 )
 
 var (
-	ErrPeerNotFound       = errors.New("peer not found")
-	ErrNodeNotFound       = errors.New("vpn node not found")
-	ErrOrderNotFound      = errors.New("payment order not found")
-	ErrOrderNotPending    = errors.New("payment order is not pending")
-	ErrTrialAlreadyUsed   = errors.New("пробный период уже активирован для этого Telegram-аккаунта")
-	ErrDeviceLimitReached = errors.New("превышен лимит устройств на подписку (отвяжите старое устройство в профиле или Telegram-боте)")
-	ErrInvalidSubToken    = errors.New("subscription token not found")
-	ErrSubnetExhausted    = errors.New("VPN IPv4 subnet address pool exhausted")
+	ErrPeerNotFound            = errors.New("peer not found")
+	ErrNodeNotFound            = errors.New("vpn node not found")
+	ErrOrderNotFound           = errors.New("payment order not found")
+	ErrOrderNotPending         = errors.New("payment order is not pending")
+	ErrOrderProviderMismatch   = errors.New("payment order provider does not match")
+	ErrOrderNotOwned           = errors.New("payment order does not belong to this Telegram user")
+	ErrBankTransferUnavailable = errors.New("bank transfer is not configured")
+	ErrTrialAlreadyUsed        = errors.New("пробный период уже активирован для этого Telegram-аккаунта")
+	ErrDeviceLimitReached      = errors.New("превышен лимит устройств на подписку (отвяжите старое устройство в профиле или Telegram-боте)")
+	ErrInvalidSubToken         = errors.New("subscription token not found")
+	ErrSubnetExhausted         = errors.New("VPN IPv4 subnet address pool exhausted")
 )
 
 // VPNNode describes a VPN data-plane server location (local primary node or remote VPS agent).
@@ -78,6 +81,7 @@ type Peer struct {
 	PublicKeyHex      string       `json:"public_key_hex"`
 	PresharedKeyHex   string       `json:"preshared_key_hex"`
 	Enabled           bool         `json:"enabled"`
+	ManuallyBlocked   bool         `json:"manually_blocked,omitempty"`
 	TrafficLimitGB    float64      `json:"traffic_limit_gb"` // 0 = unlimited
 	ExpiresAt         *time.Time   `json:"expires_at,omitempty"`
 	// PlanID / PlanName let the client show a Trial / Pro / Max badge without a second request.
@@ -109,7 +113,7 @@ func (p *Peer) ShortIDBytes() ([8]byte, error) {
 
 // IsAllowed checks whether the peer is enabled, not expired, and within its traffic quota.
 func (p *Peer) IsAllowed() (bool, string) {
-	if !p.Enabled {
+	if !p.Enabled || p.ManuallyBlocked {
 		return false, "peer is disabled"
 	}
 	if p.ExpiresAt != nil && time.Now().After(*p.ExpiresAt) {
@@ -146,12 +150,13 @@ type ServerSettings struct {
 	// WSTunnelPath is the secret, non-guessable URL the WebSocket tunnel hides behind.
 	// A fixed /api/tunnel/ws is a signature: one probe and the path is known. A random path on
 	// a real domain looks like any other application endpoint.
-	WSTunnelPath   string         `json:"ws_tunnel_path,omitempty"`
-	BotRenewURL    string         `json:"bot_renew_url,omitempty"`
-	SupportURL     string         `json:"support_url,omitempty"`
-	PrivacyURL     string         `json:"privacy_url,omitempty"`
-	BillingPricing BillingPricing `json:"billing_pricing,omitempty"`
-	Obfuscation    bool           `json:"obfuscation"`
+	WSTunnelPath   string               `json:"ws_tunnel_path,omitempty"`
+	BotRenewURL    string               `json:"bot_renew_url,omitempty"`
+	SupportURL     string               `json:"support_url,omitempty"`
+	PrivacyURL     string               `json:"privacy_url,omitempty"`
+	BillingPricing BillingPricing       `json:"billing_pricing,omitempty"`
+	BankTransfer   BankTransferSettings `json:"bank_transfer,omitempty"`
+	Obfuscation    bool                 `json:"obfuscation"`
 }
 
 type persistedState struct {
@@ -578,6 +583,7 @@ func (s *Store) GetSettings() ServerSettings {
 	defer s.mu.RUnlock()
 	cp := s.settings
 	cp.DNSServers = append([]string(nil), s.settings.DNSServers...)
+	cp.BankTransfer = s.settings.BankTransfer.Clone()
 	return cp
 }
 
@@ -807,7 +813,7 @@ func (s *Store) AuthenticateNodeAgent(agentToken string, publicKeyHex string, en
 			AssignedIP:      p.AssignedIP,
 			PublicKeyHex:    p.PublicKeyHex,
 			PresharedKeyHex: p.PresharedKeyHex,
-			Enabled:         p.Enabled,
+			Enabled:         p.Enabled && !p.ManuallyBlocked,
 			TrafficLimitGB:  p.TrafficLimitGB,
 			ExpiresAt:       p.ExpiresAt,
 			BytesRx:         p.BytesRx,
@@ -1096,6 +1102,7 @@ func (s *Store) UpdatePeer(id string, req UpdatePeerRequest) (*Peer, error) {
 	}
 	if req.Enabled != nil {
 		p.Enabled = *req.Enabled
+		p.ManuallyBlocked = !*req.Enabled
 	}
 	if req.TrafficLimitGB != nil && *req.TrafficLimitGB >= 0 {
 		p.TrafficLimitGB = *req.TrafficLimitGB
@@ -1126,7 +1133,7 @@ func (s *Store) UpdatePeer(id string, req UpdatePeerRequest) (*Peer, error) {
 		}
 		t := base.Add(time.Duration(*req.ExtendDays) * 24 * time.Hour)
 		p.ExpiresAt = &t
-		p.Enabled = true
+		p.Enabled = !p.ManuallyBlocked
 	}
 
 	if err := s.saveLocked(); err != nil {

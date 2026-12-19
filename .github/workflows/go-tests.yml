@@ -33,12 +33,15 @@ jobs:
           files=(
             cmd/telegram-bot/main.go
             cmd/telegram-bot/cryptopay_test.go
+            cmd/telegram-bot/bank_transfer_test.go
             internal/api/billing_qr.go
+            internal/api/bank_transfer_test.go
             internal/api/server.go
             internal/api/cryptopay_webhook.go
             internal/api/cryptopay_webhook_test.go
             internal/store/billing.go
             internal/store/billing_order_test.go
+            internal/store/bank_transfer_test.go
             internal/store/billing_types.go
             internal/store/store.go
           )
@@ -56,4 +59,17 @@ jobs:
 
       - name: Run all Go tests
         if: always()
-        run: go test ./...
+        shell: bash
+        run: |
+          set +e
+          go test ./... > /tmp/go-test-output.txt 2>&1
+          status=$?
+          cat /tmp/go-test-output.txt
+          if [[ $status -ne 0 ]]; then
+            output="$(tail -n 80 /tmp/go-test-output.txt)"
+            output="${output//'%'/'%25'}"
+            output="${output//$'\r'/'%0D'}"
+            output="${output//$'\n'/'%0A'}"
+            echo "::error title=Go test failure::${output}"
+          fi
+          exit "$status"
