@@ -57,6 +57,7 @@ func TestBankTransferOrderDisplaysConfiguredDetailsAndManualReviewWarning(t *tes
 			http.NotFound(w, r)
 			return
 		}
+		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, `{"order":{"id":"ord_bank_test","plan_name":"Astra Pro — 1 месяц","amount":19.5,"currency":"SEK","provider":"bank_transfer","bank_transfer":{"country":"Testland","currency":"SEK","bank_name":"Example Bank","recipient":"AstraVPN Test Recipient","account_details":"TEST-ACCOUNT-123","instructions":"Use order ID as reference."}}}`)
 	}))
 	defer controlPlane.Close()
