@@ -33,12 +33,15 @@ jobs:
           files=(
             cmd/telegram-bot/main.go
             cmd/telegram-bot/cryptopay_test.go
+            cmd/telegram-bot/bank_transfer_test.go
             internal/api/billing_qr.go
+            internal/api/bank_transfer_test.go
             internal/api/server.go
             internal/api/cryptopay_webhook.go
             internal/api/cryptopay_webhook_test.go
             internal/store/billing.go
             internal/store/billing_order_test.go
+            internal/store/bank_transfer_test.go
             internal/store/billing_types.go
             internal/store/store.go
           )

@@ -82,6 +82,27 @@ func (s *Server) handleUpdateBillingPricing(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (s *Server) handleGetBankTransferSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bank_transfer": s.store.GetBankTransferSettings(),
+	})
+}
+
+func (s *Server) handleUpdateBankTransferSettings(w http.ResponseWriter, r *http.Request) {
+	var settings store.BankTransferSettings
+	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
+	if err := s.store.UpdateBankTransferSettings(settings); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bank_transfer": s.store.GetBankTransferSettings(),
+	})
+}
+
 func (s *Server) handleBotUserStatus(w http.ResponseWriter, r *http.Request) {
 	var tgID int64
 	_, _ = fmt.Sscanf(r.URL.Query().Get("telegram_id"), "%d", &tgID)
@@ -140,7 +161,7 @@ func (s *Server) handleBotCreateOrder(w http.ResponseWriter, r *http.Request) {
 		Username       string `json:"username"`
 		DisplayName    string `json:"display_name"`
 		PlanID         string `json:"plan_id"`
-		Provider       string `json:"provider"` // "yookassa", "cryptobot", "tg_stars"
+		Provider       string `json:"provider"` // "yookassa", "cryptobot", "tg_stars", "bank_transfer"
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
@@ -154,19 +175,24 @@ func (s *Server) handleBotCreateOrder(w http.ResponseWriter, r *http.Request) {
 
 	ord, err := s.store.CreatePaymentOrder(body.TelegramUserID, body.Username, body.DisplayName, body.PlanID, body.Provider)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		status := http.StatusBadRequest
+		if errors.Is(err, store.ErrBankTransferUnavailable) {
+			status = http.StatusServiceUnavailable
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
 
-	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "https"
+	response := map[string]any{"order": ord}
+	if ord.Provider != "bank_transfer" {
+		scheme := "http"
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "https"
+		}
+		// Only automatic payment gateways have a webhook URL; bank transfers are approved in Admin.
+		response["webhook_url"] = fmt.Sprintf("%s://%s/api/billing/v1/webhook/%s", scheme, r.Host, ord.Provider)
 	}
-	// Provide checkout metadata + webhook URL for YooKassa / Crypto Pay / Telegram Stars.
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"order":       ord,
-		"webhook_url": fmt.Sprintf("%s://%s/api/billing/v1/webhook/%s", scheme, r.Host, ord.Provider),
-	})
+	writeJSON(w, http.StatusCreated, response)
 }
 
 func (s *Server) handleBotCancelOrder(w http.ResponseWriter, r *http.Request) {
@@ -180,6 +206,52 @@ func (s *Server) handleBotCancelOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"order": ord})
+}
+
+func (s *Server) handleBotReportBankTransfer(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TelegramUserID int64 `json:"telegram_user_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.TelegramUserID == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "telegram_user_id is required"})
+		return
+	}
+	ord, err := s.store.ReportBankTransferPayment(r.PathValue("id"), body.TelegramUserID)
+	if err != nil {
+		status := http.StatusConflict
+		switch {
+		case errors.Is(err, store.ErrOrderNotFound):
+			status = http.StatusNotFound
+		case errors.Is(err, store.ErrOrderNotOwned):
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	// Access is granted provisionally, but the order remains unpaid until an administrator verifies it.
+	writeJSON(w, http.StatusOK, map[string]any{"order": ord, "ok": true})
+}
+
+func (s *Server) handleAdminApproveBankTransfer(w http.ResponseWriter, r *http.Request) {
+	// Authentication-disabled installations cannot verify an administrator's identity.
+	if s.authOff {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bank-transfer approval requires administrator authentication"})
+		return
+	}
+	peer, ord, err := s.store.ApproveBankTransferPayment(r.PathValue("id"))
+	if err != nil {
+		status := http.StatusConflict
+		if errors.Is(err, store.ErrOrderNotFound) || errors.Is(err, store.ErrPeerNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                 true,
+		"order":              ord,
+		"subscription_token": peer.SubscriptionToken,
+	})
 }
 
 // handlePaymentWebhook processes non-Crypto Pay payment notifications. Crypto Pay has a separate

@@ -7,17 +7,21 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	qrcode "github.com/skip2/go-qrcode"
 )
 
-// Telegram Bot API structures (zero external dependencies, supports Telegram Stars + YooKassa + CryptoBot)
+// Telegram Bot API structures used by the sales bot (Telegram Stars, YooKassa, Crypto Pay, and manual bank transfers).
 type tgUpdateResponse struct {
 	OK     bool       `json:"ok"`
 	Result []tgUpdate `json:"result"`
@@ -86,19 +90,42 @@ type botTariffPlan struct {
 	IsTrial    bool    `json:"is_trial"`
 }
 
+type botBankTransferSettings struct {
+	Enabled        bool               `json:"enabled"`
+	Country        string             `json:"country"`
+	Currency       string             `json:"currency"`
+	BankName       string             `json:"bank_name"`
+	Recipient      string             `json:"recipient"`
+	AccountDetails string             `json:"account_details"`
+	Instructions   string             `json:"instructions"`
+	QRPayload      string             `json:"qr_payload"`
+	Prices         map[string]float64 `json:"prices"`
+}
+
+type botBankTransferOrderDetails struct {
+	Country        string `json:"country"`
+	Currency       string `json:"currency"`
+	BankName       string `json:"bank_name"`
+	Recipient      string `json:"recipient"`
+	AccountDetails string `json:"account_details"`
+	Instructions   string `json:"instructions"`
+	QRPayload      string `json:"qr_payload"`
+}
+
 type BotService struct {
-	botToken        string
-	controlPlaneURL string
-	adminToken      string
-	publicURL       string
-	apkDownloadURL  string
-	yookassaShopID  string
-	yookassaSecret  string
-	cryptobotToken  string
-	botUsername     string
-	httpClient      *http.Client
-	pricingMu       sync.RWMutex
-	tariffPlans     []botTariffPlan
+	botToken             string
+	controlPlaneURL      string
+	adminToken           string
+	publicURL            string
+	apkDownloadURL       string
+	yookassaShopID       string
+	yookassaSecret       string
+	cryptobotToken       string
+	botUsername          string
+	httpClient           *http.Client
+	pricingMu            sync.RWMutex
+	tariffPlans          []botTariffPlan
+	bankTransferSettings botBankTransferSettings
 }
 
 // connectPageURL builds the one-tap activation link that opens the app with the key pre-filled.
@@ -309,10 +336,20 @@ func (b *BotService) getUpdates(offset int64) ([]tgUpdate, error) {
 }
 
 func (b *BotService) sendMessage(chatID int64, text string, keyboard [][]inlineButton) {
+	b.sendMessageWithParseMode(chatID, text, keyboard, "HTML")
+}
+
+func (b *BotService) sendPlainMessage(chatID int64, text string, keyboard [][]inlineButton) {
+	b.sendMessageWithParseMode(chatID, text, keyboard, "")
+}
+
+func (b *BotService) sendMessageWithParseMode(chatID int64, text string, keyboard [][]inlineButton, parseMode string) {
 	payload := map[string]any{
-		"chat_id":    chatID,
-		"text":       text,
-		"parse_mode": "HTML",
+		"chat_id": chatID,
+		"text":    text,
+	}
+	if parseMode != "" {
+		payload["parse_mode"] = parseMode
 	}
 	if len(keyboard) > 0 {
 		payload["reply_markup"] = map[string]any{"inline_keyboard": keyboard}
@@ -356,6 +393,54 @@ func (b *BotService) sendStarsInvoice(chatID int64, orderID, planName string, st
 	_ = json.NewDecoder(resp.Body).Decode(&res)
 	if !res.OK {
 		return fmt.Errorf("sendInvoice: %s", res.Description)
+	}
+	return nil
+}
+
+func (b *BotService) sendBankTransferQR(chatID int64, orderID, payload string) error {
+	pngBytes, err := qrcode.Encode(payload, qrcode.Medium, 320)
+	if err != nil {
+		return fmt.Errorf("encode bank-transfer QR: %w", err)
+	}
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	if err := writer.WriteField("chat_id", fmt.Sprintf("%d", chatID)); err != nil {
+		return err
+	}
+	if err := writer.WriteField("caption", "QR для банковского перевода по заказу "+orderID); err != nil {
+		return err
+	}
+	photo, err := writer.CreateFormFile("photo", "bank-transfer.png")
+	if err != nil {
+		return err
+	}
+	if _, err := photo.Write(pngBytes); err != nil {
+		return err
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+
+	req, err := http.NewRequest(http.MethodPost,
+		fmt.Sprintf("https://api.telegram.org/bot%s/sendPhoto", b.botToken), &form)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var result struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return err
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices || !result.OK {
+		return fmt.Errorf("Telegram sendPhoto failed: %s (HTTP %d)", result.Description, resp.StatusCode)
 	}
 	return nil
 }
@@ -510,6 +595,48 @@ func (b *BotService) currentTariffPlans() []botTariffPlan {
 	return plans
 }
 
+func (b *BotService) currentBankTransferSettings() botBankTransferSettings {
+	b.pricingMu.RLock()
+	settings := b.bankTransferSettings
+	if settings.Prices != nil {
+		prices := make(map[string]float64, len(settings.Prices))
+		for id, amount := range settings.Prices {
+			prices[id] = amount
+		}
+		settings.Prices = prices
+	}
+	b.pricingMu.RUnlock()
+	return settings
+}
+
+func (b *BotService) refreshBankTransferSettings() {
+	raw, code, err := b.cpRequest(http.MethodGet, "/api/billing/v1/bank-transfer", nil)
+	if err != nil || code != http.StatusOK {
+		return
+	}
+	var payload struct {
+		BankTransfer botBankTransferSettings `json:"bank_transfer"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return
+	}
+	settings := payload.BankTransfer
+	if settings.Enabled {
+		if strings.TrimSpace(settings.Country) == "" || strings.TrimSpace(settings.Currency) == "" ||
+			(strings.TrimSpace(settings.AccountDetails) == "" && strings.TrimSpace(settings.QRPayload) == "") {
+			settings.Enabled = false
+		}
+		for _, id := range []string{"pro_30d", "pro_90d", "pro_365d"} {
+			if settings.Prices[id] <= 0 {
+				settings.Enabled = false
+			}
+		}
+	}
+	b.pricingMu.Lock()
+	b.bankTransferSettings = settings
+	b.pricingMu.Unlock()
+}
+
 func (b *BotService) pollBillingPlans(stopCh <-chan struct{}) {
 	b.refreshBillingPlans()
 	ticker := time.NewTicker(20 * time.Second)
@@ -525,6 +652,7 @@ func (b *BotService) pollBillingPlans(stopCh <-chan struct{}) {
 }
 
 func (b *BotService) refreshBillingPlans() {
+	defer b.refreshBankTransferSettings()
 	url := strings.TrimRight(b.controlPlaneURL, "/") + "/api/billing/v1/plans"
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -601,7 +729,7 @@ func (b *BotService) mainMenuKeyboard() [][]inlineButton {
 	month := planByID(plans, "pro_30d")
 	quarter := planByID(plans, "pro_90d")
 	year := planByID(plans, "pro_365d")
-	return [][]inlineButton{
+	keyboard := [][]inlineButton{
 		{{Text: "🎁 Бесплатный тест (3 дня)", CallbackData: "trial"}},
 		{
 			{Text: "🔑 Моя подписка", CallbackData: "status"},
@@ -624,8 +752,23 @@ func (b *BotService) mainMenuKeyboard() [][]inlineButton {
 			{Text: fmt.Sprintf("🪙 3 мес — %s USDT", formatUSDTAmount(quarter.PriceUSDT)), CallbackData: "buy:pro_90d:cryptobot"},
 			{Text: fmt.Sprintf("🪙 1 год — %s USDT", formatUSDTAmount(year.PriceUSDT)), CallbackData: "buy:pro_365d:cryptobot"},
 		},
-		{{Text: "📲 Скачать приложение Android (.APK)", URL: b.apkDownloadURL}},
 	}
+	bank := b.currentBankTransferSettings()
+	if bank.Enabled {
+		keyboard = append(keyboard,
+			[]inlineButton{
+				{Text: fmt.Sprintf("🏦 Перевод · 1 мес · %s %s", formatBankAmount(bank.Prices["pro_30d"]), bank.Currency), CallbackData: "buy:pro_30d:bank_transfer"},
+				{Text: fmt.Sprintf("🏦 Перевод · 3 мес · %s %s", formatBankAmount(bank.Prices["pro_90d"]), bank.Currency), CallbackData: "buy:pro_90d:bank_transfer"},
+			},
+			[]inlineButton{{Text: fmt.Sprintf("🏦 Перевод · 1 год · %s %s", formatBankAmount(bank.Prices["pro_365d"]), bank.Currency), CallbackData: "buy:pro_365d:bank_transfer"}},
+		)
+	}
+	keyboard = append(keyboard, []inlineButton{{Text: "📲 Скачать приложение Android (.APK)", URL: b.apkDownloadURL}})
+	return keyboard
+}
+
+func formatBankAmount(amount float64) string {
+	return strconv.FormatFloat(amount, 'f', -1, 64)
 }
 
 func (b *BotService) handleUpdate(upd tgUpdate) {
@@ -807,6 +950,41 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 			_, _, _ = b.cpRequest(http.MethodPost, fmt.Sprintf("/api/client/v1/subscription/%s/devices/reset", st.Peer.SubscriptionToken), map[string]any{})
 			b.sendMessage(chatID, "✅ <b>Все привязанные смартфоны успешно сброшены!</b>\nТеперь вы можете войти на новых устройствах.", b.mainMenuKeyboard())
 
+		case strings.HasPrefix(cb.Data, "transfer_sent:"):
+			orderID := strings.TrimSpace(strings.TrimPrefix(cb.Data, "transfer_sent:"))
+			if orderID == "" {
+				return
+			}
+			b.answerCallback(cb.ID, "Отправляем заказ на проверку...")
+			raw, code, err := b.cpRequest(http.MethodPost, "/api/billing/v1/orders/"+orderID+"/transfer-submitted", map[string]any{
+				"telegram_user_id": user.ID,
+			})
+			if err != nil || code != http.StatusOK {
+				var errObj struct {
+					Error string `json:"error"`
+				}
+				_ = json.Unmarshal(raw, &errObj)
+				b.sendMessage(chatID, "⚠️ "+nonEmptyStr(errObj.Error, "Не удалось отправить заказ на проверку. Проверьте актуальный статус заказа или обратитесь в поддержку."), nil)
+				return
+			}
+			var result struct {
+				Order struct {
+					Status            string `json:"status"`
+					SubscriptionToken string `json:"subscription_token"`
+				} `json:"order"`
+			}
+			_ = json.Unmarshal(raw, &result)
+			if result.Order.Status != "awaiting_review" {
+				b.sendMessage(chatID, "⚠️ Заказ не перешёл в ожидаемое состояние проверки. Проверьте его актуальный статус или обратитесь в поддержку.", nil)
+				return
+			}
+			if result.Order.SubscriptionToken == "" {
+				b.sendMessage(chatID, "⚠️ Не удалось получить ключ. Обратитесь в поддержку.", b.mainMenuKeyboard())
+				return
+			}
+			keyText, keyboard := b.keyDelivery(result.Order.SubscriptionToken)
+			b.sendMessage(chatID, "🔑 Доступ по тарифу предоставлен сразу. Платёж находится на проверке и пока не подтверждён. Если деньги не поступят, ваш аккаунт может быть заблокирован администратором.\n\n"+keyText, keyboard)
+
 		case strings.HasPrefix(cb.Data, "buy:"):
 			parts := strings.Split(cb.Data, ":")
 			if len(parts) != 3 {
@@ -827,16 +1005,21 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 				"provider":         provider,
 			})
 			if err != nil || code != http.StatusCreated {
-				b.sendMessage(chatID, "Не удалось создать заказ.", nil)
+				var errObj struct {
+					Error string `json:"error"`
+				}
+				_ = json.Unmarshal(raw, &errObj)
+				b.sendMessage(chatID, "⚠️ "+nonEmptyStr(errObj.Error, "Не удалось создать заказ. Проверьте настройки способа оплаты и попробуйте позже."), b.mainMenuKeyboard())
 				return
 			}
 			var ordRes struct {
 				Order struct {
-					ID       string  `json:"id"`
-					PlanName string  `json:"plan_name"`
-					Amount   float64 `json:"amount"`
-					Currency string  `json:"currency"`
-					Provider string  `json:"provider"`
+					ID           string                       `json:"id"`
+					PlanName     string                       `json:"plan_name"`
+					Amount       float64                      `json:"amount"`
+					Currency     string                       `json:"currency"`
+					Provider     string                       `json:"provider"`
+					BankTransfer *botBankTransferOrderDetails `json:"bank_transfer,omitempty"`
 				} `json:"order"`
 			}
 			_ = json.Unmarshal(raw, &ordRes)
@@ -846,6 +1029,53 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 			if provider == "tg_stars" {
 				if err := b.sendStarsInvoice(chatID, ord.ID, ord.PlanName, int(ord.Amount)); err != nil {
 					b.notifyInvoiceFailure(chatID, ord.ID, provider, err, b.mainMenuKeyboard())
+				}
+				return
+			}
+
+			if provider == "bank_transfer" {
+				if ord.BankTransfer == nil || (strings.TrimSpace(ord.BankTransfer.AccountDetails) == "" && strings.TrimSpace(ord.BankTransfer.QRPayload) == "") {
+					if err := b.cancelPaymentOrder(ord.ID); err != nil {
+						log.Printf("Could not cancel bank-transfer order %s with missing payment details: %v", ord.ID, err)
+					}
+					b.sendMessage(chatID, "⚠️ Не удалось загрузить банковские реквизиты. Заказ не оплачен; попробуйте позже.", b.mainMenuKeyboard())
+					return
+				}
+				details := ord.BankTransfer
+				instructions := strings.TrimSpace(details.Instructions)
+				if instructions == "" {
+					instructions = "Если банк позволяет, укажите номер заказа в назначении перевода."
+				}
+				messageLines := []string{
+					"🏦 БАНКОВСКИЙ ПЕРЕВОД — ЗАКАЗ",
+					"",
+					fmt.Sprintf("Тариф: %s", ord.PlanName),
+					fmt.Sprintf("Сумма: %s %s", formatBankAmount(ord.Amount), ord.Currency),
+					fmt.Sprintf("Заказ: %s", ord.ID),
+				}
+				if details.Country != "" {
+					messageLines = append(messageLines, "Страна: "+details.Country)
+				}
+				if details.BankName != "" {
+					messageLines = append(messageLines, "Банк: "+details.BankName)
+				}
+				if details.Recipient != "" {
+					messageLines = append(messageLines, "Получатель: "+details.Recipient)
+				}
+				if strings.TrimSpace(details.AccountDetails) != "" {
+					messageLines = append(messageLines, "Реквизиты:", details.AccountDetails)
+				} else {
+					messageLines = append(messageLines, "Для перевода используйте QR-код ниже.")
+				}
+				messageLines = append(messageLines, "", instructions, "",
+					"После нажатия «Я перевёл» вы сразу получите доступ по тарифу, а платёж будет проверен администратором. Если деньги не поступят, аккаунт может быть заблокирован.")
+				msg := strings.Join(messageLines, "\n")
+				keyboard := [][]inlineButton{{{Text: "Я перевёл", CallbackData: "transfer_sent:" + ord.ID}}}
+				b.sendPlainMessage(chatID, msg, keyboard)
+				if strings.TrimSpace(details.QRPayload) != "" {
+					if err := b.sendBankTransferQR(chatID, ord.ID, details.QRPayload); err != nil {
+						log.Printf("Could not send bank-transfer QR for order %s: %v", ord.ID, err)
+					}
 				}
 				return
 			}
