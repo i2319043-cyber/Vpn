@@ -740,14 +740,7 @@ func (b *BotService) mainMenuKeyboard() [][]inlineButton {
 			{Text: fmt.Sprintf("⭐ 3 мес (%s)", formatStarsAmount(quarter.PriceStars)), CallbackData: "buy:pro_90d:tg_stars"},
 		},
 		{{Text: fmt.Sprintf("⭐ 1 год (%s)", formatStarsAmount(year.PriceStars)), CallbackData: "buy:pro_365d:tg_stars"}},
-		{
-			{Text: fmt.Sprintf("💳 1 мес — %d₽ (Карта/СБП)", month.PriceRUB), CallbackData: "buy:pro_30d:yookassa"},
-			{Text: fmt.Sprintf("🔥 3 мес — %d₽", quarter.PriceRUB), CallbackData: "buy:pro_90d:yookassa"},
-		},
-		{
-			{Text: fmt.Sprintf("💎 1 год — %d₽", year.PriceRUB), CallbackData: "buy:pro_365d:yookassa"},
-			{Text: fmt.Sprintf("🪙 1 мес — %s USDT", formatUSDTAmount(month.PriceUSDT)), CallbackData: "buy:pro_30d:cryptobot"},
-		},
+		{{Text: fmt.Sprintf("🪙 1 мес — %s USDT", formatUSDTAmount(month.PriceUSDT)), CallbackData: "buy:pro_30d:cryptobot"}},
 		{
 			{Text: fmt.Sprintf("🪙 3 мес — %s USDT", formatUSDTAmount(quarter.PriceUSDT)), CallbackData: "buy:pro_90d:cryptobot"},
 			{Text: fmt.Sprintf("🪙 1 год — %s USDT", formatUSDTAmount(year.PriceUSDT)), CallbackData: "buy:pro_365d:cryptobot"},
@@ -991,6 +984,12 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 				return
 			}
 			planID, provider := parts[1], parts[2]
+			// Old Telegram messages retain their buttons after the menu changes.
+			if provider == "yookassa" {
+				b.answerCallback(cb.ID, "Оплата картой временно недоступна")
+				b.sendMessage(chatID, "⚠️ Оплата картой пока не настроена. Выберите другой способ оплаты в меню.", b.mainMenuKeyboard())
+				return
+			}
 			if provider == "cryptobot" && strings.TrimSpace(b.cryptobotToken) == "" {
 				b.answerCallback(cb.ID, "Crypto Pay пока не настроен")
 				b.sendMessage(chatID, "⚠️ Оплата в USDT временно недоступна: Crypto Pay не настроен. Заказ и счёт не созданы — попробуйте позже.", b.mainMenuKeyboard())
