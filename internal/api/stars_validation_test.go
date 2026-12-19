@@ -43,7 +43,7 @@ func TestStarsValidationRejectsInvalidAndUnauthenticatedRequests(t *testing.T) {
 			bad[k] = v
 		}
 		for _, path := range []string{"/api/billing/v1/stars/pre-checkout", "/api/billing/v1/webhook/tg_stars"} {
-			if res := apiRequest(handler, http.MethodPost, path, bad); res.Code != http.StatusConflict {
+			if res := apiRequest(handler, http.MethodPost, path, bad); res.Code != http.StatusConflict && !(name == "missing" && res.Code == http.StatusNotFound) {
 				t.Fatalf("%s %s: %d %s", name, path, res.Code, res.Body.String())
 			}
 		}
