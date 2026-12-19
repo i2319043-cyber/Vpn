@@ -34,6 +34,7 @@ jobs:
             cmd/telegram-bot/main.go
             cmd/telegram-bot/cryptopay_test.go
             cmd/telegram-bot/bank_transfer_test.go
+            cmd/telegram-bot/card_payment_test.go
             internal/api/billing_qr.go
             internal/api/bank_transfer_test.go
             internal/api/server.go
