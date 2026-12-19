@@ -86,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/billing/v1/trial", s.requireAuth(s.handleBotActivateTrial))
 	mux.HandleFunc("POST /api/billing/v1/promo/redeem", s.requireAuth(s.handleBotRedeemPromo))
 	mux.HandleFunc("POST /api/billing/v1/orders", s.requireAuth(s.handleBotCreateOrder))
+	mux.HandleFunc("POST /api/billing/v1/stars/pre-checkout", s.requireAuth(s.handleStarsPreCheckout))
 	mux.HandleFunc("POST /api/billing/v1/orders/{id}/cancel", s.requireAuth(s.handleBotCancelOrder))
 	mux.HandleFunc("POST /api/billing/v1/orders/{id}/transfer-submitted", s.requireAuth(s.handleBotReportBankTransfer))
 	mux.HandleFunc("POST /api/billing/v1/webhook/{provider}", s.handlePaymentWebhook)

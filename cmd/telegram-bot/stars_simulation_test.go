@@ -94,6 +94,19 @@ func TestStarsPaymentSimulation(t *testing.T) {
 	if err != nil || order.Status != "pending" || order.Provider != "tg_stars" {
 		t.Fatalf("invoice did not create a pending Stars order: %+v, %v", order, err)
 	}
+	// None of these mismatches may be approved by Telegram or activate the account.
+	for name, q := range map[string]tgPreCheckoutQuery{
+		"unknown order":  {ID: "bad", From: tgUser{ID: 700100}, Currency: "XTR", TotalAmount: 100, InvoicePayload: "unknown"},
+		"wrong buyer":    {ID: "bad", From: tgUser{ID: 42}, Currency: "XTR", TotalAmount: 100, InvoicePayload: invoice.Payload},
+		"wrong amount":   {ID: "bad", From: tgUser{ID: 700100}, Currency: "XTR", TotalAmount: 1, InvoicePayload: invoice.Payload},
+		"wrong currency": {ID: "bad", From: tgUser{ID: 700100}, Currency: "USD", TotalAmount: 100, InvoicePayload: invoice.Payload},
+	} {
+		checkout.OK = true
+		bot.handleUpdate(tgUpdate{PreCheckoutQuery: &q})
+		if checkout.OK || checkout.ID != "bad" {
+			t.Fatalf("%s was accepted: %+v", name, checkout)
+		}
+	}
 	bot.handleUpdate(tgUpdate{PreCheckoutQuery: &tgPreCheckoutQuery{
 		ID: "test-checkout", From: tgUser{ID: 700100}, Currency: "XTR", TotalAmount: 100, InvoicePayload: invoice.Payload,
 	}})
@@ -108,6 +121,17 @@ func TestStarsPaymentSimulation(t *testing.T) {
 		From: tgUser{ID: 700100}, Chat: tgChat{ID: 700100},
 		SuccessfulPayment: &tgSuccessfulPayment{Currency: "XTR", TotalAmount: 100, InvoicePayload: invoice.Payload, TelegramPaymentChargeID: "test-charge"},
 	}}
+	badPayment := payment
+	badMessage := *payment.Message
+	badSuccessfulPayment := *payment.Message.SuccessfulPayment
+	badMessage.SuccessfulPayment = &badSuccessfulPayment
+	badPayment.Message = &badMessage
+	badSuccessfulPayment.TotalAmount = 1
+	bot.handleUpdate(badPayment)
+	stillPending, err := st.GetPaymentOrder(order.ID)
+	if err != nil || stillPending.Status != "pending" || !strings.Contains(message, "поддержк") {
+		t.Fatalf("invalid successful payment was fulfilled: %+v %v %q", stillPending, err, message)
+	}
 	bot.handleUpdate(payment)
 	paid, err := st.GetPaymentOrder(order.ID)
 	if err != nil || paid.Status != "paid" {
@@ -125,11 +149,12 @@ func TestStarsPaymentSimulation(t *testing.T) {
 	}
 }
 
-// Documents a current limitation discovered during the simulation, not a security guarantee:
-// even an unknown order and mismatched amount are accepted at pre-checkout.
-func TestStarsSimulationDocumentsUnvalidatedPreCheckout(t *testing.T) {
+func TestStarsPreCheckoutFailsClosedWhenServerUnavailable(t *testing.T) {
 	var accepted bool
-	bot := &BotService{botToken: "test-token-not-real", httpClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	bot := &BotService{botToken: "test-token-not-real", controlPlaneURL: "http://unavailable.invalid", httpClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "unavailable.invalid" {
+			return nil, io.ErrUnexpectedEOF
+		}
 		if req.URL.Host != "api.telegram.org" || !strings.HasSuffix(req.URL.Path, "/answerPreCheckoutQuery") {
 			t.Fatalf("unexpected request: %s", req.URL.Host)
 		}
@@ -142,11 +167,8 @@ func TestStarsSimulationDocumentsUnvalidatedPreCheckout(t *testing.T) {
 		accepted = answer.OK
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Request: req}, nil
 	})}}
-	bot.handleUpdate(tgUpdate{PreCheckoutQuery: &tgPreCheckoutQuery{
-		ID: "invalid", From: tgUser{ID: 999}, Currency: "USD", TotalAmount: 1, InvoicePayload: "unknown-order",
-	}})
-	if !accepted {
-		t.Fatal("behavior changed: update this test to require validation")
+	bot.handleUpdate(tgUpdate{PreCheckoutQuery: &tgPreCheckoutQuery{ID: "test", From: tgUser{ID: 1}, Currency: "XTR", TotalAmount: 100, InvoicePayload: "order"}})
+	if accepted {
+		t.Fatal("accepted when server unavailable")
 	}
-	t.Log("WARNING: invalid Stars pre-checkout was accepted without validating order, buyer, currency, or amount")
 }

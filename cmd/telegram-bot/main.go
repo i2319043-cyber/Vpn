@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -276,12 +277,16 @@ func (b *BotService) authenticateAdmin(password string) error {
 }
 
 func (b *BotService) cpRequest(method, path string, body any) ([]byte, int, error) {
+	return b.cpRequestContext(context.Background(), method, path, body)
+}
+
+func (b *BotService) cpRequestContext(ctx context.Context, method, path string, body any) ([]byte, int, error) {
 	var rdr io.Reader
 	if body != nil {
 		raw, _ := json.Marshal(body)
 		rdr = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, b.controlPlaneURL+path, rdr)
+	req, err := http.NewRequestWithContext(ctx, method, b.controlPlaneURL+path, rdr)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -454,11 +459,24 @@ func (b *BotService) answerPreCheckoutQuery(queryID string, ok bool, errMsg stri
 		payload["error_message"] = errMsg
 	}
 	raw, _ := json.Marshal(payload)
-	_, _ = b.httpClient.Post(
-		fmt.Sprintf("https://api.telegram.org/bot%s/answerPreCheckoutQuery", b.botToken),
-		"application/json",
-		bytes.NewReader(raw),
-	)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		fmt.Sprintf("https://api.telegram.org/bot%s/answerPreCheckoutQuery", b.botToken), bytes.NewReader(raw))
+	if err != nil {
+		log.Printf("Could not prepare Stars pre-checkout answer: %v", err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		log.Printf("Could not send Stars pre-checkout answer: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("Telegram rejected Stars pre-checkout answer: HTTP %d", resp.StatusCode)
+	}
 }
 
 // createYooKassaPayment calls the real YooKassa API v3 (`POST https://api.yookassa.ru/v3/payments`)
@@ -765,9 +783,16 @@ func formatBankAmount(amount float64) string {
 }
 
 func (b *BotService) handleUpdate(upd tgUpdate) {
-	// 1. Confirm Telegram Stars PreCheckoutQuery within 10 seconds
-	if upd.PreCheckoutQuery != nil {
-		b.answerPreCheckoutQuery(upd.PreCheckoutQuery.ID, true, "")
+	// Telegram requires a response within 10 seconds. Fail closed on timeouts or invalid orders.
+	if q := upd.PreCheckoutQuery; q != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		_, code, err := b.cpRequestContext(ctx, http.MethodPost, "/api/billing/v1/stars/pre-checkout", map[string]any{
+			"order_id": q.InvoicePayload, "telegram_user_id": q.From.ID,
+			"currency": q.Currency, "total_amount": q.TotalAmount,
+		})
+		cancel()
+		ok := err == nil && code == http.StatusOK
+		b.answerPreCheckoutQuery(q.ID, ok, "Не удалось проверить заказ. Создайте новый счёт или обратитесь в поддержку.")
 		return
 	}
 
@@ -776,8 +801,11 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 		sp := upd.Message.SuccessfulPayment
 		chatID := upd.Message.Chat.ID
 		raw, code, err := b.cpRequest(http.MethodPost, "/api/billing/v1/webhook/tg_stars", map[string]any{
-			"order_id":    sp.InvoicePayload,
-			"external_id": sp.TelegramPaymentChargeID,
+			"order_id":         sp.InvoicePayload,
+			"external_id":      sp.TelegramPaymentChargeID,
+			"telegram_user_id": upd.Message.From.ID,
+			"currency":         sp.Currency,
+			"total_amount":     sp.TotalAmount,
 		})
 		if err != nil || code != http.StatusOK {
 			b.sendMessage(chatID, "⚠️ Оплата получена, но возникла задержка активации. Напишите в поддержку.", b.mainMenuKeyboard())

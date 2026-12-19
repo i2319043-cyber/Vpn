@@ -254,12 +254,48 @@ func (s *Server) handleAdminApproveBankTransfer(w http.ResponseWriter, r *http.R
 	})
 }
 
+// starsPaymentDetails are supplied by the authenticated bot from Telegram updates.
+type starsPaymentDetails struct {
+	OrderID        string `json:"order_id"`
+	TelegramUserID int64  `json:"telegram_user_id"`
+	Currency       string `json:"currency"`
+	TotalAmount    int64  `json:"total_amount"`
+	ExternalID     string `json:"external_id"`
+}
+
+func matchesStarsOrder(ord *store.PaymentOrder, details starsPaymentDetails, allowPaid bool) bool {
+	return ord != nil && ord.Provider == "tg_stars" &&
+		(ord.Status == "pending" || (allowPaid && ord.Status == "paid")) &&
+		details.TelegramUserID > 0 && ord.TelegramUserID == details.TelegramUserID &&
+		details.Currency == "XTR" && ord.Currency == "XTR" &&
+		details.TotalAmount > 0 && ord.Amount == float64(details.TotalAmount)
+}
+
+func (s *Server) handleStarsPreCheckout(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var details starsPaymentDetails
+	if json.NewDecoder(r.Body).Decode(&details) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	ord, err := s.store.GetPaymentOrder(details.OrderID)
+	if err != nil || !matchesStarsOrder(ord, details, false) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "invalid Stars order"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // handlePaymentWebhook processes non-Crypto Pay payment notifications. Crypto Pay has a separate
 // strict signature/event validation path and cannot be bypassed with Admin auth or the generic HMAC.
 func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 	provider := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
 	if provider == "cryptobot" {
 		s.handleCryptoPayWebhook(w, r)
+		return
+	}
+	if provider == "tg_stars" && !s.isAuthenticated(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "authentication required"})
 		return
 	}
 	if provider != "yookassa" && provider != "tg_stars" {
@@ -317,6 +353,13 @@ func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not load payment order"})
 		return
+	}
+	if provider == "tg_stars" {
+		var details starsPaymentDetails
+		if json.Unmarshal(rawBody, &details) != nil || strings.TrimSpace(details.ExternalID) == "" || !matchesStarsOrder(ord, details, true) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "invalid Stars payment details"})
+			return
+		}
 	}
 	if ord.Provider != provider {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "payment order provider does not match webhook"})
