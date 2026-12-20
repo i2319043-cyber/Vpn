@@ -259,6 +259,34 @@ jobs:
           ls -lh ../../AstraVPN-Commercial.apk ../../AstraVPN-Admin-Commercial.apk \
                  ../../AstraVPN-Android.apk ../../AstraVPN-Admin.apk
 
+      - name: Verify Commercial APK signer against published Pro build (build-only)
+        if: ${{ !inputs.test_only && contains(github.event.head_commit.message, '[build-only]') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$SDK_ROOT/build-tools/34.0.0/apksigner"
+          OLD_DIR="$RUNNER_TEMP/previous-commercial-build-only"
+          mkdir -p "$OLD_DIR"
+          gh release download latest-apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "AstraVPN-Commercial.apk" \
+            --dir "$OLD_DIR"
+
+          apk_signers() {
+            "$APKSIGNER" verify --print-certs "$1" \
+              | awk -F': ' '/Signer #[0-9]+ certificate SHA-256 digest:/ { print $NF }' \
+              | tr -d ':' | tr '[:upper:]' '[:lower:]' | sort
+          }
+          OLD_SIGNERS="$(apk_signers "$OLD_DIR/AstraVPN-Commercial.apk")"
+          NEW_SIGNERS="$(apk_signers "$GITHUB_WORKSPACE/AstraVPN-Commercial.apk")"
+          if [[ -z "$OLD_SIGNERS" || "$OLD_SIGNERS" != "$NEW_SIGNERS" ]]; then
+            echo "::error::Commercial APK signer differs from the currently published Pro APK"
+            exit 1
+          fi
+          echo "Commercial APK signer matches the currently published Pro APK."
+
       - name: Verify Commercial APK can update the published Pro build
         if: ${{ !inputs.test_only && !contains(github.event.head_commit.message, '[build-only]') }}
         env:
@@ -365,14 +393,16 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.27 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.28 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=63]
+            [versionCode=64]
             [adminVersionCode=12]
 
-            ## 2.10.27 — служебный выпуск
-            - Повышен versionCode до 63, чтобы Android мог установить APK поверх опубликованной версии 62.
-            - Функциональность Android-клиента не менялась; выпуск согласует APK и серверный релиз.
+            ## 2.10.28 — восстановление после мобильных сетевых сбоев
+            - Commercial-клиент выполняет ограниченные повторы временных ошибок API подписки и продолжает редкие проверки, пока экран приложения активен.
+            - Цикл VPN-переподключения просыпается при сетевых событиях; повторы не создают параллельные подключения и не прерывают работающий туннель только из-за смены сети.
+            - Сервер управления и VPN-туннель показывают раздельные состояния; причина сетевого тайм-аута не приписывается VPS или оператору без доказательств.
+            - Поднят versionCode клиента до 64; Go API-константы согласованы с Android-версией.
 
             ## AstraVPN Admin 2.5.0 — управление ценами тарифов
             - В «Касса → Тарифы» задаются месячные базы для RUB, Telegram Stars и USDT.
