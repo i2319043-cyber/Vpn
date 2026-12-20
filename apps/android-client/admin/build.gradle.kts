@@ -103,7 +103,9 @@ android {
 }
 
 tasks.configureEach {
-    if (name.startsWith("package", ignoreCase = true) && name.contains("Release", ignoreCase = true)) {
+    // Gate only the final APK packaging tasks. Resource/manifest packaging tasks also
+    // contain "Release" in their names and must remain runnable during unit tests.
+    if (name.matches(Regex("package(Demo|Commercial)Release"))) {
         doFirst {
             if (!releaseSigningConfigured) {
                 throw GradleException("Release APKs require protected keystore and password environment variables; debug/default signing is forbidden.")

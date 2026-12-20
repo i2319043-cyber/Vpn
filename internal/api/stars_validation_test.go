@@ -68,7 +68,7 @@ func TestStarsValidationRejectsUnauthenticatedAndMismatchedPaymentDetails(t *tes
 		t.Fatalf("valid pre-checkout returned %d: %s", res.Code, res.Body.String())
 	}
 
-	authOffServer := NewServer(st, nil, true)
+	authOffServer := NewServer(st, vpnEngine, true)
 	authOffServer.tokens["trusted-session"] = time.Now().Add(time.Hour)
 	authOffHandler := authOffServer.Handler()
 	if res := postStarsTestJSON(authOffHandler, "/api/billing/v1/stars/pre-checkout", valid, ""); res.Code != http.StatusUnauthorized {
