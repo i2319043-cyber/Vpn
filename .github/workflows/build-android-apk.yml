@@ -288,6 +288,7 @@ jobs:
           echo "Commercial APK signer matches the currently published Pro APK."
 
       - name: Verify Commercial APK can update the published Pro build
+        id: verify-commercial-update
         if: ${{ !inputs.test_only && !contains(github.event.head_commit.message, '[build-only]') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -332,14 +333,24 @@ jobs:
             echo "::error::Commercial package mismatch: existing=$OLD_PACKAGE new=$NEW_PACKAGE"
             exit 1
           fi
-          if [[ -z "$OLD_CODE" || -z "$NEW_CODE" || "$NEW_CODE" -le "$OLD_CODE" ]]; then
-            echo "::error::Commercial versionCode must increase: existing=$OLD_CODE new=$NEW_CODE"
+          if [[ ! "$OLD_CODE" =~ ^[0-9]+$ || ! "$NEW_CODE" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not read Commercial APK version codes: existing=$OLD_CODE new=$NEW_CODE"
             exit 1
           fi
           if [[ -z "$OLD_SIGNERS" || "$OLD_SIGNERS" != "$NEW_SIGNERS" ]]; then
             echo "::error::Commercial signing certificate differs from the published Pro APK"
             exit 1
           fi
+          if [[ "$NEW_CODE" -eq "$OLD_CODE" ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Commercial versionCode $NEW_CODE is already published with the matching package and signer; skipping duplicate release publication."
+            exit 0
+          fi
+          if [[ "$NEW_CODE" -lt "$OLD_CODE" ]]; then
+            echo "::error::Commercial versionCode must not downgrade: existing=$OLD_CODE new=$NEW_CODE"
+            exit 1
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
           echo "Compatible Pro update verified: package=$NEW_PACKAGE versionCode=$NEW_CODE; signing certificate matches."
 
       - name: Verify package ids, labels and baked server URLs of all 4 APKs
@@ -388,8 +399,8 @@ jobs:
           fail_on_unmatched_files: true
 
       - name: Publish Ready APKs to GitHub Releases
-        # Build-only commits still compile and upload the Actions artifact, but must not alter a release.
-        if: ${{ !inputs.test_only && !contains(github.event.head_commit.message, '[build-only]') }}
+        # Publish only a verified new version from main or a version tag; never replace a release from a feature-branch build or with an already-published version.
+        if: ${{ !inputs.test_only && !contains(github.event.head_commit.message, '[build-only]') && steps.verify-commercial-update.outputs.publish == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
