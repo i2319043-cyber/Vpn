@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,20 +67,64 @@ func (a *AppDaemon) Handler() http.Handler {
 
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if origin := r.Header.Get("Origin"); origin != "" {
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if !isLocalClientOrigin(origin, r.Host) {
+				http.Error(w, "origin not allowed", http.StatusForbidden)
+				return
+			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
-		} else {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Add("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 		}
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isLocalClientOrigin restricts browser access to a loopback-origin page served by this
+// daemon. Echoing arbitrary Origin values here would let every website drive the unauthenticated
+// connect/disconnect API and read local state; checking Host as well also blocks DNS-rebinding.
+func isLocalClientOrigin(rawOrigin, requestHost string) bool {
+	origin, err := url.Parse(rawOrigin)
+	if err != nil || origin.Scheme != "http" || origin.Host == "" || origin.User != nil ||
+		origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
+		return false
+	}
+	originHost, originPort, ok := loopbackHostPort(origin.Host)
+	if !ok {
+		return false
+	}
+	requestHostName, requestPort, ok := loopbackHostPort(requestHost)
+	return ok && originHost == requestHostName && originPort == requestPort
+}
+
+func loopbackHostPort(authority string) (string, string, bool) {
+	host, port, err := net.SplitHostPort(authority)
+	if err != nil {
+		// A bare hostname/IP has no explicit port; HTTP's default is 80.
+		if strings.Contains(err.Error(), "missing port in address") {
+			host, port = authority, "80"
+		} else {
+			return "", "", false
+		}
+	}
+	if _, err := strconv.Atoi(port); err != nil {
+		return "", "", false
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return "localhost", port, true
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !ip.IsLoopback() {
+		return "", "", false
+	}
+	return ip.String(), port, true
 }
 
 // handleBootstrap fetches a ready-to-test demo subscription token from the local Control Plane if available,

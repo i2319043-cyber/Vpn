@@ -175,7 +175,7 @@ func main() {
 	var (
 		botToken       = flag.String("bot-token", os.Getenv("TELEGRAM_BOT_TOKEN"), "Telegram Bot Token from @BotFather")
 		controlURL     = flag.String("control-url", "http://127.0.0.1:8080", "AstraVPN Control Plane base URL")
-		adminPass      = flag.String("admin-pass", "admin", "Control Plane admin password")
+		adminPass      = flag.String("admin-pass", os.Getenv("ADMIN_PASSWORD"), "Control Plane admin password (or set ADMIN_PASSWORD)")
 		publicURL      = flag.String("public-url", os.Getenv("ASTRAVPN_PUBLIC_URL"), "Public HTTPS origin of the Control Plane (used for 1-tap connect links)")
 		apkDownloadURL = flag.String("apk-url", os.Getenv("ASTRAVPN_APK_URL"), "Direct link to download AstraVPN Android APK (defaults to <public-url>/download/AstraVPN.apk)")
 		yooShopID      = flag.String("yookassa-shop-id", os.Getenv("YOOKASSA_SHOP_ID"), "YooKassa Shop ID for real RUB checkout links")
@@ -183,6 +183,9 @@ func main() {
 		cryptoToken    = flag.String("cryptobot-token", cryptoPayAPIToken, "Crypto Pay API token for real USDT invoices")
 	)
 	flag.Parse()
+	if strings.TrimSpace(*adminPass) == "" {
+		log.Fatal("Set the Control Plane password with --admin-pass or ADMIN_PASSWORD")
+	}
 
 	if strings.TrimSpace(*botToken) == "" {
 		log.Fatal("TELEGRAM_BOT_TOKEN or --bot-token is required (get one from @BotFather)")
@@ -783,7 +786,8 @@ func formatBankAmount(amount float64) string {
 }
 
 func (b *BotService) handleUpdate(upd tgUpdate) {
-	// Telegram requires a response within 10 seconds. Fail closed on timeouts or invalid orders.
+	// Telegram requires a pre-checkout answer within 10 seconds. Validate the pending order
+	// against the sender, currency and amount before allowing Telegram to charge them.
 	if q := upd.PreCheckoutQuery; q != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		_, code, err := b.cpRequestContext(ctx, http.MethodPost, "/api/billing/v1/stars/pre-checkout", map[string]any{

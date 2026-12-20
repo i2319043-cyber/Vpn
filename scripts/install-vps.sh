@@ -65,6 +65,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${INSTALL_DIR}/bin/vpn-cli
 
 cat > "${INSTALL_DIR}/.env" <<EOF
 ADMIN_PASSWORD=${ADMIN_PASS}
+ASTRAVPN_ADMIN_PASSWORD=${ADMIN_PASS}
 TELEGRAM_BOT_TOKEN=${TG_BOT_TOKEN}
 ASTRAVPN_PUBLIC_URL=https://${DOMAIN:-$PUBLIC_IP}
 APK_DOWNLOAD_URL=https://${DOMAIN:-$PUBLIC_IP}/download/AstraVPN.apk
@@ -107,8 +108,7 @@ fi
 
 echo "==> [5/7] Регистрация systemd-сервисов..."
 cp "${INSTALL_DIR}/deploy/astravpn-server.service" /etc/systemd/system/astravpn-server.service
-# Инициализируем пароль при первом старте
-sed -i "s|--data /opt/astravpn/data/astravpn.db|--data /opt/astravpn/data/astravpn.db --admin-pass ${ADMIN_PASS}|" /etc/systemd/system/astravpn-server.service
+# The server reads its first-run password from the root-only EnvironmentFile, not argv.
 systemctl daemon-reload
 systemctl enable --now astravpn-server.service
 

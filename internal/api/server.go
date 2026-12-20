@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -78,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 
 	// 3. Billing, Telegram Bot & Payment Webhook endpoints (Variant 1)
 	mux.HandleFunc("GET /api/billing/v1/plans", s.handleBillingPlans)
+	mux.HandleFunc("POST /api/billing/v1/stars/pre-checkout", s.requireAuth(s.handleStarsPreCheckout))
 	mux.HandleFunc("GET /api/billing/pricing", s.requireAuth(s.handleGetBillingPricing))
 	mux.HandleFunc("PUT /api/billing/pricing", s.requireAuth(s.handleUpdateBillingPricing))
 	mux.HandleFunc("GET /api/billing/v1/bank-transfer", s.requireAuth(s.handleGetBankTransferSettings))
@@ -86,7 +88,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/billing/v1/trial", s.requireAuth(s.handleBotActivateTrial))
 	mux.HandleFunc("POST /api/billing/v1/promo/redeem", s.requireAuth(s.handleBotRedeemPromo))
 	mux.HandleFunc("POST /api/billing/v1/orders", s.requireAuth(s.handleBotCreateOrder))
-	mux.HandleFunc("POST /api/billing/v1/stars/pre-checkout", s.requireAuth(s.handleStarsPreCheckout))
 	mux.HandleFunc("POST /api/billing/v1/orders/{id}/cancel", s.requireAuth(s.handleBotCancelOrder))
 	mux.HandleFunc("POST /api/billing/v1/orders/{id}/transfer-submitted", s.requireAuth(s.handleBotReportBankTransfer))
 	mux.HandleFunc("POST /api/billing/v1/webhook/{provider}", s.handlePaymentWebhook)
@@ -136,15 +137,18 @@ func (s *Server) Handler() http.Handler {
 
 func withPermissivePreviewHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if origin != "" {
+			if !isAllowedAPIOrigin(r, origin) {
+				http.Error(w, "origin not allowed", http.StatusForbidden)
+				return
+			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-		} else {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Add("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		}
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -153,10 +157,35 @@ func withPermissivePreviewHeaders(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) isAuthenticated(r *http.Request) bool {
-	if s.authOff {
+// Same-origin is the default. A separately hosted operator UI can opt in through an explicit
+// comma-separated ASTRAVPN_ALLOWED_ORIGINS list; arbitrary reflected origins are never trusted.
+func isAllowedAPIOrigin(r *http.Request, rawOrigin string) bool {
+	origin, err := url.Parse(rawOrigin)
+	if err != nil || origin.Host == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	if strings.EqualFold(origin.Scheme, scheme) && strings.EqualFold(origin.Host, r.Host) {
 		return true
 	}
+	for _, allowed := range strings.Split(os.Getenv("ASTRAVPN_ALLOWED_ORIGINS"), ",") {
+		if strings.EqualFold(strings.TrimSpace(allowed), rawOrigin) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) isAuthenticated(r *http.Request) bool {
+	return s.authOff || s.hasValidSession(r)
+}
+
+// hasValidSession deliberately ignores authOff. Sensitive payment callbacks must still prove
+// possession of the bot's real Control Plane session even on an auth-disabled demo server.
+func (s *Server) hasValidSession(r *http.Request) bool {
 	token := ""
 	if authHdr := r.Header.Get("Authorization"); strings.HasPrefix(authHdr, "Bearer ") {
 		token = strings.TrimPrefix(authHdr, "Bearer ")
@@ -372,21 +401,21 @@ func (s *Server) handleNodeAgentSync(w http.ResponseWriter, r *http.Request) {
 	}
 	agentToken := strings.TrimSpace(strings.TrimPrefix(authHdr, "Bearer "))
 
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req nodeSyncRequest
-	_ = json.NewDecoder(r.Body).Decode(&req)
-
-	// Apply traffic deltas reported by the remote node before returning fresh peer list
-	for peerID, delta := range req.TrafficDeltas {
-		if delta[0] > 0 || delta[1] > 0 {
-			s.store.AddTraffic(peerID, delta[0], delta[1])
-		}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid sync request"})
+		return
 	}
 
-	node, peers, settings, err := s.store.AuthenticateNodeAgent(
+	// The store verifies this agent's bearer token before applying its traffic deltas,
+	// atomically with the heartbeat so unauthenticated callers cannot consume quota.
+	node, peers, settings, err := s.store.AuthenticateNodeAgentWithTrafficDeltas(
 		agentToken,
 		req.PublicKeyHex,
 		req.Endpoint,
 		req.ActiveSessions,
+		req.TrafficDeltas,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error()})

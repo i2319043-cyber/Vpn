@@ -7,6 +7,8 @@ Wants=network-online.target
 Type=simple
 User=root
 WorkingDirectory=/opt/astravpn
+# Credentials are loaded from root-only environment files, never embedded in process arguments.
+EnvironmentFile=/opt/astravpn/.env
 # Optional Crypto Pay token used only for webhook signature verification; never stored in app settings.
 EnvironmentFile=-/etc/astravpn/cryptopay.env
 # Where /download/<name>.apk is served from. Set explicitly rather than relying on the code

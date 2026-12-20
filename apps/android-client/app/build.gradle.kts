@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val releaseSigningConfigured = releaseKeystorePath != null &&
+    !System.getenv("ANDROID_KEYSTORE_PASSWORD").isNullOrBlank() &&
+    !System.getenv("ANDROID_KEY_ALIAS").isNullOrBlank() &&
+    !System.getenv("ANDROID_KEY_PASSWORD").isNullOrBlank()
+
 android {
     namespace = "com.astravpn.client"
     compileSdk = 34
@@ -11,8 +17,8 @@ android {
         minSdk = 26
         targetSdk = 34
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 63
-        versionName = "2.10.27"
+        versionCode = 64
+        versionName = "2.10.28"
         // CI-only test builds may vary the displayed name, but must keep the production
         // versionCode so a later official APK can always replace the test APK.
         System.getenv("ASTRA_TEST_VERSION_NAME")?.takeIf { it.isNotBlank() }?.let { versionName = it }
@@ -40,6 +46,7 @@ android {
             versionNameSuffix = "-lab"
             manifestPlaceholders["appLabel"] = "AstraVPN Lab"
             manifestPlaceholders["deepLinkScheme"] = "astravpn-lab"
+            manifestPlaceholders["allowCleartextTraffic"] = "true"
             // Lab edition ships its own violet + «LAB» adaptive icon (src/demo/res)
             manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher_lab"
             manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_lab_round"
@@ -61,6 +68,7 @@ android {
             applicationId = "com.astravpn.pro"
             manifestPlaceholders["appLabel"] = "AstraVPN"
             manifestPlaceholders["deepLinkScheme"] = "astravpn"
+            manifestPlaceholders["allowCleartextTraffic"] = "false"
             manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher"
             manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_round"
             buildConfigField("boolean", "IS_COMMERCIAL", "true")
@@ -83,13 +91,12 @@ android {
     }
 
     signingConfigs {
-        val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
-        if (!ksPath.isNullOrBlank()) {
+        if (releaseSigningConfigured) {
             create("release") {
-                storeFile = file(ksPath)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "astravpn123"
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "astravpn"
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "astravpn123"
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")!!
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")!!
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")!!
             }
         }
     }
@@ -97,11 +104,8 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
-            signingConfig = if (!ksPath.isNullOrBlank()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            if (releaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("release")
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -126,6 +130,16 @@ android {
 
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
+    }
+}
+
+tasks.configureEach {
+    if (name.startsWith("package", ignoreCase = true) && name.contains("Release", ignoreCase = true)) {
+        doFirst {
+            if (!releaseSigningConfigured) {
+                throw GradleException("Release APKs require protected keystore and password environment variables; debug/default signing is forbidden.")
+            }
+        }
     }
 }
 

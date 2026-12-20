@@ -154,43 +154,30 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Restore or Generate Persistent Release Signing Keystore
-        run: |
-          KEYSTORE_FILE="$RUNNER_TEMP/astravpn-release.jks"
-          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
-            echo "Using repository secret ANDROID_KEYSTORE_BASE64"
-            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$KEYSTORE_FILE"
-            echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> $GITHUB_ENV
-            echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> $GITHUB_ENV
-            echo "ANDROID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" >> $GITHUB_ENV
-          else
-            # Reuse the same signing key so installed clients can update in place. Keep this
-            # legacy restore path until the key is stored in Actions secrets; never publish the
-            # private keystore as a new release asset.
-            if gh release download latest-apk --pattern "astravpn-signing-key.jks" --dir "$RUNNER_TEMP" --clobber 2>/dev/null; then
-              echo "Restored persistent signing keystore from latest-apk release"
-              mv "$RUNNER_TEMP/astravpn-signing-key.jks" "$KEYSTORE_FILE"
-            elif gh release view latest-apk >/dev/null 2>&1; then
-              echo "::error::The existing latest-apk release has no downloadable signing keystore; refusing to create a new key and break in-place updates."
-              exit 1
-            else
-              echo "Creating initial persistent signing keystore..."
-              keytool -genkeypair -v \
-                -keystore "$KEYSTORE_FILE" \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -alias astravpn \
-                -storepass astravpn123 \
-                -keypass astravpn123 \
-                -dname "CN=AstraVPN, OU=Mobile, O=AstraVPN, L=Stockholm, ST=Stockholm, C=SE"
-            fi
-            echo "ANDROID_KEYSTORE_PASSWORD=astravpn123" >> $GITHUB_ENV
-            echo "ANDROID_KEY_ALIAS=astravpn" >> $GITHUB_ENV
-            echo "ANDROID_KEY_PASSWORD=astravpn123" >> $GITHUB_ENV
-          fi
-          keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "${ANDROID_KEYSTORE_PASSWORD:-astravpn123}" | grep -E "Alias|SHA256:" || true
-          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> $GITHUB_ENV
+      - name: Load release signing key from protected Actions secrets
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD_SECRET: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS_SECRET: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD_SECRET: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD_SECRET ANDROID_KEY_ALIAS_SECRET ANDROID_KEY_PASSWORD_SECRET; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Required protected Android signing secret $name is not configured. Refusing the public-release-asset fallback and debug/default signing."
+              exit 1
+            fi
+          done
+          KEYSTORE_FILE="$RUNNER_TEMP/astravpn-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          keytool -list -keystore "$KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD_SECRET" >/dev/null
+          {
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE"
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD_SECRET"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS_SECRET"
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD_SECRET"
+          } >> "$GITHUB_ENV"
 
       - name: Configure test build version
         if: ${{ inputs.test_only }}
@@ -259,7 +246,36 @@ jobs:
           ls -lh ../../AstraVPN-Commercial.apk ../../AstraVPN-Admin-Commercial.apk \
                  ../../AstraVPN-Android.apk ../../AstraVPN-Admin.apk
 
+      - name: Verify Commercial APK signer against published Pro build (build-only)
+        if: ${{ !inputs.test_only && contains(github.event.head_commit.message, '[build-only]') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$SDK_ROOT/build-tools/34.0.0/apksigner"
+          OLD_DIR="$RUNNER_TEMP/previous-commercial-build-only"
+          mkdir -p "$OLD_DIR"
+          gh release download latest-apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "AstraVPN-Commercial.apk" \
+            --dir "$OLD_DIR"
+
+          apk_signers() {
+            "$APKSIGNER" verify --print-certs "$1" \
+              | awk -F': ' '/Signer #[0-9]+ certificate SHA-256 digest:/ { print $NF }' \
+              | tr -d ':' | tr '[:upper:]' '[:lower:]' | sort
+          }
+          OLD_SIGNERS="$(apk_signers "$OLD_DIR/AstraVPN-Commercial.apk")"
+          NEW_SIGNERS="$(apk_signers "$GITHUB_WORKSPACE/AstraVPN-Commercial.apk")"
+          if [[ -z "$OLD_SIGNERS" || "$OLD_SIGNERS" != "$NEW_SIGNERS" ]]; then
+            echo "::error::Commercial APK signer differs from the currently published Pro APK"
+            exit 1
+          fi
+          echo "Commercial APK signer matches the currently published Pro APK."
+
       - name: Verify Commercial APK can update the published Pro build
+        id: verify-commercial-update
         if: ${{ !inputs.test_only && !contains(github.event.head_commit.message, '[build-only]') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -304,14 +320,24 @@ jobs:
             echo "::error::Commercial package mismatch: existing=$OLD_PACKAGE new=$NEW_PACKAGE"
             exit 1
           fi
-          if [[ -z "$OLD_CODE" || -z "$NEW_CODE" || "$NEW_CODE" -le "$OLD_CODE" ]]; then
-            echo "::error::Commercial versionCode must increase: existing=$OLD_CODE new=$NEW_CODE"
+          if [[ ! "$OLD_CODE" =~ ^[0-9]+$ || ! "$NEW_CODE" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not read Commercial APK version codes: existing=$OLD_CODE new=$NEW_CODE"
             exit 1
           fi
           if [[ -z "$OLD_SIGNERS" || "$OLD_SIGNERS" != "$NEW_SIGNERS" ]]; then
             echo "::error::Commercial signing certificate differs from the published Pro APK"
             exit 1
           fi
+          if [[ "$NEW_CODE" -eq "$OLD_CODE" ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Commercial versionCode $NEW_CODE is already published with the matching package and signer; skipping duplicate release publication."
+            exit 0
+          fi
+          if [[ "$NEW_CODE" -lt "$OLD_CODE" ]]; then
+            echo "::error::Commercial versionCode must not downgrade: existing=$OLD_CODE new=$NEW_CODE"
+            exit 1
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
           echo "Compatible Pro update verified: package=$NEW_PACKAGE versionCode=$NEW_CODE; signing certificate matches."
 
       - name: Verify package ids, labels and baked server URLs of all 4 APKs
@@ -360,19 +386,21 @@ jobs:
           fail_on_unmatched_files: true
 
       - name: Publish Ready APKs to GitHub Releases
-        # Build-only commits still compile and upload the Actions artifact, but must not alter a release.
-        if: ${{ !inputs.test_only && !contains(github.event.head_commit.message, '[build-only]') }}
+        # Publish only a verified new version from main or a version tag; never replace a release from a feature-branch build or with an already-published version.
+        if: ${{ !inputs.test_only && !contains(github.event.head_commit.message, '[build-only]') && steps.verify-commercial-update.outputs.publish == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.27 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.28 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=63]
+            [versionCode=64]
             [adminVersionCode=12]
 
-            ## 2.10.27 — служебный выпуск
-            - Повышен versionCode до 63, чтобы Android мог установить APK поверх опубликованной версии 62.
-            - Функциональность Android-клиента не менялась; выпуск согласует APK и серверный релиз.
+            ## 2.10.28 — восстановление после мобильных сетевых сбоев
+            - Commercial-клиент выполняет ограниченные повторы временных ошибок API подписки и продолжает редкие проверки, пока экран приложения активен.
+            - Цикл VPN-переподключения просыпается при сетевых событиях; повторы не создают параллельные подключения и не прерывают работающий туннель только из-за смены сети.
+            - Сервер управления и VPN-туннель показывают раздельные состояния; причина сетевого тайм-аута не приписывается VPS или оператору без доказательств.
+            - Поднят versionCode клиента до 64; Go API-константы согласованы с Android-версией.
 
             ## AstraVPN Admin 2.5.0 — управление ценами тарифов
             - В «Касса → Тарифы» задаются месячные базы для RUB, Telegram Stars и USDT.

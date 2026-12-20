@@ -177,11 +177,13 @@ sudo systemctl restart astravpn-bot
 
 Crypto Pay подписывает **неразобранное тело HTTP-запроса** HMAC-SHA-256 с ключом `SHA256(CRYPTO_PAY_API_TOKEN)`; сервер проверяет заголовок `crypto-pay-api-signature`, тип `invoice_paid`, статус `paid`, crypto-деноминацию `USDT` и сумму счёта в сравнении с заказом. Повторная доставка безопасна и не начисляет дни дважды; неоплаченный/отменённый заказ, чужой provider, другая валюта или сумма не принимаются. Не заменяйте API token старым `WebhookSecret` из настроек: это разные ключи и форматы подписи. Если серверный токен не настроен, вебхук отклоняется; бот не сообщает о созданном Crypto Pay-счёте, если провайдер не вернул рабочую ссылку.
 
-Для Docker Compose передайте тот же защищённый файл в Compose (перезапускать контейнер нужно после изменения env):
+Для Docker Compose задайте обязательный сильный `ASTRAVPN_ADMIN_PASSWORD` в отдельном root-only env-файле (`chmod 600`); при отсутствии сервер и Compose откажутся запускаться с небезопасным паролем по умолчанию. В этот же файл можно поместить `CRYPTO_PAY_API_TOKEN`. Затем запустите:
 
 ```bash
-docker compose --env-file /etc/astravpn/cryptopay.env up -d --force-recreate astravpn
+docker compose --env-file /etc/astravpn/compose.env up -d --force-recreate astravpn
 ```
+
+Compose публикует HTTP-панель только на loopback (`127.0.0.1:8080`), чтобы доступ к ней шёл через настроенный HTTPS reverse proxy. Не добавляйте секретный env-файл в Git.
 
 Формат и правила подписи: [официальная документация Crypto Pay API](https://help.send.tg/en/articles/10279948-crypto-pay-api).
 

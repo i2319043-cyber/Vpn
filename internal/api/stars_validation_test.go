@@ -1,59 +1,97 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/i2319043-cyber/Vpn/internal/store"
 )
 
-func TestStarsValidationRejectsInvalidAndUnauthenticatedRequests(t *testing.T) {
-	st := openBankTransferAPITestStore(t)
-	ord, err := st.CreatePaymentOrder(123, "test", "test", "pro_30d", "tg_stars")
+func postStarsTestJSON(handler http.Handler, path string, body any, token string) *httptest.ResponseRecorder {
+	raw, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	return res
+}
+
+func TestStarsValidationRejectsUnauthenticatedAndMismatchedPaymentDetails(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"), "127.0.0.1:0", "test-admin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := st.CreatePaymentOrder(123, "test", "test", "pro_30d", "yookassa")
+	defer st.Close()
+	order, err := st.CreatePaymentOrder(123, "buyer", "Buyer", "pro_30d", "tg_stars")
 	if err != nil {
 		t.Fatal(err)
 	}
+	otherProviderOrder, err := st.CreatePaymentOrder(123, "buyer", "Buyer", "pro_30d", "yookassa")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	server := NewServer(st, nil, false)
-	server.tokens["session"] = time.Now().Add(time.Hour)
+	server.tokens["trusted-session"] = time.Now().Add(time.Hour)
 	handler := server.Handler()
-	body := map[string]any{"order_id": ord.ID, "telegram_user_id": 123, "currency": "XTR", "total_amount": ord.Amount, "external_id": "charge"}
+	valid := starsPaymentDetails{
+		OrderID: order.ID, TelegramUserID: 123, Currency: "XTR", TotalAmount: int64(order.Amount), ExternalID: "telegram-charge-id",
+	}
 	for _, path := range []string{"/api/billing/v1/stars/pre-checkout", "/api/billing/v1/webhook/tg_stars"} {
-		res := apiRequest(handler, http.MethodPost, path, body)
-		if res.Code != http.StatusUnauthorized {
-			t.Fatalf("%s unauthenticated: %d", path, res.Code)
+		if res := postStarsTestJSON(handler, path, valid, ""); res.Code != http.StatusUnauthorized {
+			t.Fatalf("%s unauthenticated status=%d, want 401", path, res.Code)
 		}
 	}
-	// With auth disabled in this isolated handler, exercise all invalid order fields.
-	handler = NewServer(st, nil, true).Handler()
-	for name, replacement := range map[string]map[string]any{
-		"missing":  {"order_id": "missing"},
-		"provider": {"order_id": other.ID},
-		"buyer":    {"telegram_user_id": 124},
-		"amount":   {"total_amount": 1},
-		"currency": {"currency": "USD"},
-	} {
-		bad := make(map[string]any)
-		for k, v := range body {
-			bad[k] = v
-		}
-		for k, v := range replacement {
-			bad[k] = v
-		}
-		for _, path := range []string{"/api/billing/v1/stars/pre-checkout", "/api/billing/v1/webhook/tg_stars"} {
-			if res := apiRequest(handler, http.MethodPost, path, bad); res.Code != http.StatusConflict && !(name == "missing" && res.Code == http.StatusNotFound) {
-				t.Fatalf("%s %s: %d %s", name, path, res.Code, res.Body.String())
+	if res := postStarsTestJSON(handler, "/api/billing/v1/stars/pre-checkout", valid, "trusted-session"); res.Code != http.StatusOK {
+		t.Fatalf("valid pre-checkout returned %d: %s", res.Code, res.Body.String())
+	}
+
+	authOffServer := NewServer(st, nil, true)
+	authOffServer.tokens["trusted-session"] = time.Now().Add(time.Hour)
+	authOffHandler := authOffServer.Handler()
+	if res := postStarsTestJSON(authOffHandler, "/api/billing/v1/stars/pre-checkout", valid, ""); res.Code != http.StatusUnauthorized {
+		t.Fatalf("auth-disabled pre-checkout without a real session returned %d, want 401", res.Code)
+	}
+	if res := postStarsTestJSON(authOffHandler, "/api/billing/v1/webhook/tg_stars", valid, ""); res.Code != http.StatusUnauthorized {
+		t.Fatalf("auth-disabled Stars callback without a real session returned %d, want 401", res.Code)
+	}
+	invalidCases := []struct {
+		name   string
+		change func(*starsPaymentDetails)
+	}{
+		{"unknown order", func(d *starsPaymentDetails) { d.OrderID = "missing-order" }},
+		{"wrong provider", func(d *starsPaymentDetails) { d.OrderID = otherProviderOrder.ID }},
+		{"wrong buyer", func(d *starsPaymentDetails) { d.TelegramUserID++ }},
+		{"wrong currency", func(d *starsPaymentDetails) { d.Currency = "USD" }},
+		{"wrong amount", func(d *starsPaymentDetails) { d.TotalAmount++ }},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := valid
+			tc.change(&bad)
+			if res := postStarsTestJSON(authOffHandler, "/api/billing/v1/stars/pre-checkout", bad, "trusted-session"); res.Code != http.StatusConflict {
+				t.Fatalf("pre-checkout status=%d, want 409: %s", res.Code, res.Body.String())
 			}
-		}
+			if res := postStarsTestJSON(authOffHandler, "/api/billing/v1/webhook/tg_stars", bad, "trusted-session"); res.Code != http.StatusConflict {
+				t.Fatalf("webhook status=%d, want 409: %s", res.Code, res.Body.String())
+			}
+		})
 	}
-	if _, err := st.CancelPaymentOrder(ord.ID); err != nil {
-		t.Fatal(err)
+
+	paid := postStarsTestJSON(authOffHandler, "/api/billing/v1/webhook/tg_stars", valid, "trusted-session")
+	if paid.Code != http.StatusOK {
+		t.Fatalf("valid payment callback returned %d: %s", paid.Code, paid.Body.String())
 	}
-	for _, path := range []string{"/api/billing/v1/stars/pre-checkout", "/api/billing/v1/webhook/tg_stars"} {
-		if res := apiRequest(handler, http.MethodPost, path, body); res.Code != http.StatusConflict {
-			t.Fatalf("canceled %s: %d", path, res.Code)
-		}
+	updated, err := st.GetPaymentOrder(order.ID)
+	if err != nil || updated.Status != "paid" {
+		t.Fatalf("order after valid callback=%+v err=%v", updated, err)
 	}
 }

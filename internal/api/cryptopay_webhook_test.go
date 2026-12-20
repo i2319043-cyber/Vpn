@@ -285,7 +285,7 @@ func TestGenericWebhookCannotCompleteCryptoPayOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := NewServer(st, nil, false).Handler()
-	body := []byte(fmt.Sprintf(`{"order_id":%q,"status":"succeeded"}`, order.ID))
+	body := []byte(fmt.Sprintf(`{"event":"payment.succeeded","object":{"status":"succeeded","amount":{"value":"%.2f","currency":%q},"metadata":{"order_id":%q}}}`, order.Amount, order.Currency, order.ID))
 	mac := hmac.New(sha256.New, []byte(st.GetSettings().WebhookSecret))
 	_, _ = mac.Write(body)
 	req := httptest.NewRequest(http.MethodPost, "/api/billing/v1/webhook/yookassa", bytes.NewReader(body))

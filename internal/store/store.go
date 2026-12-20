@@ -776,6 +776,12 @@ func (s *Store) DeleteNode(nodeID string) error {
 
 // AuthenticateNodeAgent verifies a remote `cmd/vpn-node` bearer token and updates node telemetry/pubkey.
 func (s *Store) AuthenticateNodeAgent(agentToken string, publicKeyHex string, endpoint string, activeSessions int) (*VPNNode, []NodeSyncPeer, ServerSettings, error) {
+	return s.AuthenticateNodeAgentWithTrafficDeltas(agentToken, publicKeyHex, endpoint, activeSessions, nil)
+}
+
+// AuthenticateNodeAgentWithTrafficDeltas authenticates and applies a node's traffic report under
+// one store lock. In particular, no unauthenticated sync request can alter quota counters.
+func (s *Store) AuthenticateNodeAgentWithTrafficDeltas(agentToken string, publicKeyHex string, endpoint string, activeSessions int, trafficDeltas map[string][2]uint64) (*VPNNode, []NodeSyncPeer, ServerSettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -788,6 +794,20 @@ func (s *Store) AuthenticateNodeAgent(agentToken string, publicKeyHex string, en
 	}
 	if matched == nil {
 		return nil, nil, ServerSettings{}, errors.New("invalid node agent token")
+	}
+
+	for peerID, delta := range trafficDeltas {
+		if delta[0] == 0 && delta[1] == 0 {
+			continue
+		}
+		if peer, ok := s.peers[peerID]; ok {
+			if s.rollTrafficPeriodLocked(peer) {
+				s.dirty = true
+			}
+			peer.BytesRx += delta[0]
+			peer.BytesTx += delta[1]
+			s.dirty = true
+		}
 	}
 
 	if publicKeyHex != "" {
@@ -1332,8 +1352,8 @@ const (
 	// updates (that dependency is deliberately absent from the product) — it only asks the
 	// Control Plane. A server still advertising 21 while the APK is 26 tells every customer's
 	// phone there is nothing to install, so bug fixes never reach them.
-	CurrentAndroidVersionCode = 63
-	CurrentAndroidVersionName = "2.10.27"
+	CurrentAndroidVersionCode = 64
+	CurrentAndroidVersionName = "2.10.28"
 	// Self-hosted fallback: served by the Control Plane itself from ./downloads
 	DefaultApkDownloadURL = "/download/AstraVPN.apk"
 

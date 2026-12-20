@@ -10,12 +10,12 @@ import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import com.astravpn.client.ui.MainActivity
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -84,6 +84,8 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
     private var networkCallbackRegistered = false
     private var connectJob: Job? = null
     private val tunnelMutex = Mutex()
+    private val networkRecoverySignals = Channel<Unit>(Channel.CONFLATED)
+    private var lastDefaultNetwork: Network? = null
     private var telemetryJob: Job? = null
 
     // Saved session desired config for automatic Wi-Fi <-> LTE reconnection
@@ -98,37 +100,66 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
 
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        // Retry loop remains active across network changes; it does not race a new handshake
-        // against an existing one when Android reports several networks at once.
+        // Registered as a default-network callback, so these events describe the route used by
+        // ordinary app sockets rather than every simultaneously available Internet network.
         override fun onAvailable(network: Network) {
-            DiagnosticLog.record(this@AstraVpnService, "vpn.network.available")
+            val previous = lastDefaultNetwork
+            lastDefaultNetwork = network
+            DiagnosticLog.record(
+                this@AstraVpnService,
+                "vpn.network.available",
+                "route_changed" to (previous != null && previous != network)
+            )
+            val hasInternet = connectivityManager?.getNetworkCapabilities(network)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            if (hasInternet) signalNetworkRecovery()
         }
 
         override fun onLost(network: Network) {
-            DiagnosticLog.record(this@AstraVpnService, "vpn.network.lost")
+            val wasDefault = lastDefaultNetwork == network
+            if (wasDefault) lastDefaultNetwork = null
+            DiagnosticLog.record(this@AstraVpnService, "vpn.network.lost", "was_default" to wasDefault)
+            if (wasDefault) signalNetworkRecovery()
         }
 
         override fun onUnavailable() {
             DiagnosticLog.record(this@AstraVpnService, "vpn.network.unavailable")
+            signalNetworkRecovery()
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             DiagnosticLog.record(
                 this@AstraVpnService,
                 "vpn.network.capabilities_changed",
-                "validated" to networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                "validated" to validated,
                 "wifi" to networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
                 "cellular" to networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
                 "ethernet" to networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
             )
+            if (hasInternet && network == lastDefaultNetwork) signalNetworkRecovery()
         }
+    }
+
+    private fun signalNetworkRecovery() {
+        // Do not tear down a working tunnel merely because Android reports a network event.
+        // Its watchdog handles an actually dead transport. While connecting/reconnecting, wake
+        // the bounded backoff so recovery does not wait out the full delay after LTE returns.
+        if (!VpnReconnectPolicy.shouldWakeRetryLoop(
+                userRequestedStop = userRequestedStop,
+                hasSavedProfile = activeAstraUri.isNotBlank(),
+                tunnelConnected = _runtimeState.value.state == "CONNECTED"
+            )
+        ) return
+        networkRecoverySignals.trySend(Unit)
     }
 
     private fun beginConnectLoop(trigger: String = "initial") {
         connectJob?.cancel()
         connectJob = serviceScope.launch {
             DiagnosticLog.record(this@AstraVpnService, "vpn.connect_loop.started", "trigger" to trigger)
-            var delayMs = 2000L
+            var delayMs = VpnReconnectPolicy.INITIAL_RETRY_DELAY_MS
             var attempt = 0
             while (isActive && !userRequestedStop) {
                 attempt++
@@ -163,8 +194,11 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                     transport = activeTransportMode, killSwitchActive = false
                 )
                 updateNotification("Нет соединения — повторное подключение")
-                delay(delayMs)
-                delayMs = (delayMs * 2).coerceAtMost(30000L)
+                val networkWokeRetry = withTimeoutOrNull(delayMs) {
+                    networkRecoverySignals.receive()
+                    true
+                } ?: false
+                delayMs = VpnReconnectPolicy.nextDelayAfterFailure(delayMs, networkWokeRetry)
             }
         }
     }
@@ -335,6 +369,15 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                 .addRoute("0.0.0.0", 0)
                 .setBlocking(false)
 
+            // The current server data plane and peer-address validation support IPv4 only. If
+            // the user enabled Kill Switch, route IPv6 into the VPN as well so Android cannot
+            // silently send it over the carrier/Wi-Fi path. Until server-side IPv6 is implemented,
+            // those packets fail closed inside the tunnel instead of leaking outside it.
+            if (killSwitch) {
+                builder.addAddress("fd00:6173:7472::2", 128)
+                builder.addRoute("::", 0)
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setMetered(false)
             }
@@ -426,11 +469,9 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
 
     private fun registerAutoReconnectMonitor() {
         if (networkCallbackRegistered) return
-        val req = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
+        lastDefaultNetwork = connectivityManager?.activeNetwork
         runCatching {
-            connectivityManager?.registerNetworkCallback(req, networkCallback)
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
             networkCallbackRegistered = true
         }.onSuccess {
             DiagnosticLog.record(this, "vpn.network_monitor.registered")
@@ -448,6 +489,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
         runCatching {
             connectivityManager?.unregisterNetworkCallback(networkCallback)
             networkCallbackRegistered = false
+            lastDefaultNetwork = null
         }
     }
 
