@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/i2319043-cyber/Vpn/internal/engine"
 	"github.com/i2319043-cyber/Vpn/internal/store"
+	"github.com/i2319043-cyber/Vpn/internal/tun"
 )
 
 func postStarsTestJSON(handler http.Handler, path string, body any, token string) *httptest.ResponseRecorder {
@@ -39,7 +42,18 @@ func TestStarsValidationRejectsUnauthenticatedAndMismatchedPaymentDetails(t *tes
 		t.Fatal(err)
 	}
 
-	server := NewServer(st, nil, false)
+	settings := st.GetSettings()
+	prefix, err := netip.ParsePrefix(settings.SubnetCIDR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vpnEngine, err := engine.NewServer(st, "127.0.0.1:0", tun.NewVirtualTUN("stars-test", prefix.Addr().As4(), settings.MTU, false), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vpnEngine.Close()
+
+	server := NewServer(st, vpnEngine, false)
 	server.tokens["trusted-session"] = time.Now().Add(time.Hour)
 	handler := server.Handler()
 	valid := starsPaymentDetails{
@@ -80,8 +94,13 @@ func TestStarsValidationRejectsUnauthenticatedAndMismatchedPaymentDetails(t *tes
 			if res := postStarsTestJSON(authOffHandler, "/api/billing/v1/stars/pre-checkout", bad, "trusted-session"); res.Code != http.StatusConflict {
 				t.Fatalf("pre-checkout status=%d, want 409: %s", res.Code, res.Body.String())
 			}
-			if res := postStarsTestJSON(authOffHandler, "/api/billing/v1/webhook/tg_stars", bad, "trusted-session"); res.Code != http.StatusConflict {
-				t.Fatalf("webhook status=%d, want 409: %s", res.Code, res.Body.String())
+			webhook := postStarsTestJSON(authOffHandler, "/api/billing/v1/webhook/tg_stars", bad, "trusted-session")
+			wantWebhookStatus := http.StatusConflict
+			if tc.name == "unknown order" {
+				wantWebhookStatus = http.StatusNotFound
+			}
+			if webhook.Code != wantWebhookStatus {
+				t.Fatalf("webhook status=%d, want %d: %s", webhook.Code, wantWebhookStatus, webhook.Body.String())
 			}
 		})
 	}
