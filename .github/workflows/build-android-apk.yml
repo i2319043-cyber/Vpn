@@ -251,7 +251,8 @@ jobs:
                  ../../AstraVPN-Android.apk ../../AstraVPN-Admin.apk
 
       - name: Verify Commercial APK signer against published Pro build (build-only)
-        if: ${{ !inputs.test_only && contains(github.event.head_commit.message, '[build-only]') }}
+        # Skipped for a deliberate one-time key rotation: dispatch with rotate_signing_key, or put [rotate-key] in the commit message.
+        if: ${{ !inputs.test_only && !inputs.rotate_signing_key && !contains(github.event.head_commit.message, '[rotate-key]') && contains(github.event.head_commit.message, '[build-only]') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
