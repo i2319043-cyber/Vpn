@@ -368,6 +368,25 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: Publish branch-build APKs for manual server updates
+        # Separate prerelease (tag branch-build) so the server can download the APKs without a
+        # GitHub login. Never touches latest-apk, and only runs for this working branch.
+        if: ${{ !inputs.test_only && github.ref == 'refs/heads/arena/1b3f5b23-vpn' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: branch-build
+          target_commitish: ${{ github.sha }}
+          name: "Branch build (manual server update, not an official release)"
+          prerelease: true
+          make_latest: false
+          body: |
+            Built from branch arena/1b3f5b23-vpn for manual server updates. Not an official release.
+            [commit=${{ github.sha }}]
+          files: |
+            AstraVPN-Commercial.apk
+            AstraVPN-Admin-Commercial.apk
+          fail_on_unmatched_files: true
+
       - name: Publish Lab test APK separately
         if: ${{ inputs.test_only }}
         uses: softprops/action-gh-release@v2
