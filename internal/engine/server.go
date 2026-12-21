@@ -227,13 +227,9 @@ func NewServerWithKeyPair(st *store.Store, kp *crypto.KeyPair, udpListenAddr str
 		return nil, fmt.Errorf("invalid server IPv4 subnet %q", settings.SubnetCIDR)
 	}
 
-	udpAddr, err := net.ResolveUDPAddr("udp", udpListenAddr)
+	udpConn, err := listenUDPAddr(udpListenAddr)
 	if err != nil {
-		return nil, fmt.Errorf("resolve UDP %s: %w", udpListenAddr, err)
-	}
-	udpConn, err := net.ListenUDP("udp", udpAddr)
-	if err != nil {
-		return nil, fmt.Errorf("listen UDP %s: %w", udpListenAddr, err)
+		return nil, err
 	}
 	// Большие буферы сокета: на дефолтном rmem_max (~208 КБ) пачка пакетов во время
 	// реаттача мобильной сети или короткого пика CPU переполняет очередь, и теряется

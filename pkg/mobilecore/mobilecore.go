@@ -353,7 +353,11 @@ func (m *MobileTunnel) ActivateTUN(tunFD int) error {
 	m.mu.Lock()
 	m.connectedAt = now
 	m.mu.Unlock()
-	m.notify("CONNECTED", fmt.Sprintf("%s (%s)", cli.AssignedCIDR(), strings.ToUpper(cli.ActiveTransport())))
+	transportLabel := strings.ToUpper(cli.ActiveTransport())
+	if cli.ActiveFamily() == "ipv6" {
+		transportLabel += ", IPv6" // visible in diagnostics: the IPv4 path was unusable
+	}
+	m.notify("CONNECTED", fmt.Sprintf("%s (%s)", cli.AssignedCIDR(), transportLabel))
 	return nil
 }
 
