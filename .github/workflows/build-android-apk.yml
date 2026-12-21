@@ -12,6 +12,10 @@ on:
         description: "Build without publishing APKs or starting the demo server"
         type: boolean
         default: false
+      rotate_signing_key:
+        description: "One-time signing key rotation: skip the same-signer check against the published Pro APK (users must reinstall)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -279,6 +283,7 @@ jobs:
         if: ${{ !inputs.test_only && !contains(github.event.head_commit.message, '[build-only]') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ROTATE_SIGNING_KEY: ${{ inputs.rotate_signing_key }}
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -325,10 +330,13 @@ jobs:
             exit 1
           fi
           if [[ -z "$OLD_SIGNERS" || "$OLD_SIGNERS" != "$NEW_SIGNERS" ]]; then
-            echo "::error::Commercial signing certificate differs from the published Pro APK"
-            exit 1
+            if [[ "${ROTATE_SIGNING_KEY:-false}" != "true" ]]; then
+              echo "::error::Commercial signing certificate differs from the published Pro APK"
+              exit 1
+            fi
+            echo "::warning::Signing key rotation requested: certificate differs from the published Pro APK. Installed users must uninstall the old app and install this build."
           fi
-          if [[ "$NEW_CODE" -eq "$OLD_CODE" ]]; then
+          if [[ "$NEW_CODE" -eq "$OLD_CODE" && "${ROTATE_SIGNING_KEY:-false}" != "true" ]]; then
             echo "publish=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Commercial versionCode $NEW_CODE is already published with the matching package and signer; skipping duplicate release publication."
             exit 0
