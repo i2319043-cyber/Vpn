@@ -251,8 +251,8 @@ jobs:
           ls -lh ../../AstraVPN-Commercial.apk ../../AstraVPN-Admin-Commercial.apk \
                  ../../AstraVPN-Android.apk ../../AstraVPN-Admin.apk
 
-      - name: Verify Commercial APK signer against published Pro build (build-only)
-        # Skipped for a deliberate one-time key rotation: dispatch with rotate_signing_key, or put [rotate-key] in the commit message.
+      - name: Verify Commercial APK signer against published branch build (build-only)
+        # Manual server-update APKs must keep the signer of branch-build; latest-apk is the separate public release lineage.
         if: ${{ !inputs.test_only && !inputs.rotate_signing_key && !contains(github.event.head_commit.message, '[rotate-key]') && contains(github.event.head_commit.message, '[build-only]') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -262,7 +262,7 @@ jobs:
           APKSIGNER="$SDK_ROOT/build-tools/34.0.0/apksigner"
           OLD_DIR="$RUNNER_TEMP/previous-commercial-build-only"
           mkdir -p "$OLD_DIR"
-          gh release download latest-apk \
+          gh release download branch-build \
             --repo "$GITHUB_REPOSITORY" \
             --pattern "AstraVPN-Commercial.apk" \
             --dir "$OLD_DIR"
@@ -278,7 +278,7 @@ jobs:
             echo "::error::Commercial APK signer differs from the currently published Pro APK"
             exit 1
           fi
-          echo "Commercial APK signer matches the currently published Pro APK."
+          echo "Commercial APK signer matches the current branch-build APK."
 
       - name: Verify Commercial APK can update the published Pro build
         id: verify-commercial-update
