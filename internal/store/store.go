@@ -392,6 +392,10 @@ func Open(filePath string, defaultUDPAddr string, defaultAdminPassword string) (
 	if defaultAdminPassword == "" {
 		defaultAdminPassword = "admin"
 	}
+	adminHash, err := HashAdminPassword(defaultAdminPassword)
+	if err != nil {
+		return nil, err
+	}
 
 	s.settings = ServerSettings{
 		ServerName:        "Sweden #1 (Primary)",
@@ -406,7 +410,7 @@ func Open(filePath string, defaultUDPAddr string, defaultAdminPassword string) (
 		MTU:               1380,
 		PrivateKeyHex:     kp.PrivateHex(),
 		PublicKeyHex:      kp.PublicHex(),
-		AdminPassHashHex:  HashPassword(defaultAdminPassword),
+		AdminPassHashHex:  adminHash,
 		WebhookSecret:     "whsec_" + whSecret,
 		BillingPricing:    DefaultBillingPricing(),
 		Obfuscation:       true,
@@ -516,7 +520,9 @@ func (s *Store) ensurePeerTokensAndLocalNodeLocked() bool {
 	return changed
 }
 
-// HashPassword computes a SHA-256 hex digest with domain separation.
+// HashPassword computes the legacy unsalted SHA-256 hex digest with domain separation. It is kept
+// only to recognise (and then upgrade) hashes written by older versions; new passwords are
+// stored with HashAdminPassword.
 func HashPassword(password string) string {
 	sum := sha256.Sum256([]byte("AstraVPN-Admin-v1:" + password))
 	return hex.EncodeToString(sum[:])
@@ -626,7 +632,11 @@ func (s *Store) UpdateSettings(serverName, publicEndpoint string, dns []string, 
 	}
 	s.settings.Obfuscation = obfuscation
 	if strings.TrimSpace(newAdminPassword) != "" {
-		s.settings.AdminPassHashHex = HashPassword(newAdminPassword)
+		hashed, err := HashAdminPassword(newAdminPassword)
+		if err != nil {
+			return s.settings, err
+		}
+		s.settings.AdminPassHashHex = hashed
 	}
 	s.ensurePeerTokensAndLocalNodeLocked()
 	if err := s.saveLocked(); err != nil {
@@ -649,13 +659,6 @@ func (s *Store) UpdateClientLinks(botRenewURL, supportURL, privacyURL *string) e
 		s.settings.PrivacyURL = strings.TrimSpace(*privacyURL)
 	}
 	return s.saveLocked()
-}
-
-// VerifyAdminPassword checks admin login credentials.
-func (s *Store) VerifyAdminPassword(password string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return HashPassword(password) == s.settings.AdminPassHashHex
 }
 
 // --- Multi-Server VPN Node Management (Control Plane <-> Data Plane) ---

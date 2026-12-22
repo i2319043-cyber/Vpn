@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,9 @@ type Server struct {
 
 	tokMu  sync.RWMutex
 	tokens map[string]time.Time
+
+	loginLimit *loginLimiter
+	loginSem   chan struct{}
 }
 
 // NewServer creates the HTTP Control Plane server. The Crypto Pay API token is read only from
@@ -48,6 +52,8 @@ func NewServer(st *store.Store, vpn *engine.Server, disableAuth bool) *Server {
 		authOff:           disableAuth,
 		cryptoPayAPIToken: strings.TrimSpace(os.Getenv("CRYPTO_PAY_API_TOKEN")),
 		tokens:            make(map[string]time.Time),
+		loginLimit:        newLoginLimiter(),
+		loginSem:          make(chan struct{}, loginMaxConcurrent),
 	}
 }
 
@@ -202,7 +208,29 @@ func (s *Server) hasValidSession(r *http.Request) bool {
 	s.tokMu.RLock()
 	exp, ok := s.tokens[token]
 	s.tokMu.RUnlock()
-	return ok && time.Now().Before(exp)
+	if !ok {
+		return false
+	}
+	if !time.Now().Before(exp) {
+		s.tokMu.Lock()
+		delete(s.tokens, token)
+		s.tokMu.Unlock()
+		return false
+	}
+	return true
+}
+
+// purgeExpiredSessions removes admin sessions whose lifetime is over. Without it a token that
+// is never used again (or never logged out) would stay in memory until the next restart.
+func (s *Server) purgeExpiredSessions() {
+	now := time.Now()
+	s.tokMu.Lock()
+	for tok, exp := range s.tokens {
+		if !now.Before(exp) {
+			delete(s.tokens, tok)
+		}
+	}
+	s.tokMu.Unlock()
 }
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -441,6 +469,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	var body struct {
 		Password string `json:"password"`
 	}
@@ -448,10 +477,31 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
 		return
 	}
+
+	key := loginClientKey(r)
+	if ok, retry := s.loginLimit.allow(key); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error": "Слишком много неудачных попыток входа. Повторите позже.",
+		})
+		return
+	}
+	// Bound the number of simultaneous (deliberately slow) password hashes.
+	select {
+	case s.loginSem <- struct{}{}:
+		defer func() { <-s.loginSem }()
+	default:
+		w.Header().Set("Retry-After", "2")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Сервер занят, повторите вход через пару секунд"})
+		return
+	}
+
 	if !s.store.VerifyAdminPassword(body.Password) {
+		s.loginLimit.fail(key)
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Неверный пароль администратора"})
 		return
 	}
+	s.loginLimit.success(key)
 
 	tok, err := crypto.GenerateTokenBase64(24)
 	if err != nil {
@@ -459,6 +509,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	exp := time.Now().Add(7 * 24 * time.Hour)
+	s.purgeExpiredSessions()
 	s.tokMu.Lock()
 	s.tokens[tok] = exp
 	s.tokMu.Unlock()
@@ -469,6 +520,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		Expires:  exp,
 		HttpOnly: true,
+		Secure:   requestIsHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -489,6 +541,8 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
+		Secure:   requestIsHTTPS(r),
+		SameSite: http.SameSiteLaxMode,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
