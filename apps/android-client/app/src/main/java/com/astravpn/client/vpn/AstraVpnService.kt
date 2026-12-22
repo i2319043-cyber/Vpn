@@ -31,10 +31,18 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import kotlin.coroutines.coroutineContext
 
+private fun addressFamilyLabel(value: String?): String = when (value?.trim()?.lowercase()) {
+    "ipv4" -> "IPv4"
+    "ipv6" -> "IPv6"
+    else -> ""
+}
+
 data class TunnelRuntimeStats(
     val state: String = "DISCONNECTED",
     val detail: String = "",
     val transport: String = "auto",
+    // Address family of the actual remote socket that completed the tunnel handshake.
+    val addressFamily: String = "",
     val rxBytes: Long = 0L,
     val txBytes: Long = 0L,
     val rxBps: Long = 0L,
@@ -426,12 +434,15 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
             DiagnosticLog.record(this, "vpn.activateTUN.completed")
             stage = "start_telemetry"
             val negotiated = tunEngine.activeTransport().uppercase()
-            updateNotification("Защищено ($negotiated) · ${preview.assignedIP}")
+            val addressFamily = addressFamilyLabel(tunEngine.activeFamily())
+            val familySuffix = addressFamily.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+            updateNotification("Защищено ($negotiated$familySuffix) · ${preview.assignedIP}")
             startTelemetryLoop(preview.assignedIP, negotiated)
             DiagnosticLog.record(
                 this,
                 "vpn.connection.established",
                 "transport" to negotiated,
+                "address_family" to addressFamily,
                 "kill_switch" to killSwitch
             )
             return true
@@ -555,6 +566,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
                     state = "CONNECTED",
                     detail = "$assignedIp ($negotiatedProto)",
                     transport = tun.activeTransport().ifEmpty { activeTransportMode },
+                    addressFamily = addressFamilyLabel(tun.activeFamily()),
                     rxBytes = curRx,
                     txBytes = curTx,
                     rxBps = dRx,
@@ -601,6 +613,7 @@ class AstraVpnService : VpnService(), SocketProtector, StateListener, HostResolv
             state = nextState,
             detail = nextDetail,
             transport = tun?.activeTransport().orEmpty().ifEmpty { activeTransportMode },
+            addressFamily = runCatching { addressFamilyLabel(tun?.activeFamily()) }.getOrDefault(""),
             rxBytes = tun?.rxBytes ?: 0L,
             txBytes = tun?.txBytes ?: 0L,
             uptimeSec = tun?.uptimeSeconds() ?: 0L,

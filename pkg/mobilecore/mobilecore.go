@@ -383,6 +383,18 @@ func (m *MobileTunnel) ActiveTransport() string {
 	return cli.ActiveTransport()
 }
 
+// ActiveFamily returns "ipv4" or "ipv6" for the remote address family used by
+// the successful tunnel handshake. It is empty until a transport is established.
+func (m *MobileTunnel) ActiveFamily() string {
+	m.mu.Lock()
+	cli := m.client
+	m.mu.Unlock()
+	if cli == nil {
+		return ""
+	}
+	return cli.ActiveFamily()
+}
+
 // Stop gracefully sends an encrypted disconnect frame and closes the tunnel.
 func (m *MobileTunnel) Stop() {
 	m.mu.Lock()

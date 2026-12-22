@@ -420,10 +420,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-apk' }}
-          name: "AstraVPN v2.10.29 — Commercial + Demo Lab editions"
+          name: "AstraVPN v2.10.30 — Commercial + Demo Lab editions"
           body: |
-            [versionCode=65]
+            [versionCode=66]
             [adminVersionCode=12]
+
+            ## 2.10.30 — индикатор адресного семейства активного соединения
+            - В статусе VPN показывается фактическое семейство адреса удалённого сокета успешного рукопожатия: IPv4 или IPv6.
+            - Семейство берётся из установленного UDP/TLS-соединения, а не угадывается по DNS или системному значку VPN.
+            - Уведомление Android также показывает выбранное семейство адресов.
 
             ## 2.10.29 — автоматический запасной путь по IPv6
             - Если IPv4-путь к серверу не работает (частый сбой мобильной сети после переподключения к вышке, при этом IPv6 работает), клиент сам повторяет подключение по IPv6: сначала UDP, затем TLS.

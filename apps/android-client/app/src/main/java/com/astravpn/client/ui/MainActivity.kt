@@ -1584,6 +1584,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     isConnected = tunnelStats.state == "CONNECTED",
                     isConnecting = tunnelStats.state == "CONNECTING",
                     activeProto = tunnelStats.transport.uppercase(),
+                    activeAddressFamily = tunnelStats.addressFamily,
                     countryLabel = selectedNode?.name.orEmpty(),
                     excludedCount = activeSplitApps().size,
                     onOpenSplitTunnel = { showSplitDialog = true },
@@ -2036,6 +2037,7 @@ private fun TopCyberHeader(
     isConnected: Boolean,
     isConnecting: Boolean,
     activeProto: String,
+    activeAddressFamily: String,
     countryLabel: String,
     planName: String,
     planIsTrial: Boolean,
@@ -2044,6 +2046,11 @@ private fun TopCyberHeader(
     onOpenSplitTunnel: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val familyBadge = when (activeAddressFamily.lowercase()) {
+        "ipv4" -> "IPv4"
+        "ipv6" -> "IPv6"
+        else -> ""
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2109,7 +2116,7 @@ private fun TopCyberHeader(
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = if (isConnected) activeProto.ifBlank { "VPN" } else "PRO",
+                            text = if (isConnected) familyBadge.ifBlank { activeProto.ifBlank { "VPN" } } else "PRO",
                             color = if (isConnected) CyberEmeraldBright else CyberCyan,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.ExtraBold,
