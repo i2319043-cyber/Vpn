@@ -32,10 +32,11 @@ jobs:
       - name: Validate deployment scripts and APK publish rollback
         run: |
           set -euo pipefail
-          for script in scripts/auto-update.sh scripts/publish-apk.sh scripts/release.sh scripts/status.sh scripts/tests/test-publish-apk.sh; do
+          for script in scripts/auto-update.sh scripts/publish-apk.sh scripts/release.sh scripts/status.sh scripts/tests/test-publish-apk.sh scripts/tests/test-auto-update-apk-policy.sh; do
             bash -n "$script"
           done
           scripts/tests/test-publish-apk.sh
+          scripts/tests/test-auto-update-apk-policy.sh
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4

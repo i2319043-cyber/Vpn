@@ -217,57 +217,32 @@ cp /opt/astravpn/data/astravpn.db /root/backup-$(date +%F).db
 Сервер поднимается автоматически при загрузке VPS (`systemctl enable`) и перезапускается
 при падении (`Restart=always`). Руками его запускать не нужно — только после правок кода.
 
-### 4. Автоматическая публикация APK на VPS
+### 4. Обновление сервера и APK на выбранной ветке
 
-После успешной CI-сборки и публикации GitHub Release `build-android-apk.yml` автоматически отправляет **точно те подписанные
-Commercial APK**, которые прошли CI, на VPS. Job развёртывания обновляет точный commit сборки, публикует оба APK и проверяет API версии и публичные
-ссылки; если health-check не проходит, возвращает прежние APK, бинарник сервера и systemd unit.
-Устаревший queued deploy прерывается, если ветка уже продвинулась; ежедневный updater ждёт CI, когда
-меняются Android-исходники. Остановленный VPS скрипт автоматически не запускает.
+`astravpn-autoupdate.timer` проверяет ветку из `ASTRAVPN_BRANCH` или текущую ветку checkout раз в сутки
+(04:30 по локальному времени VPS, со случайной задержкой до 45 минут; после пропущенного запуска проверит при загрузке).
+Он автоматически собирает и устанавливает серверный код с вершины только этой ветки. Если изменились
+`apps/android-client` или `internal/store/store.go`, обновление откладывается до передачи соответствующих APK.
 
-Для включения добавьте в **GitHub → Settings → Secrets and variables → Actions**:
+GitHub Actions после успешной сборки публикует Commercial APK в prerelease `branch-build`; это **не запускает
+деплой на VPS**. На текущей ветке APK берутся серверным `/root/update-from-branch.sh`: он сверяет SHA сборки с
+вершиной ветки, скачивает клиентский и Admin APK и вызывает `auto-update.sh` с `--require-apk`, `--expected-commit`
+и `--apk-dir`. Это ручной шаг для релизов Android/версии.
 
-**Repository secrets**
+При обычном обновлении только серверного кода APK не передаются, и `auto-update.sh` оставляет уже опубликованные
+файлы без изменений. Не запускайте на этом VPS `publish-apk.sh` без аргументов: этот режим берёт файлы из
+официального `latest-apk`, который может отставать от `branch-build`. Для явной ручной публикации используйте
+проверенную пару Commercial APK как `publish-apk.sh --files <client.apk> <admin.apk>`.
 
-- `VPS_SSH_HOST` — DNS-имя или IPv4 VPS.
-- `VPS_SSH_USER` — отдельный SSH-пользователь для деплоя.
-- `VPS_SSH_PRIVATE_KEY` — приватный ключ этого пользователя без парольной фразы для unattended CI
-  (не добавляйте его в Git или чат; храните отдельным Actions secret).
-- `VPS_SSH_KNOWN_HOSTS` — заранее и независимо проверенная запись ключа хоста; включён
-  `StrictHostKeyChecking`. Для нестандартного порта используйте формат `[host]:port`.
-
-**Repository variables (необязательно)**
-
-- `VPS_SSH_PORT` — порт SSH, по умолчанию `22`.
-- `ASTRAVPN_DEPLOY_BRANCH` — ветка автоматического выпуска; если не задана, используется
-  `arena/782dbd1d-vpn`. Для постоянной production-ветки задайте её, например, как `main`.
-  `scripts/release.sh` берёт текущую ветку checkout; запускайте его из той же ветки (или задайте
-  `ASTRAVPN_BRANCH`), чтобы push вызвал deploy-job.
-
-SSH-пользователь должен иметь возможность без интерактивного пароля вызвать deploy-скрипт через
-`sudo -n`. Например, в `/etc/sudoers.d/astravpn-deploy` (проверьте через `visudo`):
-
-```sudoers
-astravpn-deploy ALL=(root) NOPASSWD: /opt/astravpn/scripts/auto-update.sh *
-```
-
-Ручной резервный запуск на VPS после успешной сборки:
+Ручной запуск обновления с подготовленными файлами должен содержать точный SHA и абсолютный каталог, например:
 
 ```bash
-sudo /opt/astravpn/scripts/auto-update.sh --force --require-apk --branch <release-branch>
+sudo /opt/astravpn/scripts/auto-update.sh --force --require-apk \
+  --branch arena/1b3f5b23-vpn --expected-commit <полный-SHA> --apk-dir /tmp/release
 ```
 
-Публикация проверяет `/api/auth/status`, объявленный `versionCode` и размер/тип каждого APK по
-публичной ссылке. При обычном ручном обновлении файлов можно также выполнить:
-
-```bash
-sudo /opt/astravpn/scripts/publish-apk.sh
-```
-
-Файлы доступны клиентам по `https://вашдомен/download/AstraVPN.apk` и
-`https://вашдомен/download/AstraVPN-Admin.apk`; обычный `publish-apk.sh` загружает Commercial APK
-из последнего GitHub-релиза и тоже откатывает публикацию, если health-check не проходит.
-
+Скрипт проверяет здоровье Control Plane и ссылки загрузки; если обязательная публикация APK не проходит,
+он откатывает серверный бинарник, systemd unit и APK. Остановленную службу он автоматически не поднимает.
 ---
 
 ## Две редакции APK: Commercial и Demo Lab

@@ -87,6 +87,10 @@ if [[ -n "${APK_DIR}" && "${REQUIRE_APK}" != "1" ]]; then
   echo "--apk-dir требует --require-apk"
   exit 2
 fi
+if [[ "${REQUIRE_APK}" == "1" && -z "${APK_DIR}" ]]; then
+  echo "--require-apk требует --apk-dir с APK, собранными для точного commit; latest-apk не используется как запасной источник."
+  exit 2
+fi
 
 if [[ "${EUID}" -ne 0 ]]; then
   echo "Запустите от root: sudo $0"
@@ -396,24 +400,30 @@ fi
 # ---------------------------------------------------------------- проверка и откат
 say "[6/6] Проверка..."
 if [[ "${PANEL_OK}" == "1" ]]; then
-  APK_PUBLISH_OK=0
-  if [[ -x "${INSTALL_DIR}/scripts/publish-apk.sh" ]]; then
-    say "    публикация и health-check APK..."
-    PUBLISH_ARGS=()
-    if [[ -n "${APK_DIR}" ]]; then
+  APK_PUBLISH_OK=1
+  APK_STATE="unchanged"
+  if [[ -n "${APK_DIR}" ]]; then
+    APK_PUBLISH_OK=0
+    if [[ -x "${INSTALL_DIR}/scripts/publish-apk.sh" ]]; then
+      say "    публикация переданных APK из ${APK_DIR} и health-check..."
       PUBLISH_ARGS=(--files "${APK_DIR}/AstraVPN-Commercial.apk" "${APK_DIR}/AstraVPN-Admin-Commercial.apk")
-    fi
-    if ASTRAVPN_DIR="${INSTALL_DIR}" "${INSTALL_DIR}/scripts/publish-apk.sh" "${PUBLISH_ARGS[@]}" >/tmp/astravpn-publish.log 2>&1; then
-      APK_PUBLISH_OK=1
-      say "    [✓] APK опубликованы и health-check прошёл"
-    else
-      say "    [!] APK не опубликованы или health-check не прошёл — вывод публикации:"
-      if [[ -f /tmp/astravpn-publish.log ]]; then
-        tail -n 40 /tmp/astravpn-publish.log | sed 's/^/        /'
+      if ASTRAVPN_DIR="${INSTALL_DIR}" "${INSTALL_DIR}/scripts/publish-apk.sh" "${PUBLISH_ARGS[@]}" >/tmp/astravpn-publish.log 2>&1; then
+        APK_PUBLISH_OK=1
+        APK_STATE="verified"
+        say "    [✓] переданные APK опубликованы и health-check прошёл"
+      else
+        say "    [!] переданные APK не опубликованы или health-check не прошёл — вывод публикации:"
+        if [[ -f /tmp/astravpn-publish.log ]]; then
+          tail -n 40 /tmp/astravpn-publish.log | sed 's/^/        /'
+        fi
       fi
+    else
+      say "    [!] scripts/publish-apk.sh отсутствует или не исполняемый"
     fi
   else
-    say "    [!] scripts/publish-apk.sh отсутствует или не исполняемый"
+    # Never let a routine server-only update replace branch-build APKs with the older
+    # latest-apk release. APK publication is explicit and requires a staged, exact build.
+    say "    APK не переданы — сохраняю уже опубликованные файлы без изменений"
   fi
 
   if [[ "${REQUIRE_APK}" == "1" && "${APK_PUBLISH_OK}" != "1" ]]; then
@@ -432,7 +442,6 @@ if [[ "${PANEL_OK}" == "1" ]]; then
   fi
 
   RESULT="ok"
-  APK_STATE="verified"
   if [[ "${APK_PUBLISH_OK}" != "1" ]]; then APK_STATE="warning"; fi
   say "[✓] обновление сервера завершено: ${REMOTE_SHA:0:8}, versionCode=${ADVERTISED:-?}, APK=${APK_STATE}"
   mkdir -p "$(dirname "${STATE_FILE}")"
