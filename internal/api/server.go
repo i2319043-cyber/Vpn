@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,24 +31,37 @@ const authCookieName = "astra_admin_session"
 // Server exposes the Control Plane REST API (Admin + Client Subscription API + Node Sync API)
 // and the embedded Admin Management Panel.
 type Server struct {
-	store             *store.Store
-	vpnEngine         *engine.Server
-	authOff           bool
-	cryptoPayAPIToken string
+	store              *store.Store
+	vpnEngine          *engine.Server
+	authOff            bool
+	cryptoPayAPIToken  string
+	yookassaShopID     string
+	yookassaSecret     string
+	yookassaAPIBaseURL string
+	yookassaHTTPClient *http.Client
 
 	tokMu  sync.RWMutex
 	tokens map[string]time.Time
+
+	loginLimit *loginLimiter
+	loginSem   chan struct{}
 }
 
-// NewServer creates the HTTP Control Plane server. The Crypto Pay API token is read only from
-// the server process environment and is never persisted in store settings or returned by an API.
+// NewServer creates the HTTP Control Plane server. Payment-provider credentials are read only
+// from the process environment and are never persisted in store settings or returned by an API.
 func NewServer(st *store.Store, vpn *engine.Server, disableAuth bool) *Server {
 	return &Server{
-		store:             st,
-		vpnEngine:         vpn,
-		authOff:           disableAuth,
-		cryptoPayAPIToken: strings.TrimSpace(os.Getenv("CRYPTO_PAY_API_TOKEN")),
-		tokens:            make(map[string]time.Time),
+		store:              st,
+		vpnEngine:          vpn,
+		authOff:            disableAuth,
+		cryptoPayAPIToken:  strings.TrimSpace(os.Getenv("CRYPTO_PAY_API_TOKEN")),
+		yookassaShopID:     strings.TrimSpace(os.Getenv("YOOKASSA_SHOP_ID")),
+		yookassaSecret:     strings.TrimSpace(os.Getenv("YOOKASSA_SECRET_KEY")),
+		yookassaAPIBaseURL: "https://api.yookassa.ru/v3",
+		yookassaHTTPClient: &http.Client{Timeout: 8 * time.Second},
+		tokens:             make(map[string]time.Time),
+		loginLimit:         newLoginLimiter(),
+		loginSem:           make(chan struct{}, loginMaxConcurrent),
 	}
 }
 
@@ -78,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 
 	// 3. Billing, Telegram Bot & Payment Webhook endpoints (Variant 1)
 	mux.HandleFunc("GET /api/billing/v1/plans", s.handleBillingPlans)
+	mux.HandleFunc("POST /api/billing/v1/stars/pre-checkout", s.requireAuth(s.handleStarsPreCheckout))
 	mux.HandleFunc("GET /api/billing/pricing", s.requireAuth(s.handleGetBillingPricing))
 	mux.HandleFunc("PUT /api/billing/pricing", s.requireAuth(s.handleUpdateBillingPricing))
 	mux.HandleFunc("GET /api/billing/v1/bank-transfer", s.requireAuth(s.handleGetBankTransferSettings))
@@ -135,15 +151,18 @@ func (s *Server) Handler() http.Handler {
 
 func withPermissivePreviewHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if origin != "" {
+			if !isAllowedAPIOrigin(r, origin) {
+				http.Error(w, "origin not allowed", http.StatusForbidden)
+				return
+			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-		} else {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Add("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		}
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -152,10 +171,35 @@ func withPermissivePreviewHeaders(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) isAuthenticated(r *http.Request) bool {
-	if s.authOff {
+// Same-origin is the default. A separately hosted operator UI can opt in through an explicit
+// comma-separated ASTRAVPN_ALLOWED_ORIGINS list; arbitrary reflected origins are never trusted.
+func isAllowedAPIOrigin(r *http.Request, rawOrigin string) bool {
+	origin, err := url.Parse(rawOrigin)
+	if err != nil || origin.Host == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	if strings.EqualFold(origin.Scheme, scheme) && strings.EqualFold(origin.Host, r.Host) {
 		return true
 	}
+	for _, allowed := range strings.Split(os.Getenv("ASTRAVPN_ALLOWED_ORIGINS"), ",") {
+		if strings.EqualFold(strings.TrimSpace(allowed), rawOrigin) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) isAuthenticated(r *http.Request) bool {
+	return s.authOff || s.hasValidSession(r)
+}
+
+// hasValidSession deliberately ignores authOff. Sensitive payment callbacks must still prove
+// possession of the bot's real Control Plane session even on an auth-disabled demo server.
+func (s *Server) hasValidSession(r *http.Request) bool {
 	token := ""
 	if authHdr := r.Header.Get("Authorization"); strings.HasPrefix(authHdr, "Bearer ") {
 		token = strings.TrimPrefix(authHdr, "Bearer ")
@@ -172,7 +216,29 @@ func (s *Server) isAuthenticated(r *http.Request) bool {
 	s.tokMu.RLock()
 	exp, ok := s.tokens[token]
 	s.tokMu.RUnlock()
-	return ok && time.Now().Before(exp)
+	if !ok {
+		return false
+	}
+	if !time.Now().Before(exp) {
+		s.tokMu.Lock()
+		delete(s.tokens, token)
+		s.tokMu.Unlock()
+		return false
+	}
+	return true
+}
+
+// purgeExpiredSessions removes admin sessions whose lifetime is over. Without it a token that
+// is never used again (or never logged out) would stay in memory until the next restart.
+func (s *Server) purgeExpiredSessions() {
+	now := time.Now()
+	s.tokMu.Lock()
+	for tok, exp := range s.tokens {
+		if !now.Before(exp) {
+			delete(s.tokens, tok)
+		}
+	}
+	s.tokMu.Unlock()
 }
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -371,21 +437,21 @@ func (s *Server) handleNodeAgentSync(w http.ResponseWriter, r *http.Request) {
 	}
 	agentToken := strings.TrimSpace(strings.TrimPrefix(authHdr, "Bearer "))
 
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req nodeSyncRequest
-	_ = json.NewDecoder(r.Body).Decode(&req)
-
-	// Apply traffic deltas reported by the remote node before returning fresh peer list
-	for peerID, delta := range req.TrafficDeltas {
-		if delta[0] > 0 || delta[1] > 0 {
-			s.store.AddTraffic(peerID, delta[0], delta[1])
-		}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid sync request"})
+		return
 	}
 
-	node, peers, settings, err := s.store.AuthenticateNodeAgent(
+	// The store verifies this agent's bearer token before applying its traffic deltas,
+	// atomically with the heartbeat so unauthenticated callers cannot consume quota.
+	node, peers, settings, err := s.store.AuthenticateNodeAgentWithTrafficDeltas(
 		agentToken,
 		req.PublicKeyHex,
 		req.Endpoint,
 		req.ActiveSessions,
+		req.TrafficDeltas,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error()})
@@ -411,6 +477,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	var body struct {
 		Password string `json:"password"`
 	}
@@ -418,10 +485,31 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
 		return
 	}
+
+	key := loginClientKey(r)
+	if ok, retry := s.loginLimit.allow(key); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error": "Слишком много неудачных попыток входа. Повторите позже.",
+		})
+		return
+	}
+	// Bound the number of simultaneous (deliberately slow) password hashes.
+	select {
+	case s.loginSem <- struct{}{}:
+		defer func() { <-s.loginSem }()
+	default:
+		w.Header().Set("Retry-After", "2")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Сервер занят, повторите вход через пару секунд"})
+		return
+	}
+
 	if !s.store.VerifyAdminPassword(body.Password) {
+		s.loginLimit.fail(key)
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Неверный пароль администратора"})
 		return
 	}
+	s.loginLimit.success(key)
 
 	tok, err := crypto.GenerateTokenBase64(24)
 	if err != nil {
@@ -429,6 +517,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	exp := time.Now().Add(7 * 24 * time.Hour)
+	s.purgeExpiredSessions()
 	s.tokMu.Lock()
 	s.tokens[tok] = exp
 	s.tokMu.Unlock()
@@ -439,6 +528,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		Expires:  exp,
 		HttpOnly: true,
+		Secure:   requestIsHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -459,6 +549,8 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
+		Secure:   requestIsHTTPS(r),
+		SameSite: http.SameSiteLaxMode,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -555,7 +647,13 @@ type peerView struct {
 
 func (s *Server) toPeerView(p *store.Peer) peerView {
 	allowed, reason := p.IsAllowed()
-	online, sess := s.vpnEngine.IsPeerOnline(p.ID)
+	var (
+		online bool
+		sess   *engine.SessionInfo
+	)
+	if s.vpnEngine != nil {
+		online, sess = s.vpnEngine.IsPeerOnline(p.ID)
+	}
 	maxD := p.MaxDevices
 	if maxD <= 0 {
 		maxD = 3

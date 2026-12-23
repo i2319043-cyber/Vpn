@@ -147,6 +147,12 @@ curl -s http://127.0.0.1:8080/api/auth/status
 `public_endpoint = вашдомен:51820`, `public_tls_endpoint = вашдомен:8443`.
 Если там `127.0.0.1` — клиенты не смогут подключиться, задайте адреса вручную.
 
+### YooKassa (RUB): проверка платежей через API
+
+Укажите HTTPS webhook URL `https://вашдомен/api/billing/v1/webhook/yookassa` в настройках YooKassa. Уведомление само по себе не подтверждает оплату: Control Plane получает платёж по `object.id` через `GET /v3/payments/{id}` с Basic Auth и сверяет `paid`, `status`, сумму, валюту и `metadata.order_id`.
+
+Добавьте `YOOKASSA_SHOP_ID` и `YOOKASSA_SECRET_KEY` в root-only `/opt/astravpn/.env`; этот файл загружают оба сервиса. Не храните их в Git и не отправляйте в чат. После изменения окружения перезапустите `astravpn-server` и `astravpn-bot`. Кнопки оплаты картой появляются в боте только при наличии обоих значений; Control Plane тоже откажет в создании заказа, если его ключи не загружены. Проверка не выполняет платежей: она только запрашивает статус payment ID в YooKassa по входящему notification.
+
 ### Crypto Pay (USDT): безопасная настройка (необязательно)
 
 Для реальных USDT-счетов создайте Crypto Pay app в `@CryptoBot` → **Crypto Pay → My Apps** и включите Webhooks. Укажите HTTPS URL:
@@ -177,11 +183,13 @@ sudo systemctl restart astravpn-bot
 
 Crypto Pay подписывает **неразобранное тело HTTP-запроса** HMAC-SHA-256 с ключом `SHA256(CRYPTO_PAY_API_TOKEN)`; сервер проверяет заголовок `crypto-pay-api-signature`, тип `invoice_paid`, статус `paid`, crypto-деноминацию `USDT` и сумму счёта в сравнении с заказом. Повторная доставка безопасна и не начисляет дни дважды; неоплаченный/отменённый заказ, чужой provider, другая валюта или сумма не принимаются. Не заменяйте API token старым `WebhookSecret` из настроек: это разные ключи и форматы подписи. Если серверный токен не настроен, вебхук отклоняется; бот не сообщает о созданном Crypto Pay-счёте, если провайдер не вернул рабочую ссылку.
 
-Для Docker Compose передайте тот же защищённый файл в Compose (перезапускать контейнер нужно после изменения env):
+Для Docker Compose задайте обязательный сильный `ASTRAVPN_ADMIN_PASSWORD` в отдельном root-only env-файле (`chmod 600`); при отсутствии сервер и Compose откажутся запускаться с небезопасным паролем по умолчанию. В этот же файл можно поместить `CRYPTO_PAY_API_TOKEN`. Затем запустите:
 
 ```bash
-docker compose --env-file /etc/astravpn/cryptopay.env up -d --force-recreate astravpn
+docker compose --env-file /etc/astravpn/compose.env up -d --force-recreate astravpn
 ```
+
+Compose публикует HTTP-панель только на loopback (`127.0.0.1:8080`), чтобы доступ к ней шёл через настроенный HTTPS reverse proxy. Не добавляйте секретный env-файл в Git.
 
 Формат и правила подписи: [официальная документация Crypto Pay API](https://help.send.tg/en/articles/10279948-crypto-pay-api).
 
@@ -215,57 +223,32 @@ cp /opt/astravpn/data/astravpn.db /root/backup-$(date +%F).db
 Сервер поднимается автоматически при загрузке VPS (`systemctl enable`) и перезапускается
 при падении (`Restart=always`). Руками его запускать не нужно — только после правок кода.
 
-### 4. Автоматическая публикация APK на VPS
+### 4. Обновление сервера и APK на выбранной ветке
 
-После успешной CI-сборки и публикации GitHub Release `build-android-apk.yml` автоматически отправляет **точно те подписанные
-Commercial APK**, которые прошли CI, на VPS. Job развёртывания обновляет точный commit сборки, публикует оба APK и проверяет API версии и публичные
-ссылки; если health-check не проходит, возвращает прежние APK, бинарник сервера и systemd unit.
-Устаревший queued deploy прерывается, если ветка уже продвинулась; ежедневный updater ждёт CI, когда
-меняются Android-исходники. Остановленный VPS скрипт автоматически не запускает.
+`astravpn-autoupdate.timer` проверяет ветку из `ASTRAVPN_BRANCH` или текущую ветку checkout раз в сутки
+(04:30 по локальному времени VPS, со случайной задержкой до 45 минут; после пропущенного запуска проверит при загрузке).
+Он автоматически собирает и устанавливает серверный код с вершины только этой ветки. Если изменились
+`apps/android-client` или `internal/store/store.go`, обновление откладывается до передачи соответствующих APK.
 
-Для включения добавьте в **GitHub → Settings → Secrets and variables → Actions**:
+GitHub Actions после успешной сборки публикует Commercial APK в prerelease `branch-build`; это **не запускает
+деплой на VPS**. На текущей ветке APK берутся серверным `/root/update-from-branch.sh`: он сверяет SHA сборки с
+вершиной ветки, скачивает клиентский и Admin APK и вызывает `auto-update.sh` с `--require-apk`, `--expected-commit`
+и `--apk-dir`. Это ручной шаг для релизов Android/версии.
 
-**Repository secrets**
+При обычном обновлении только серверного кода APK не передаются, и `auto-update.sh` оставляет уже опубликованные
+файлы без изменений. Не запускайте на этом VPS `publish-apk.sh` без аргументов: этот режим берёт файлы из
+официального `latest-apk`, который может отставать от `branch-build`. Для явной ручной публикации используйте
+проверенную пару Commercial APK как `publish-apk.sh --files <client.apk> <admin.apk>`.
 
-- `VPS_SSH_HOST` — DNS-имя или IPv4 VPS.
-- `VPS_SSH_USER` — отдельный SSH-пользователь для деплоя.
-- `VPS_SSH_PRIVATE_KEY` — приватный ключ этого пользователя без парольной фразы для unattended CI
-  (не добавляйте его в Git или чат; храните отдельным Actions secret).
-- `VPS_SSH_KNOWN_HOSTS` — заранее и независимо проверенная запись ключа хоста; включён
-  `StrictHostKeyChecking`. Для нестандартного порта используйте формат `[host]:port`.
-
-**Repository variables (необязательно)**
-
-- `VPS_SSH_PORT` — порт SSH, по умолчанию `22`.
-- `ASTRAVPN_DEPLOY_BRANCH` — ветка автоматического выпуска; если не задана, используется
-  `arena/782dbd1d-vpn`. Для постоянной production-ветки задайте её, например, как `main`.
-  `scripts/release.sh` берёт текущую ветку checkout; запускайте его из той же ветки (или задайте
-  `ASTRAVPN_BRANCH`), чтобы push вызвал deploy-job.
-
-SSH-пользователь должен иметь возможность без интерактивного пароля вызвать deploy-скрипт через
-`sudo -n`. Например, в `/etc/sudoers.d/astravpn-deploy` (проверьте через `visudo`):
-
-```sudoers
-astravpn-deploy ALL=(root) NOPASSWD: /opt/astravpn/scripts/auto-update.sh *
-```
-
-Ручной резервный запуск на VPS после успешной сборки:
+Ручной запуск обновления с подготовленными файлами должен содержать точный SHA и абсолютный каталог, например:
 
 ```bash
-sudo /opt/astravpn/scripts/auto-update.sh --force --require-apk --branch <release-branch>
+sudo /opt/astravpn/scripts/auto-update.sh --force --require-apk \
+  --branch arena/1b3f5b23-vpn --expected-commit <полный-SHA> --apk-dir /tmp/release
 ```
 
-Публикация проверяет `/api/auth/status`, объявленный `versionCode` и размер/тип каждого APK по
-публичной ссылке. При обычном ручном обновлении файлов можно также выполнить:
-
-```bash
-sudo /opt/astravpn/scripts/publish-apk.sh
-```
-
-Файлы доступны клиентам по `https://вашдомен/download/AstraVPN.apk` и
-`https://вашдомен/download/AstraVPN-Admin.apk`; обычный `publish-apk.sh` загружает Commercial APK
-из последнего GitHub-релиза и тоже откатывает публикацию, если health-check не проходит.
-
+Скрипт проверяет здоровье Control Plane и ссылки загрузки; если обязательная публикация APK не проходит,
+он откатывает серверный бинарник, systemd unit и APK. Остановленную службу он автоматически не поднимает.
 ---
 
 ## Две редакции APK: Commercial и Demo Lab

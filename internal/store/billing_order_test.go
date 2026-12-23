@@ -6,6 +6,22 @@ import (
 	"testing"
 )
 
+func TestCreatePaymentOrderRejectsUnknownProvider(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "state.json"), "127.0.0.1:0", "test-admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, err := st.CreatePaymentOrder(45002, "buyer", "Buyer", "pro_30d", "unexpected-provider"); err == nil {
+		t.Fatal("unknown provider was silently treated as YooKassa")
+	}
+	orders, _ := st.ListOrders()
+	if len(orders) != 0 {
+		t.Fatalf("unknown provider created payment orders: %+v", orders)
+	}
+}
+
 func TestCanceledPaymentOrderCannotBeCompleted(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "state.json"), "127.0.0.1:0", "test-admin")
 	if err != nil {

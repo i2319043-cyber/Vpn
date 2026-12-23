@@ -35,6 +35,14 @@ type Client struct {
 	activeTransport  string // "udp" or "tls"
 	protectSocket    func(fd int) error
 	resolveHost      func(host string) string
+	// resolveIPv6 overrides the IPv6 address lookup (tests only; nil uses the real resolver).
+	resolveIPv6 func(hostPort string, timeout time.Duration) (string, error)
+	// activeFamily is "ipv4" or "ipv6": the address family of the established session.
+	activeFamily string
+	// lastDefaultUDPTarget / lastDefaultTLSTarget remember what the default family resolved
+	// to, so the IPv6 attempt can be skipped when it would dial the very same address.
+	lastDefaultUDPTarget string
+	lastDefaultTLSTarget string
 
 	// attachMu guards tunDev/ownsTUN. On every reconnection a new session is established
 	// while the previous Client is still forwarding, so old.Close() runs concurrently with
@@ -198,7 +206,7 @@ func (c *Client) Handshake(timeout time.Duration) error {
 		if c.endpointOverride != "" && c.transportPref == "tls" {
 			primary = c.endpointOverride
 		}
-		err := c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, tlsTimeout)
+		err := c.handshakeTLSFamilies(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, tlsTimeout)
 		if err == nil {
 			return nil
 		}
@@ -208,7 +216,7 @@ func (c *Client) Handshake(timeout time.Duration) error {
 		for _, wsEP := range wsFallbackCandidates(primary, c.wsEndpoint) {
 			saved := c.cfg.TLSEndpoint
 			c.cfg.TLSEndpoint = wsEP
-			wsErr := c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, ladderWSTimeout)
+			wsErr := c.handshakeTLSFamilies(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, ladderWSTimeout)
 			c.cfg.TLSEndpoint = saved
 			if wsErr == nil {
 				c.cfg.TLSEndpoint = wsEP
@@ -225,7 +233,7 @@ func (c *Client) Handshake(timeout time.Duration) error {
 		udpBudget = ladderUDPTimeout
 	}
 
-	udpErr := c.handshakeUDP(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, udpBudget)
+	udpErr := c.handshakeUDPFamilies(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, udpBudget)
 	if udpErr == nil {
 		return nil
 	}
@@ -261,7 +269,7 @@ func (c *Client) Handshake(timeout time.Duration) error {
 	for _, ep := range candidates {
 		saved := c.cfg.TLSEndpoint
 		c.cfg.TLSEndpoint = ep
-		err := c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, perCandidate)
+		err := c.handshakeTLSFamilies(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, perCandidate)
 		c.cfg.TLSEndpoint = saved
 		if err == nil {
 			c.cfg.TLSEndpoint = ep // keep the working endpoint for this session
@@ -274,7 +282,7 @@ func (c *Client) Handshake(timeout time.Duration) error {
 	for _, wsEP := range wsFallbackCandidates(c.cfg.TLSEndpoint, c.wsEndpoint) {
 		saved := c.cfg.TLSEndpoint
 		c.cfg.TLSEndpoint = wsEP
-		err := c.handshakeTLS(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, wsBudget)
+		err := c.handshakeTLSFamilies(initPkt, clientEph, clientStaticKP, serverStaticPub, pskBytes, wsBudget)
 		c.cfg.TLSEndpoint = saved
 		if err == nil {
 			c.cfg.TLSEndpoint = wsEP
@@ -471,20 +479,35 @@ func (c *Client) handshakeUDP(
 	_ interface{ Bytes() []byte },
 	pskBytes []byte,
 	timeout time.Duration,
+	fam ipFamily,
 ) error {
-	ep := c.cfg.ServerEndpoint
-	if c.endpointOverride != "" {
-		ep = c.endpointOverride
-	}
-	resolvedUDP, err := resolveHostPortWithFallback(ep, c.resolveHost, 3*time.Second)
-	if err != nil {
-		return fmt.Errorf("resolve UDP endpoint %q: %w", ep, err)
+	ep := c.udpEndpointInUse()
+	var resolvedUDP string
+	var err error
+	if fam == familyIPv6 {
+		resolvedUDP, err = c.resolveIPv6Target(ep, 3*time.Second)
+		if err != nil {
+			return fmt.Errorf("%w: %v", errSkipFamily, err)
+		}
+		if resolvedUDP == c.lastDefaultUDPTarget {
+			return fmt.Errorf("%w: same address as the default attempt", errSkipFamily)
+		}
+	} else {
+		resolvedUDP, err = resolveHostPortWithFallback(ep, c.resolveHost, 3*time.Second)
+		if err != nil {
+			return fmt.Errorf("resolve UDP endpoint %q: %w", ep, err)
+		}
+		c.lastDefaultUDPTarget = resolvedUDP
 	}
 	raddr, err := net.ResolveUDPAddr("udp", resolvedUDP)
 	if err != nil {
 		return fmt.Errorf("resolve UDP endpoint %q: %w", resolvedUDP, err)
 	}
-	udpConn, err := net.ListenUDP("udp", nil)
+	udpNetwork := "udp"
+	if raddr.IP.To4() == nil {
+		udpNetwork = "udp6" // explicit IPv6 socket: fails fast when the device has no IPv6
+	}
+	udpConn, err := net.ListenUDP(udpNetwork, nil)
 	if err != nil {
 		return fmt.Errorf("open client UDP socket: %w", err)
 	}
@@ -547,6 +570,7 @@ func (c *Client) handshakeUDP(
 		c.udpConn = udpConn
 		c.serverAddr = raddr
 		c.activeTransport = "udp"
+		c.activeFamily = familyOfTarget(raddr.String())
 		return nil
 	}
 
@@ -586,11 +610,9 @@ func (c *Client) handshakeTLS(
 	_ interface{ Bytes() []byte },
 	pskBytes []byte,
 	timeout time.Duration,
+	fam ipFamily,
 ) error {
-	tlsEP := c.cfg.TLSEndpoint
-	if c.endpointOverride != "" && c.transportPref == "tls" {
-		tlsEP = c.endpointOverride
-	}
+	tlsEP := c.tlsEndpointInUse()
 	if tlsEP == "" {
 		return errors.New("no tls_endpoint configured for TLS fallback")
 	}
@@ -610,9 +632,19 @@ func (c *Client) handshakeTLS(
 		}
 	}
 
-	dialTarget, err := c.dialTargetForEndpoint(tlsEP, timeout)
+	dialTarget, err := c.dialTargetForEndpointFamily(tlsEP, timeout, fam)
 	if err != nil {
+		if errors.Is(err, errSkipFamily) {
+			return err
+		}
 		return fmt.Errorf("resolve TCP/TLS fallback host: %w", err)
+	}
+	if fam == familyIPv6 {
+		if dialTarget == c.lastDefaultTLSTarget {
+			return fmt.Errorf("%w: same address as the default attempt", errSkipFamily)
+		}
+	} else {
+		c.lastDefaultTLSTarget = dialTarget
 	}
 	rawTCP, err := dialer.Dial("tcp", dialTarget)
 	if err != nil {
@@ -682,6 +714,7 @@ func (c *Client) handshakeTLS(
 	c.tlsStream = fc
 	c.wsConn, _ = streamConn.(*wsBinaryConn)
 	c.activeTransport = "tls"
+	c.activeFamily = familyOfTarget(rawTCP.RemoteAddr().String())
 	return nil
 }
 

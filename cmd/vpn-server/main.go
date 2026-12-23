@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,6 +19,12 @@ import (
 )
 
 func main() {
+	initialAdminPass := strings.TrimSpace(os.Getenv("ASTRAVPN_ADMIN_PASSWORD"))
+	if initialAdminPass == "" {
+		// Compatibility with installer-generated root-only .env files created before the
+		// dedicated variable was introduced; never fall back to a static password.
+		initialAdminPass = os.Getenv("ADMIN_PASSWORD")
+	}
 	var (
 		httpAddr    = flag.String("http", "0.0.0.0:8080", "HTTP address for Admin Panel & API")
 		udpAddr     = flag.String("udp", "0.0.0.0:51820", "UDP listen address for AstraVPN tunnel protocol")
@@ -27,10 +34,13 @@ func main() {
 		dataFile    = flag.String("data", "./data/astravpn.db", "Path to persistent SQLite WAL (.db) or JSON store")
 		tunName     = flag.String("tun", "astra0", "Kernel TUN device name")
 		virtualOnly = flag.Bool("virtual-tun", false, "Force userspace VirtualTUN instead of kernel /dev/net/tun")
-		adminPass   = flag.String("admin-pass", "admin", "Initial admin password if creating fresh store")
+		adminPass   = flag.String("admin-pass", initialAdminPass, "Initial admin password if creating fresh store (or set ASTRAVPN_ADMIN_PASSWORD)")
 		noAuth      = flag.Bool("no-auth", false, "Disable password prompt on the web panel (useful for local demo/preview)")
 	)
 	flag.Parse()
+	if strings.TrimSpace(*adminPass) == "" {
+		log.Fatal("Set a strong initial admin password with --admin-pass or ASTRAVPN_ADMIN_PASSWORD; refusing the insecure default password")
+	}
 
 	st, err := store.Open(*dataFile, *udpAddr, *adminPass)
 	if err != nil {

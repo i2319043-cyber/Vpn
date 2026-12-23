@@ -1,10 +1,7 @@
 package api
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -168,6 +165,16 @@ func (s *Server) handleBotCreateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.Provider = strings.ToLower(strings.TrimSpace(body.Provider))
+	switch body.Provider {
+	case "yookassa", "cryptobot", "tg_stars", "bank_transfer":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported payment provider"})
+		return
+	}
+	if body.Provider == "yookassa" && (s.yookassaShopID == "" || s.yookassaSecret == "") {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "YooKassa is not configured on the Control Plane"})
+		return
+	}
 	if body.Provider == "cryptobot" && strings.TrimSpace(s.cryptoPayAPIToken) == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Crypto Pay is not configured on the Control Plane"})
 		return
@@ -254,6 +261,43 @@ func (s *Server) handleAdminApproveBankTransfer(w http.ResponseWriter, r *http.R
 	})
 }
 
+// starsPaymentDetails are relayed only by the authenticated bot from Telegram updates.
+type starsPaymentDetails struct {
+	OrderID        string `json:"order_id"`
+	TelegramUserID int64  `json:"telegram_user_id"`
+	Currency       string `json:"currency"`
+	TotalAmount    int64  `json:"total_amount"`
+	ExternalID     string `json:"external_id"`
+}
+
+func matchesStarsOrder(ord *store.PaymentOrder, details starsPaymentDetails, allowPaid bool) bool {
+	return ord != nil && ord.Provider == "tg_stars" &&
+		(ord.Status == "pending" || (allowPaid && ord.Status == "paid")) &&
+		details.TelegramUserID > 0 && ord.TelegramUserID == details.TelegramUserID &&
+		details.Currency == "XTR" && ord.Currency == "XTR" &&
+		details.TotalAmount > 0 && ord.Amount == float64(details.TotalAmount)
+}
+
+// handleStarsPreCheckout validates the invoice before the bot authorizes Telegram to charge a user.
+func (s *Server) handleStarsPreCheckout(w http.ResponseWriter, r *http.Request) {
+	if !s.hasValidSession(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "authentication required"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var details starsPaymentDetails
+	if json.NewDecoder(r.Body).Decode(&details) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	ord, err := s.store.GetPaymentOrder(details.OrderID)
+	if err != nil || !matchesStarsOrder(ord, details, false) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "invalid Stars order"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // handlePaymentWebhook processes non-Crypto Pay payment notifications. Crypto Pay has a separate
 // strict signature/event validation path and cannot be bypassed with Admin auth or the generic HMAC.
 func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
@@ -266,6 +310,12 @@ func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unsupported payment provider"})
 		return
 	}
+	// Telegram payment updates are forwarded by our bot, not by Telegram directly. Require
+	// an authenticated Control Plane session for that provider; YooKassa is verified via its API.
+	if provider == "tg_stars" && !s.hasValidSession(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "authentication required"})
+		return
+	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	rawBody, err := io.ReadAll(r.Body)
@@ -274,22 +324,19 @@ func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	settings := s.store.GetSettings()
-	sigHdr := strings.TrimSpace(r.Header.Get("X-Webhook-Signature"))
-	if !s.authOff && settings.WebhookSecret != "" && !s.isAuthenticated(r) {
-		mac := hmac.New(sha256.New, []byte(settings.WebhookSecret))
-		mac.Write(rawBody)
-		expectedHex := hex.EncodeToString(mac.Sum(nil))
-		if !hmac.Equal([]byte(strings.ToLower(sigHdr)), []byte(expectedHex)) {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid webhook HMAC signature"})
-			return
-		}
-	}
-
-	// Parse YooKassa metadata or the order_id used by the internal Telegram Stars callback.
+	// YooKassa notifications are not authenticated by an HMAC header. Treat them only as
+	// prompts to query the authenticated YooKassa API; Telegram Stars remains bot-session-authenticated.
+	// Parse payment notifications or the authenticated Telegram Stars callback.
 	var payload struct {
+		Event   string `json:"event"`
 		OrderID string `json:"order_id"`
 		Object  struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+			Amount struct {
+				Value    string `json:"value"`
+				Currency string `json:"currency"`
+			} `json:"amount"`
 			Metadata struct {
 				OrderID string `json:"order_id"`
 			} `json:"metadata"`
@@ -301,8 +348,32 @@ func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	orderID := payload.OrderID
-	if orderID == "" {
-		orderID = payload.Object.Metadata.OrderID
+	var confirmedPayment *yooKassaPayment
+	if provider == "yookassa" {
+		if payload.Event != "payment.succeeded" || strings.TrimSpace(payload.Object.ID) == "" {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "invalid YooKassa notification event or payment ID"})
+			return
+		}
+		confirmedPayment, err = s.getYooKassaPayment(r.Context(), payload.Object.ID)
+		if err != nil {
+			status := http.StatusBadGateway
+			if errors.Is(err, errYooKassaNotConfigured) {
+				status = http.StatusServiceUnavailable
+			}
+			writeJSON(w, status, map[string]any{"error": "could not verify payment with YooKassa"})
+			return
+		}
+		if strings.TrimSpace(confirmedPayment.Metadata.OrderID) == "" {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "YooKassa payment has no order metadata"})
+			return
+		}
+		if confirmedPayment.Status != "succeeded" || !confirmedPayment.Paid {
+			// A delayed API state must be retryable: do not acknowledge a succeeded notification
+			// until the provider's authoritative payment resource has caught up.
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "YooKassa has not confirmed the payment yet"})
+			return
+		}
+		orderID = confirmedPayment.Metadata.OrderID
 	}
 	if orderID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing order_id in webhook payload"})
@@ -318,8 +389,21 @@ func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not load payment order"})
 		return
 	}
+	if provider == "tg_stars" {
+		var details starsPaymentDetails
+		if json.Unmarshal(rawBody, &details) != nil || strings.TrimSpace(details.ExternalID) == "" || !matchesStarsOrder(ord, details, true) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "invalid Stars payment details"})
+			return
+		}
+	}
 	if ord.Provider != provider {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "payment order provider does not match webhook"})
+		return
+	}
+	if provider == "yookassa" &&
+		(confirmedPayment.Metadata.OrderID != ord.ID || confirmedPayment.Amount.Currency != ord.Currency ||
+			!cryptoPayAmountMatchesOrder(confirmedPayment.Amount.Value, ord.Amount)) {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "YooKassa API payment metadata, currency, or amount does not match the order"})
 		return
 	}
 	if ord.Status != "pending" && ord.Status != "paid" {

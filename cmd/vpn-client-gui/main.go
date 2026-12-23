@@ -15,7 +15,7 @@ import (
 
 func main() {
 	var (
-		httpAddr        = flag.String("http", "0.0.0.0:8081", "HTTP address for Client App UI / Interactive Android Shell")
+		httpAddr        = flag.String("http", "127.0.0.1:8081", "HTTP address for Client App UI / Interactive Android Shell (loopback by default)")
 		controlPlaneURL = flag.String("control-plane", "http://127.0.0.1:8080", "Control Plane base URL for subscription manifest lookup")
 	)
 	flag.Parse()
@@ -27,6 +27,8 @@ func main() {
 		Addr:              *httpAddr,
 		Handler:           daemon.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	go func() {

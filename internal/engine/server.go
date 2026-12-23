@@ -182,11 +182,13 @@ type Server struct {
 	// the certificate for NEW connections while existing tunnels keep running untouched.
 	tlsConfig   *tls.Config
 	tlsCertFile string
-	tlsKeyFile  string
-	tlsMu       sync.Mutex
-	gatewayIP   [4]byte
-	prefixLen   uint16
-	startedAt   time.Time
+	// hsReplay remembers recently accepted handshake inits (see hsreplay.go).
+	hsReplay   *handshakeReplayCache
+	tlsKeyFile string
+	tlsMu      sync.Mutex
+	gatewayIP  [4]byte
+	prefixLen  uint16
+	startedAt  time.Time
 
 	mu          sync.RWMutex
 	bySessionID map[uint32]*peerSession
@@ -227,13 +229,9 @@ func NewServerWithKeyPair(st *store.Store, kp *crypto.KeyPair, udpListenAddr str
 		return nil, fmt.Errorf("invalid server IPv4 subnet %q", settings.SubnetCIDR)
 	}
 
-	udpAddr, err := net.ResolveUDPAddr("udp", udpListenAddr)
+	udpConn, err := listenUDPAddr(udpListenAddr)
 	if err != nil {
-		return nil, fmt.Errorf("resolve UDP %s: %w", udpListenAddr, err)
-	}
-	udpConn, err := net.ListenUDP("udp", udpAddr)
-	if err != nil {
-		return nil, fmt.Errorf("listen UDP %s: %w", udpListenAddr, err)
+		return nil, err
 	}
 	// Большие буферы сокета: на дефолтном rmem_max (~208 КБ) пачка пакетов во время
 	// реаттача мобильной сети или короткого пика CPU переполняет очередь, и теряется
@@ -255,6 +253,7 @@ func NewServerWithKeyPair(st *store.Store, kp *crypto.KeyPair, udpListenAddr str
 		history:     make([]ThroughputSample, 0, HistoryPoints),
 		events:      make([]EventLogEntry, 0, 100),
 		stopCh:      make(chan struct{}),
+		hsReplay:    newHandshakeReplayCache(),
 	}
 
 	srv.addEvent("INFO", fmt.Sprintf("AstraVPN Engine started on UDP %s (interface %s [%s], gateway %s)",
@@ -512,6 +511,25 @@ func (s *Server) processHandshake(raw []byte, transport string, raddr *net.UDPAd
 		return
 	}
 
+	// Replay protection: the MAC is already verified, so only genuine inits reach the cache.
+	replayKey := transport + ":" + remoteLabel
+	if s.hsReplay != nil {
+		switch decision, cached := s.hsReplay.begin(initPkt.MAC, replayKey); decision {
+		case hsResend:
+			// The client retransmitted its init because the response was slow or lost: repeat
+			// the original response instead of creating a second session with different keys.
+			if transport == "tls" && fc != nil {
+				_ = fc.WriteFrame(cached)
+			} else if raddr != nil {
+				_, _ = s.udpConn.WriteToUDP(cached, raddr)
+			}
+			return
+		case hsDrop:
+			s.addEvent("WARN", fmt.Sprintf("Dropped replayed handshake for peer %s from %s (%s)", peer.Name, remoteLabel, transport))
+			return
+		}
+	}
+
 	clientStaticPub, err := crypto.ParsePublicKeyHex(peer.PublicKeyHex)
 	if err != nil {
 		return
@@ -606,6 +624,9 @@ func (s *Server) processHandshake(raw []byte, transport string, raddr *net.UDPAd
 	s.mu.Unlock()
 
 	respWire := resp.Marshal()
+	if s.hsReplay != nil {
+		s.hsReplay.finish(initPkt.MAC, respWire)
+	}
 	if transport == "tls" && fc != nil {
 		_ = fc.WriteFrame(respWire)
 	} else if raddr != nil {

@@ -7,6 +7,8 @@ Wants=network-online.target
 Type=simple
 User=root
 WorkingDirectory=/opt/astravpn
+# Credentials are loaded from root-only environment files, never embedded in process arguments.
+EnvironmentFile=/opt/astravpn/.env
 # Optional Crypto Pay token used only for webhook signature verification; never stored in app settings.
 EnvironmentFile=-/etc/astravpn/cryptopay.env
 # Where /download/<name>.apk is served from. Set explicitly rather than relying on the code
@@ -16,8 +18,8 @@ Environment=ASTRAVPN_DOWNLOAD_DIR=/opt/astravpn/downloads
 ExecStartPre=/opt/astravpn/scripts/enable-nat.sh 10.8.0.0/24
 ExecStart=/opt/astravpn/bin/vpn-server \
   --http 127.0.0.1:8080 \
-  --udp 0.0.0.0:51820 \
-  --tls 0.0.0.0:8443 \
+  --udp [::]:51820 \
+  --tls [::]:8443 \
   --tls-cert /opt/astravpn/data/tls/fullchain.pem \
   --tls-key /opt/astravpn/data/tls/privkey.pem \
   --data /opt/astravpn/data/astravpn.db

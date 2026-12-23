@@ -392,6 +392,10 @@ func Open(filePath string, defaultUDPAddr string, defaultAdminPassword string) (
 	if defaultAdminPassword == "" {
 		defaultAdminPassword = "admin"
 	}
+	adminHash, err := HashAdminPassword(defaultAdminPassword)
+	if err != nil {
+		return nil, err
+	}
 
 	s.settings = ServerSettings{
 		ServerName:        "Sweden #1 (Primary)",
@@ -406,7 +410,7 @@ func Open(filePath string, defaultUDPAddr string, defaultAdminPassword string) (
 		MTU:               1380,
 		PrivateKeyHex:     kp.PrivateHex(),
 		PublicKeyHex:      kp.PublicHex(),
-		AdminPassHashHex:  HashPassword(defaultAdminPassword),
+		AdminPassHashHex:  adminHash,
 		WebhookSecret:     "whsec_" + whSecret,
 		BillingPricing:    DefaultBillingPricing(),
 		Obfuscation:       true,
@@ -516,7 +520,9 @@ func (s *Store) ensurePeerTokensAndLocalNodeLocked() bool {
 	return changed
 }
 
-// HashPassword computes a SHA-256 hex digest with domain separation.
+// HashPassword computes the legacy unsalted SHA-256 hex digest with domain separation. It is kept
+// only to recognise (and then upgrade) hashes written by older versions; new passwords are
+// stored with HashAdminPassword.
 func HashPassword(password string) string {
 	sum := sha256.Sum256([]byte("AstraVPN-Admin-v1:" + password))
 	return hex.EncodeToString(sum[:])
@@ -626,7 +632,11 @@ func (s *Store) UpdateSettings(serverName, publicEndpoint string, dns []string, 
 	}
 	s.settings.Obfuscation = obfuscation
 	if strings.TrimSpace(newAdminPassword) != "" {
-		s.settings.AdminPassHashHex = HashPassword(newAdminPassword)
+		hashed, err := HashAdminPassword(newAdminPassword)
+		if err != nil {
+			return s.settings, err
+		}
+		s.settings.AdminPassHashHex = hashed
 	}
 	s.ensurePeerTokensAndLocalNodeLocked()
 	if err := s.saveLocked(); err != nil {
@@ -649,13 +659,6 @@ func (s *Store) UpdateClientLinks(botRenewURL, supportURL, privacyURL *string) e
 		s.settings.PrivacyURL = strings.TrimSpace(*privacyURL)
 	}
 	return s.saveLocked()
-}
-
-// VerifyAdminPassword checks admin login credentials.
-func (s *Store) VerifyAdminPassword(password string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return HashPassword(password) == s.settings.AdminPassHashHex
 }
 
 // --- Multi-Server VPN Node Management (Control Plane <-> Data Plane) ---
@@ -776,6 +779,12 @@ func (s *Store) DeleteNode(nodeID string) error {
 
 // AuthenticateNodeAgent verifies a remote `cmd/vpn-node` bearer token and updates node telemetry/pubkey.
 func (s *Store) AuthenticateNodeAgent(agentToken string, publicKeyHex string, endpoint string, activeSessions int) (*VPNNode, []NodeSyncPeer, ServerSettings, error) {
+	return s.AuthenticateNodeAgentWithTrafficDeltas(agentToken, publicKeyHex, endpoint, activeSessions, nil)
+}
+
+// AuthenticateNodeAgentWithTrafficDeltas authenticates and applies a node's traffic report under
+// one store lock. In particular, no unauthenticated sync request can alter quota counters.
+func (s *Store) AuthenticateNodeAgentWithTrafficDeltas(agentToken string, publicKeyHex string, endpoint string, activeSessions int, trafficDeltas map[string][2]uint64) (*VPNNode, []NodeSyncPeer, ServerSettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -788,6 +797,20 @@ func (s *Store) AuthenticateNodeAgent(agentToken string, publicKeyHex string, en
 	}
 	if matched == nil {
 		return nil, nil, ServerSettings{}, errors.New("invalid node agent token")
+	}
+
+	for peerID, delta := range trafficDeltas {
+		if delta[0] == 0 && delta[1] == 0 {
+			continue
+		}
+		if peer, ok := s.peers[peerID]; ok {
+			if s.rollTrafficPeriodLocked(peer) {
+				s.dirty = true
+			}
+			peer.BytesRx += delta[0]
+			peer.BytesTx += delta[1]
+			s.dirty = true
+		}
 	}
 
 	if publicKeyHex != "" {
@@ -1332,8 +1355,8 @@ const (
 	// updates (that dependency is deliberately absent from the product) — it only asks the
 	// Control Plane. A server still advertising 21 while the APK is 26 tells every customer's
 	// phone there is nothing to install, so bug fixes never reach them.
-	CurrentAndroidVersionCode = 63
-	CurrentAndroidVersionName = "2.10.27"
+	CurrentAndroidVersionCode = 66
+	CurrentAndroidVersionName = "2.10.30"
 	// Self-hosted fallback: served by the Control Plane itself from ./downloads
 	DefaultApkDownloadURL = "/download/AstraVPN.apk"
 

@@ -353,7 +353,11 @@ func (m *MobileTunnel) ActivateTUN(tunFD int) error {
 	m.mu.Lock()
 	m.connectedAt = now
 	m.mu.Unlock()
-	m.notify("CONNECTED", fmt.Sprintf("%s (%s)", cli.AssignedCIDR(), strings.ToUpper(cli.ActiveTransport())))
+	transportLabel := strings.ToUpper(cli.ActiveTransport())
+	if cli.ActiveFamily() == "ipv6" {
+		transportLabel += ", IPv6" // visible in diagnostics: the IPv4 path was unusable
+	}
+	m.notify("CONNECTED", fmt.Sprintf("%s (%s)", cli.AssignedCIDR(), transportLabel))
 	return nil
 }
 
@@ -377,6 +381,18 @@ func (m *MobileTunnel) ActiveTransport() string {
 		return ""
 	}
 	return cli.ActiveTransport()
+}
+
+// ActiveFamily returns "ipv4" or "ipv6" for the remote address family used by
+// the successful tunnel handshake. It is empty until a transport is established.
+func (m *MobileTunnel) ActiveFamily() string {
+	m.mu.Lock()
+	cli := m.client
+	m.mu.Unlock()
+	if cli == nil {
+		return ""
+	}
+	return cli.ActiveFamily()
 }
 
 // Stop gracefully sends an encrypted disconnect frame and closes the tunnel.

@@ -8,25 +8,24 @@ import (
 	"testing"
 )
 
-func TestCardPaymentsAreAbsentFromMenu(t *testing.T) {
-	bot := &BotService{bankTransferSettings: botBankTransferSettings{Enabled: true}}
-	found := map[string]bool{}
-	for _, row := range bot.mainMenuKeyboard() {
-		for _, button := range row {
-			if strings.Contains(button.CallbackData, ":yookassa") {
-				t.Fatalf("card payment button still visible: %+v", button)
-			}
-			for _, provider := range []string{"tg_stars", "cryptobot", "bank_transfer"} {
-				if strings.HasSuffix(button.CallbackData, ":"+provider) {
-					found[provider] = true
+func TestYooKassaPaymentButtonsRequireCredentials(t *testing.T) {
+	countYooKassaButtons := func(bot *BotService) int {
+		count := 0
+		for _, row := range bot.mainMenuKeyboard() {
+			for _, button := range row {
+				if strings.HasSuffix(button.CallbackData, ":yookassa") {
+					count++
 				}
 			}
 		}
+		return count
 	}
-	for _, provider := range []string{"tg_stars", "cryptobot", "bank_transfer"} {
-		if !found[provider] {
-			t.Errorf("payment method %s missing from menu", provider)
-		}
+	if got := countYooKassaButtons(&BotService{}); got != 0 {
+		t.Fatalf("YooKassa buttons without credentials = %d, want 0", got)
+	}
+	configured := &BotService{yookassaShopID: "shop", yookassaSecret: "secret"}
+	if got := countYooKassaButtons(configured); got != 3 {
+		t.Fatalf("YooKassa buttons with credentials = %d, want 3", got)
 	}
 }
 
@@ -53,7 +52,7 @@ func TestOldCardButtonDoesNotCreateOrder(t *testing.T) {
 	bot.handleUpdate(tgUpdate{CallbackQuery: &tgCallbackQuery{
 		ID: "old-card-button", From: tgUser{ID: 42}, Message: &tgMessage{Chat: tgChat{ID: 42}}, Data: "buy:pro_30d:yookassa",
 	}})
-	if !strings.Contains(text, "Оплата картой пока не настроена") {
+	if !strings.Contains(text, "Оплата YooKassa не настроена") {
 		t.Fatalf("old card button response = %q", text)
 	}
 }

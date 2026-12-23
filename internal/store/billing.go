@@ -245,8 +245,9 @@ func (s *Store) CreatePaymentOrder(telegramID int64, username string, displayNam
 			Instructions:   bankTransfer.Instructions,
 			QRPayload:      bankTransfer.QRPayload,
 		}
+	case "yookassa":
 	default:
-		provider = "yookassa"
+		return nil, fmt.Errorf("unsupported payment provider %q", provider)
 	}
 
 	// Ensure peer record exists for this Telegram user (inactive until paid if brand-new)

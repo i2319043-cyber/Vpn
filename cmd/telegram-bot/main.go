@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -120,6 +121,7 @@ type BotService struct {
 	apkDownloadURL       string
 	yookassaShopID       string
 	yookassaSecret       string
+	yookassaAPIBaseURL   string
 	cryptobotToken       string
 	botUsername          string
 	httpClient           *http.Client
@@ -174,7 +176,7 @@ func main() {
 	var (
 		botToken       = flag.String("bot-token", os.Getenv("TELEGRAM_BOT_TOKEN"), "Telegram Bot Token from @BotFather")
 		controlURL     = flag.String("control-url", "http://127.0.0.1:8080", "AstraVPN Control Plane base URL")
-		adminPass      = flag.String("admin-pass", "admin", "Control Plane admin password")
+		adminPass      = flag.String("admin-pass", os.Getenv("ADMIN_PASSWORD"), "Control Plane admin password (or set ADMIN_PASSWORD)")
 		publicURL      = flag.String("public-url", os.Getenv("ASTRAVPN_PUBLIC_URL"), "Public HTTPS origin of the Control Plane (used for 1-tap connect links)")
 		apkDownloadURL = flag.String("apk-url", os.Getenv("ASTRAVPN_APK_URL"), "Direct link to download AstraVPN Android APK (defaults to <public-url>/download/AstraVPN.apk)")
 		yooShopID      = flag.String("yookassa-shop-id", os.Getenv("YOOKASSA_SHOP_ID"), "YooKassa Shop ID for real RUB checkout links")
@@ -182,6 +184,9 @@ func main() {
 		cryptoToken    = flag.String("cryptobot-token", cryptoPayAPIToken, "Crypto Pay API token for real USDT invoices")
 	)
 	flag.Parse()
+	if strings.TrimSpace(*adminPass) == "" {
+		log.Fatal("Set the Control Plane password with --admin-pass or ADMIN_PASSWORD")
+	}
 
 	if strings.TrimSpace(*botToken) == "" {
 		log.Fatal("TELEGRAM_BOT_TOKEN or --bot-token is required (get one from @BotFather)")
@@ -276,12 +281,16 @@ func (b *BotService) authenticateAdmin(password string) error {
 }
 
 func (b *BotService) cpRequest(method, path string, body any) ([]byte, int, error) {
+	return b.cpRequestContext(context.Background(), method, path, body)
+}
+
+func (b *BotService) cpRequestContext(ctx context.Context, method, path string, body any) ([]byte, int, error) {
 	var rdr io.Reader
 	if body != nil {
 		raw, _ := json.Marshal(body)
 		rdr = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, b.controlPlaneURL+path, rdr)
+	req, err := http.NewRequestWithContext(ctx, method, b.controlPlaneURL+path, rdr)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -311,14 +320,15 @@ func (b *BotService) cancelPaymentOrder(orderID string) error {
 
 func (b *BotService) notifyInvoiceFailure(chatID int64, orderID, provider string, invoiceErr error, keyboard [][]inlineButton) {
 	if invoiceErr != nil {
-		log.Printf("Could not create %s invoice for order %s: %v", provider, orderID, invoiceErr)
+		log.Printf("Could not confirm %s invoice creation for order %s: %v", provider, orderID, invoiceErr)
 	}
-	if err := b.cancelPaymentOrder(orderID); err != nil {
-		log.Printf("Could not cancel failed %s order %s: %v", provider, orderID, err)
-		b.sendMessage(chatID, "⚠️ Не удалось получить платёжный счёт и автоматически закрыть заказ. Оплата не подтверждена; не оплачивайте повторно, если видите списание, обратитесь в поддержку.", keyboard)
-		return
-	}
-	b.sendMessage(chatID, "⚠️ Не удалось создать платёжный счёт. Оплата не начата, заказ отменён. Попробуйте позже.", keyboard)
+	// A timeout or malformed response does not prove that the provider rejected the request:
+	// it may have created a payable invoice before the connection failed. Keep the order pending
+	// so a verified webhook can still grant access if payment actually completes.
+	b.sendMessage(chatID, fmt.Sprintf(
+		"⚠️ Не удалось подтвердить создание счёта. Заказ %s оставлен в ожидании проверки; не оплачивайте его без рабочей ссылки. Если списание уже произошло, обратитесь в поддержку и укажите номер заказа.",
+		orderID,
+	), keyboard)
 }
 
 func (b *BotService) getUpdates(offset int64) ([]tgUpdate, error) {
@@ -454,27 +464,51 @@ func (b *BotService) answerPreCheckoutQuery(queryID string, ok bool, errMsg stri
 		payload["error_message"] = errMsg
 	}
 	raw, _ := json.Marshal(payload)
-	_, _ = b.httpClient.Post(
-		fmt.Sprintf("https://api.telegram.org/bot%s/answerPreCheckoutQuery", b.botToken),
-		"application/json",
-		bytes.NewReader(raw),
-	)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		fmt.Sprintf("https://api.telegram.org/bot%s/answerPreCheckoutQuery", b.botToken), bytes.NewReader(raw))
+	if err != nil {
+		log.Printf("Could not prepare Stars pre-checkout answer: %v", err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		log.Printf("Could not send Stars pre-checkout answer: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("Telegram rejected Stars pre-checkout answer: HTTP %d", resp.StatusCode)
+	}
 }
 
 // createYooKassaPayment calls the real YooKassa API v3 (`POST https://api.yookassa.ru/v3/payments`)
 // when YOOKASSA_SHOP_ID and YOOKASSA_SECRET_KEY are configured.
 func (b *BotService) createYooKassaPayment(orderID, planName string, amountRUB float64) (string, error) {
-	if b.yookassaShopID == "" || b.yookassaSecret == "" {
-		return "", nil
+	if !b.yooKassaConfigured() {
+		return "", fmt.Errorf("YooKassa credentials (shop ID and secret key) are required")
 	}
-	returnURL := "https://t.me/" + nonEmptyStr(b.botUsername, "bot")
+	if strings.TrimSpace(orderID) == "" || amountRUB <= 0 {
+		return "", fmt.Errorf("invalid YooKassa order details")
+	}
+	returnURL := strings.TrimRight(strings.TrimSpace(b.publicBaseURL()), "/")
+	if username := strings.TrimSpace(b.botUsername); username != "" {
+		returnURL = "https://t.me/" + username
+	}
+	parsedReturnURL, err := url.Parse(returnURL)
+	if err != nil || !strings.EqualFold(parsedReturnURL.Scheme, "https") || parsedReturnURL.Hostname() == "" || parsedReturnURL.User != nil {
+		return "", fmt.Errorf("a valid HTTPS YooKassa return URL is not configured")
+	}
 	bodyMap := map[string]any{
 		"amount": map[string]string{
 			"value":    fmt.Sprintf("%.2f", amountRUB),
 			"currency": "RUB",
 		},
-		"capture":     true,
-		"description": fmt.Sprintf("AstraVPN — %s (%s)", planName, orderID),
+		"capture":             true,
+		"payment_method_data": map[string]string{"type": "bank_card"},
+		"description":         fmt.Sprintf("AstraVPN — %s (%s)", planName, orderID),
 		"confirmation": map[string]string{
 			"type":       "redirect",
 			"return_url": returnURL,
@@ -483,29 +517,55 @@ func (b *BotService) createYooKassaPayment(orderID, planName string, amountRUB f
 			"order_id": orderID,
 		},
 	}
-	raw, _ := json.Marshal(bodyMap)
-	req, err := http.NewRequest(http.MethodPost, "https://api.yookassa.ru/v3/payments", bytes.NewReader(raw))
+	raw, err := json.Marshal(bodyMap)
+	if err != nil {
+		return "", err
+	}
+	apiBaseURL := strings.TrimRight(strings.TrimSpace(b.yookassaAPIBaseURL), "/")
+	if apiBaseURL == "" {
+		apiBaseURL = "https://api.yookassa.ru/v3"
+	}
+	req, err := http.NewRequest(http.MethodPost, apiBaseURL+"/payments", bytes.NewReader(raw))
 	if err != nil {
 		return "", err
 	}
 	req.SetBasicAuth(b.yookassaShopID, b.yookassaSecret)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Idempotence-Key", orderID)
 
-	resp, err := b.httpClient.Do(req)
+	client := b.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("YooKassa payment request failed: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("YooKassa payment API returned HTTP %d", resp.StatusCode)
+	}
 	var parsed struct {
+		ID           string `json:"id"`
+		Status       string `json:"status"`
 		Confirmation struct {
 			ConfirmationURL string `json:"confirmation_url"`
 		} `json:"confirmation"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return "", err
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&parsed); err != nil {
+		return "", fmt.Errorf("invalid YooKassa payment response: %w", err)
 	}
-	return parsed.Confirmation.ConfirmationURL, nil
+	if parsed.ID == "" || parsed.Status != "pending" {
+		return "", fmt.Errorf("YooKassa did not return a pending payment")
+	}
+	confirmationURL := strings.TrimSpace(parsed.Confirmation.ConfirmationURL)
+	parsedURL, err := url.Parse(confirmationURL)
+	if err != nil || !strings.EqualFold(parsedURL.Scheme, "https") || parsedURL.Hostname() == "" || parsedURL.User != nil {
+		return "", fmt.Errorf("YooKassa response did not include a valid HTTPS confirmation URL")
+	}
+	return confirmationURL, nil
 }
 
 // createCryptoBotInvoice calls the real @CryptoBot Crypto Pay API (`POST https://pay.crypt.bot/api/createInvoice`)
@@ -724,6 +784,10 @@ func formatStarsAmount(amount int) string {
 	return fmt.Sprintf("%d %s", amount, unit)
 }
 
+func (b *BotService) yooKassaConfigured() bool {
+	return strings.TrimSpace(b.yookassaShopID) != "" && strings.TrimSpace(b.yookassaSecret) != ""
+}
+
 func (b *BotService) mainMenuKeyboard() [][]inlineButton {
 	plans := b.currentTariffPlans()
 	month := planByID(plans, "pro_30d")
@@ -746,6 +810,15 @@ func (b *BotService) mainMenuKeyboard() [][]inlineButton {
 			{Text: fmt.Sprintf("🪙 1 год — %s USDT", formatUSDTAmount(year.PriceUSDT)), CallbackData: "buy:pro_365d:cryptobot"},
 		},
 	}
+	if b.yooKassaConfigured() {
+		keyboard = append(keyboard,
+			[]inlineButton{
+				{Text: fmt.Sprintf("💳 Карта · 1 мес · %d ₽", month.PriceRUB), CallbackData: "buy:pro_30d:yookassa"},
+				{Text: fmt.Sprintf("💳 Карта · 3 мес · %d ₽", quarter.PriceRUB), CallbackData: "buy:pro_90d:yookassa"},
+			},
+			[]inlineButton{{Text: fmt.Sprintf("💳 Карта · 1 год · %d ₽", year.PriceRUB), CallbackData: "buy:pro_365d:yookassa"}},
+		)
+	}
 	bank := b.currentBankTransferSettings()
 	if bank.Enabled {
 		keyboard = append(keyboard,
@@ -765,9 +838,17 @@ func formatBankAmount(amount float64) string {
 }
 
 func (b *BotService) handleUpdate(upd tgUpdate) {
-	// 1. Confirm Telegram Stars PreCheckoutQuery within 10 seconds
-	if upd.PreCheckoutQuery != nil {
-		b.answerPreCheckoutQuery(upd.PreCheckoutQuery.ID, true, "")
+	// Telegram requires a pre-checkout answer within 10 seconds. Validate the pending order
+	// against the sender, currency and amount before allowing Telegram to charge them.
+	if q := upd.PreCheckoutQuery; q != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		_, code, err := b.cpRequestContext(ctx, http.MethodPost, "/api/billing/v1/stars/pre-checkout", map[string]any{
+			"order_id": q.InvoicePayload, "telegram_user_id": q.From.ID,
+			"currency": q.Currency, "total_amount": q.TotalAmount,
+		})
+		cancel()
+		ok := err == nil && code == http.StatusOK
+		b.answerPreCheckoutQuery(q.ID, ok, "Не удалось проверить заказ. Создайте новый счёт или обратитесь в поддержку.")
 		return
 	}
 
@@ -776,8 +857,11 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 		sp := upd.Message.SuccessfulPayment
 		chatID := upd.Message.Chat.ID
 		raw, code, err := b.cpRequest(http.MethodPost, "/api/billing/v1/webhook/tg_stars", map[string]any{
-			"order_id":    sp.InvoicePayload,
-			"external_id": sp.TelegramPaymentChargeID,
+			"order_id":         sp.InvoicePayload,
+			"external_id":      sp.TelegramPaymentChargeID,
+			"telegram_user_id": upd.Message.From.ID,
+			"currency":         sp.Currency,
+			"total_amount":     sp.TotalAmount,
 		})
 		if err != nil || code != http.StatusOK {
 			b.sendMessage(chatID, "⚠️ Оплата получена, но возникла задержка активации. Напишите в поддержку.", b.mainMenuKeyboard())
@@ -985,9 +1069,9 @@ func (b *BotService) handleUpdate(upd tgUpdate) {
 			}
 			planID, provider := parts[1], parts[2]
 			// Old Telegram messages retain their buttons after the menu changes.
-			if provider == "yookassa" {
+			if provider == "yookassa" && !b.yooKassaConfigured() {
 				b.answerCallback(cb.ID, "Оплата картой временно недоступна")
-				b.sendMessage(chatID, "⚠️ Оплата картой пока не настроена. Выберите другой способ оплаты в меню.", b.mainMenuKeyboard())
+				b.sendMessage(chatID, "⚠️ Оплата YooKassa не настроена. Заказ и платёж не созданы.", b.mainMenuKeyboard())
 				return
 			}
 			if provider == "cryptobot" && strings.TrimSpace(b.cryptobotToken) == "" {

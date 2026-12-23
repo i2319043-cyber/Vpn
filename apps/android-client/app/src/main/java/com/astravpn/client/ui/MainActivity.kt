@@ -79,6 +79,7 @@ import com.astravpn.client.data.SubscriptionRepository
 import com.astravpn.client.data.NetworkRestoreRetryGate
 import com.astravpn.client.data.SubscriptionSyncGate
 import com.astravpn.client.data.SubscriptionSyncRetryPolicy
+import com.astravpn.client.data.isTransientNetworkFailure
 import com.astravpn.client.data.subscriptionSuccessBanner
 import com.astravpn.client.data.VpnNodeItem
 import com.astravpn.client.vpn.AstraVpnService
@@ -86,16 +87,13 @@ import com.astravpn.client.vpn.TunnelRuntimeStats
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.ConnectException
 import java.net.HttpURLConnection
-import java.net.NoRouteToHostException
-import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.net.URL
-import javax.net.ssl.SSLException
 
 class MainActivity : ComponentActivity() {
 
@@ -204,26 +202,6 @@ private fun probeHttpStatus(url: String): Int {
     }
 }
 
-private fun Throwable.isTransientNetworkFailure(): Boolean {
-    var current: Throwable? = this
-    var depth = 0
-    while (current != null && depth++ < 8) {
-        val cause = current
-        when (cause) {
-            is SocketTimeoutException,
-            is ConnectException,
-            is NoRouteToHostException,
-            is SocketException,
-            is UnknownHostException -> return true
-            is SSLException -> if (cause.message.orEmpty().contains("timed out", ignoreCase = true)) {
-                return true
-            }
-        }
-        current = cause.cause
-    }
-    return false
-}
-
 internal enum class ServiceCheckState {
     UNKNOWN, CHECKING, AVAILABLE, PROBLEM, ACTION_REQUIRED, NOT_APPLICABLE
 }
@@ -243,6 +221,12 @@ private fun hasInternetNetwork(context: Context): Boolean {
     return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
 }
 
+private fun Throwable.isTransientSubscriptionFailure(): Boolean =
+    SubscriptionSyncRetryPolicy.isTransientFailure(
+        networkFailure = isTransientNetworkFailure(),
+        httpStatus = (this as? SubscriptionHttpException)?.statusCode
+    )
+
 private fun friendlySubscriptionAccessMessage(manifest: SubscriptionManifest): String {
     val reason = manifest.blockReason.lowercase()
     return when {
@@ -259,15 +243,26 @@ private fun friendlySubscriptionError(error: Throwable): String {
         return when (error.statusCode) {
             401, 403 -> "Сервер ответил, но доступ по ключу отклонён. Проверьте срок подписки и лимит устройств или обратитесь в поддержку."
             404 -> "Сервер ответил, но не нашёл подписку. Проверьте ключ и адрес сервера; если ключ верный, обратитесь в поддержку."
+            408 -> "Истекло время ожидания ответа сервера управления. Попробуйте снова; состояние VPN-туннеля проверяется отдельно."
             429 -> "Сервер получил слишком много запросов. Подождите минуту и нажмите «Проверить снова»."
-            in 500..599 -> "Сервер подписки временно не может обработать запрос. Попробуйте снова через минуту."
+            in 500..599 -> "Сервер управления вернул временную ошибку. Приложение попробует снова; если ошибка сохранится, повторите позже."
             else -> "Сервер ответил, но подписку не удалось обновить. Проверьте ключ и обратитесь в поддержку, если ошибка повторится."
         }
     }
-    return if (error.isTransientNetworkFailure()) {
-        "Нет ответа от сервера управления. Проверьте интернет и адрес сервера, затем нажмите «Проверить снова». Состояние VPN-туннеля проверяется отдельно."
+    if (error.isTransientNetworkFailure()) {
+        val root = generateSequence(error) { it.cause }.take(8).firstOrNull { cause ->
+            cause is UnknownHostException || cause is SocketTimeoutException
+        }
+        return when (root) {
+            is UnknownHostException ->
+                "Не удалось определить адрес сервера управления. Проверьте адрес и мобильную сеть; состояние VPN-туннеля отображается отдельно."
+            is SocketTimeoutException ->
+                "Истекло время ожидания ответа сервера управления. Возможны задержка или сбой маршрута; точная причина не определена. VPN-туннель проверяется отдельно."
+            else ->
+                "Не удалось связаться с сервером управления из-за сетевой ошибки. Проверьте мобильное соединение; состояние VPN-туннеля отображается отдельно."
+        }
     } else {
-        "Не удалось обновить данные подписки. Проверьте ключ и адрес сервера; если ошибка повторится, отправьте журнал диагностики."
+        return "Не удалось обновить данные подписки. Проверьте ключ и адрес сервера; если ошибка повторится, отправьте журнал диагностики."
     }
 }
 
@@ -535,7 +530,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 result.isFailure &&
                 SubscriptionSyncRetryPolicy.shouldRetry(
                     retriesUsed = retriesUsed,
-                    isTransientFailure = result.exceptionOrNull()?.isTransientNetworkFailure() == true,
+                    isTransientFailure = result.exceptionOrNull()?.isTransientSubscriptionFailure() == true,
                     hasInternetNetwork = hasInternetNetwork(context)
                 )
             ) {
@@ -634,8 +629,13 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                 if (switchToTunnelTab) currentTab = BottomTab.TUNNEL
             }.onFailure { err ->
                 val checkedAt = System.currentTimeMillis()
-                retrySubscriptionAfterNetworkRestore = err.isTransientNetworkFailure()
+                retrySubscriptionAfterNetworkRestore = err.isTransientSubscriptionFailure()
                 controlPlaneCheck = when {
+                    err is SubscriptionHttpException && err.statusCode == 408 -> ServiceCheckStatus(
+                        ServiceCheckState.PROBLEM,
+                        "Истекло время ожидания ответа сервера управления",
+                        checkedAt
+                    )
                     err is SubscriptionHttpException && err.statusCode in 500..599 -> ServiceCheckStatus(
                         ServiceCheckState.PROBLEM,
                         "Сервер ответил с временной ошибкой",
@@ -678,7 +678,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
             throw cancelled
         } catch (error: Exception) {
             val checkedAt = System.currentTimeMillis()
-            retrySubscriptionAfterNetworkRestore = error.isTransientNetworkFailure()
+            retrySubscriptionAfterNetworkRestore = error.isTransientSubscriptionFailure()
             controlPlaneCheck = ServiceCheckStatus(
                 ServiceCheckState.PROBLEM,
                 if (retrySubscriptionAfterNetworkRestore) "Нет ответа. Проверьте интернет и адрес сервера" else "Проверка сервера не завершилась",
@@ -706,10 +706,10 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
         }
     }
 
-    // A one-off LTE route/TLS failure is not a bad subscription. syncSubscription first makes
-    // at most two short retries when Android exposes an Internet-capable default network; if those
-    // fail, keep the cached manifest and wait for a new/restored validated default network. Android does not
-    // let ordinary apps toggle mobile data or airplane mode themselves.
+    // A one-off LTE route/TLS failure is not a bad subscription. syncSubscription makes a bounded
+    // four-retry burst when Android exposes an Internet-capable default network; if that fails,
+    // keep the cached manifest and retry on a restored route or at a quiet capped interval below.
+    // Android does not let ordinary apps toggle mobile data or airplane mode themselves.
     DisposableEffect(retrySubscriptionAfterNetworkRestore, controlPlaneUrl, subToken) {
         if (!retrySubscriptionAfterNetworkRestore || subToken.isBlank() ||
             subToken.startsWith("astra://") || controlPlaneUrl.isBlank()
@@ -796,6 +796,36 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                         runCatching { manager.unregisterNetworkCallback(callback) }
                     }
                 }
+            }
+        }
+    }
+
+    // Network callbacks give an immediate retry when Android reports a restored route. Some
+    // brief mobile-data stalls do not change Network/validation state, though, so keep a quiet
+    // fallback while the screen is alive: 30s, 1m, 2m, then at most every 5m. A successful sync
+    // clears the flag; changing the URL/key cancels this effect. The short burst above remains
+    // strictly bounded, and these sparse retries avoid a rapid radio/API polling loop.
+    LaunchedEffect(controlPlaneUrl, subToken) {
+        var recoveryRound = 1
+        while (true) {
+            snapshotFlow { retrySubscriptionAfterNetworkRestore }.first { it }
+            delay(SubscriptionSyncRetryPolicy.recoveryPollDelayMs(recoveryRound))
+            if (!retrySubscriptionAfterNetworkRestore) {
+                recoveryRound = 1
+                continue
+            }
+            if (controlPlaneUrl.isNotBlank() && subToken.isNotBlank() &&
+                !subToken.startsWith("astra://") && hasInternetNetwork(context) &&
+                !subscriptionSyncInFlight && !isSyncingSub && !connectionDiagnosticsRunning
+            ) {
+                DiagnosticLog.record(
+                    context,
+                    "subscription.sync.recovery_poll",
+                    "host" to DiagnosticLog.host(controlPlaneUrl),
+                    "round" to recoveryRound
+                )
+                syncSubscription(controlPlaneUrl, subToken)
+                recoveryRound++
             }
         }
     }
@@ -1554,6 +1584,7 @@ fun AstraVpnFlagshipApp(initialDeepLink: String?) {
                     isConnected = tunnelStats.state == "CONNECTED",
                     isConnecting = tunnelStats.state == "CONNECTING",
                     activeProto = tunnelStats.transport.uppercase(),
+                    activeAddressFamily = tunnelStats.addressFamily,
                     countryLabel = selectedNode?.name.orEmpty(),
                     excludedCount = activeSplitApps().size,
                     onOpenSplitTunnel = { showSplitDialog = true },
@@ -2006,6 +2037,7 @@ private fun TopCyberHeader(
     isConnected: Boolean,
     isConnecting: Boolean,
     activeProto: String,
+    activeAddressFamily: String,
     countryLabel: String,
     planName: String,
     planIsTrial: Boolean,
@@ -2014,6 +2046,11 @@ private fun TopCyberHeader(
     onOpenSplitTunnel: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val familyBadge = when (activeAddressFamily.lowercase()) {
+        "ipv4" -> "IPv4"
+        "ipv6" -> "IPv6"
+        else -> ""
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2079,7 +2116,7 @@ private fun TopCyberHeader(
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = if (isConnected) activeProto.ifBlank { "VPN" } else "PRO",
+                            text = if (isConnected) familyBadge.ifBlank { activeProto.ifBlank { "VPN" } } else "PRO",
                             color = if (isConnected) CyberEmeraldBright else CyberCyan,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.ExtraBold,

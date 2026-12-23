@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val releaseSigningConfigured = releaseKeystorePath != null &&
+    !System.getenv("ANDROID_KEYSTORE_PASSWORD").isNullOrBlank() &&
+    !System.getenv("ANDROID_KEY_ALIAS").isNullOrBlank() &&
+    !System.getenv("ANDROID_KEY_PASSWORD").isNullOrBlank()
+
 android {
     namespace = "com.astravpn.admin"
     compileSdk = 34
@@ -30,6 +36,7 @@ android {
             applicationId = "com.astravpn.admin"
             versionNameSuffix = "-lab"
             manifestPlaceholders["appLabel"] = "AstraVPN Admin Lab"
+            manifestPlaceholders["allowCleartextTraffic"] = "true"
             // Lab edition ships its own violet/cyan + «LAB» adaptive icon (src/demo/res)
             manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher_lab"
             manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_lab_round"
@@ -44,6 +51,7 @@ android {
             dimension = "edition"
             applicationId = "com.astravpn.pro.admin"
             manifestPlaceholders["appLabel"] = "AstraVPN Admin"
+            manifestPlaceholders["allowCleartextTraffic"] = "false"
             manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher"
             manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_round"
             buildConfigField("boolean", "IS_COMMERCIAL", "true")
@@ -56,13 +64,12 @@ android {
     }
 
     signingConfigs {
-        val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
-        if (!ksPath.isNullOrBlank()) {
+        if (releaseSigningConfigured) {
             create("release") {
-                storeFile = file(ksPath)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "astravpn123"
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "astravpn"
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "astravpn123"
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")!!
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")!!
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")!!
             }
         }
     }
@@ -70,11 +77,8 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
-            signingConfig = if (!ksPath.isNullOrBlank()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            if (releaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("release")
             }
         }
     }
@@ -95,6 +99,18 @@ android {
 
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
+    }
+}
+
+tasks.configureEach {
+    // Gate only the final APK packaging tasks. Resource/manifest packaging tasks also
+    // contain "Release" in their names and must remain runnable during unit tests.
+    if (name.matches(Regex("package(Demo|Commercial)Release"))) {
+        doFirst {
+            if (!releaseSigningConfigured) {
+                throw GradleException("Release APKs require protected keystore and password environment variables; debug/default signing is forbidden.")
+            }
+        }
     }
 }
 

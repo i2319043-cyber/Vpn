@@ -258,9 +258,9 @@ func (s *Server) EnableTLSFallbackWithCert(listenAddr, certFile, keyFile string)
 		return nil
 	}
 
-	ln, err := tls.Listen("tcp", listenAddr, tlsCfg)
+	ln, err := listenTLSAddr(listenAddr, tlsCfg)
 	if err != nil {
-		return fmt.Errorf("listen TLS %s: %w", listenAddr, err)
+		return err
 	}
 	s.tlsListener = ln
 	certLabel := "self-signed decoy (no certificate configured)"
