@@ -66,11 +66,11 @@ func TestCreateCryptoBotInvoiceChecksProviderResponseAndReturnsURL(t *testing.T)
 	}
 }
 
-func TestCryptoPayInvoiceFailureCancelsOrderWithoutClaimingCheckoutSuccess(t *testing.T) {
+func TestCryptoPayInvoiceFailureKeepsOrderPendingWithoutClaimingCheckoutSuccess(t *testing.T) {
 	var (
-		stateMu       sync.Mutex
-		orderCanceled bool
-		sentMessage   string
+		stateMu     sync.Mutex
+		cancelCalls int
+		sentMessage string
 	)
 	controlPlane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -79,7 +79,7 @@ func TestCryptoPayInvoiceFailureCancelsOrderWithoutClaimingCheckoutSuccess(t *te
 			_, _ = io.WriteString(w, `{"order":{"id":"ord_test","plan_name":"Monthly","amount":2.2,"currency":"USDT","provider":"cryptobot"}}`)
 		case "/api/billing/v1/orders/ord_test/cancel":
 			stateMu.Lock()
-			orderCanceled = true
+			cancelCalls++
 			stateMu.Unlock()
 			_, _ = io.WriteString(w, `{"order":{"id":"ord_test","status":"canceled"}}`)
 		default:
@@ -134,17 +134,17 @@ func TestCryptoPayInvoiceFailureCancelsOrderWithoutClaimingCheckoutSuccess(t *te
 	}})
 
 	stateMu.Lock()
-	wasCanceled := orderCanceled
+	gotCancelCalls := cancelCalls
 	message := sentMessage
 	stateMu.Unlock()
-	if !wasCanceled {
-		t.Fatal("pending order was not canceled after Crypto Pay invoice creation failed")
+	if gotCancelCalls != 0 {
+		t.Fatalf("ambiguous provider failure canceled the order %d times; keep it pending for a possible verified webhook", gotCancelCalls)
 	}
 	if strings.Contains(message, "Счёт сформирован") || strings.Contains(message, "Оплата прошла") {
 		t.Fatalf("bot claimed checkout success after invoice creation failed: %q", message)
 	}
-	if !strings.Contains(message, "заказ отменён") {
-		t.Fatalf("failure message does not explain that the order was canceled: %q", message)
+	if !strings.Contains(message, "оставлен в ожидании") || !strings.Contains(message, "ord_test") {
+		t.Fatalf("failure message must explain the pending order and include its id: %q", message)
 	}
 }
 

@@ -278,20 +278,19 @@ func TestCryptoPayWebhookChecksProviderAndCanceledStatus(t *testing.T) {
 	}
 }
 
-func TestGenericWebhookCannotCompleteCryptoPayOrder(t *testing.T) {
+func TestYooKassaWebhookCannotCompleteCryptoPayOrder(t *testing.T) {
+	t.Setenv("YOOKASSA_SHOP_ID", "")
+	t.Setenv("YOOKASSA_SECRET_KEY", "")
 	st := openCryptoPayTestStore(t)
 	order, err := st.CreatePaymentOrder(990007, "buyer", "Buyer", "pro_30d", "cryptobot")
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := NewServer(st, nil, false).Handler()
-	body := []byte(fmt.Sprintf(`{"event":"payment.succeeded","object":{"status":"succeeded","amount":{"value":"%.2f","currency":%q},"metadata":{"order_id":%q}}}`, order.Amount, order.Currency, order.ID))
-	mac := hmac.New(sha256.New, []byte(st.GetSettings().WebhookSecret))
-	_, _ = mac.Write(body)
-	req := httptest.NewRequest(http.MethodPost, "/api/billing/v1/webhook/yookassa", bytes.NewReader(body))
-	req.Header.Set("X-Webhook-Signature", hex.EncodeToString(mac.Sum(nil)))
-	res := httptest.NewRecorder()
-	handler.ServeHTTP(res, req)
+	apiPayment := yooPaymentJSON(yooTestPaymentID, "succeeded", true, fmt.Sprintf("%.2f", order.Amount), order.Currency, order.ID)
+	apiServer, _ := makeYooKassaTestAPI(t, apiPayment)
+	handler := newYooKassaConfiguredHandler(t, st, apiServer)
+	body := []byte(fmt.Sprintf(`{"event":"payment.succeeded","object":{"id":%q}}`, yooTestPaymentID))
+	res := postYooKassaNotification(handler, body)
 	if res.Code != http.StatusConflict {
 		t.Fatalf("cross-provider webhook returned %d, want 409: %s", res.Code, res.Body.String())
 	}

@@ -31,10 +31,14 @@ const authCookieName = "astra_admin_session"
 // Server exposes the Control Plane REST API (Admin + Client Subscription API + Node Sync API)
 // and the embedded Admin Management Panel.
 type Server struct {
-	store             *store.Store
-	vpnEngine         *engine.Server
-	authOff           bool
-	cryptoPayAPIToken string
+	store              *store.Store
+	vpnEngine          *engine.Server
+	authOff            bool
+	cryptoPayAPIToken  string
+	yookassaShopID     string
+	yookassaSecret     string
+	yookassaAPIBaseURL string
+	yookassaHTTPClient *http.Client
 
 	tokMu  sync.RWMutex
 	tokens map[string]time.Time
@@ -43,17 +47,21 @@ type Server struct {
 	loginSem   chan struct{}
 }
 
-// NewServer creates the HTTP Control Plane server. The Crypto Pay API token is read only from
-// the server process environment and is never persisted in store settings or returned by an API.
+// NewServer creates the HTTP Control Plane server. Payment-provider credentials are read only
+// from the process environment and are never persisted in store settings or returned by an API.
 func NewServer(st *store.Store, vpn *engine.Server, disableAuth bool) *Server {
 	return &Server{
-		store:             st,
-		vpnEngine:         vpn,
-		authOff:           disableAuth,
-		cryptoPayAPIToken: strings.TrimSpace(os.Getenv("CRYPTO_PAY_API_TOKEN")),
-		tokens:            make(map[string]time.Time),
-		loginLimit:        newLoginLimiter(),
-		loginSem:          make(chan struct{}, loginMaxConcurrent),
+		store:              st,
+		vpnEngine:          vpn,
+		authOff:            disableAuth,
+		cryptoPayAPIToken:  strings.TrimSpace(os.Getenv("CRYPTO_PAY_API_TOKEN")),
+		yookassaShopID:     strings.TrimSpace(os.Getenv("YOOKASSA_SHOP_ID")),
+		yookassaSecret:     strings.TrimSpace(os.Getenv("YOOKASSA_SECRET_KEY")),
+		yookassaAPIBaseURL: "https://api.yookassa.ru/v3",
+		yookassaHTTPClient: &http.Client{Timeout: 8 * time.Second},
+		tokens:             make(map[string]time.Time),
+		loginLimit:         newLoginLimiter(),
+		loginSem:           make(chan struct{}, loginMaxConcurrent),
 	}
 }
 
@@ -639,7 +647,13 @@ type peerView struct {
 
 func (s *Server) toPeerView(p *store.Peer) peerView {
 	allowed, reason := p.IsAllowed()
-	online, sess := s.vpnEngine.IsPeerOnline(p.ID)
+	var (
+		online bool
+		sess   *engine.SessionInfo
+	)
+	if s.vpnEngine != nil {
+		online, sess = s.vpnEngine.IsPeerOnline(p.ID)
+	}
 	maxD := p.MaxDevices
 	if maxD <= 0 {
 		maxD = 3

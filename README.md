@@ -147,6 +147,12 @@ curl -s http://127.0.0.1:8080/api/auth/status
 `public_endpoint = вашдомен:51820`, `public_tls_endpoint = вашдомен:8443`.
 Если там `127.0.0.1` — клиенты не смогут подключиться, задайте адреса вручную.
 
+### YooKassa (RUB): проверка платежей через API
+
+Укажите HTTPS webhook URL `https://вашдомен/api/billing/v1/webhook/yookassa` в настройках YooKassa. Уведомление само по себе не подтверждает оплату: Control Plane получает платёж по `object.id` через `GET /v3/payments/{id}` с Basic Auth и сверяет `paid`, `status`, сумму, валюту и `metadata.order_id`.
+
+Добавьте `YOOKASSA_SHOP_ID` и `YOOKASSA_SECRET_KEY` в root-only `/opt/astravpn/.env`; этот файл загружают оба сервиса. Не храните их в Git и не отправляйте в чат. После изменения окружения перезапустите `astravpn-server` и `astravpn-bot`. Кнопки оплаты картой появляются в боте только при наличии обоих значений; Control Plane тоже откажет в создании заказа, если его ключи не загружены. Проверка не выполняет платежей: она только запрашивает статус payment ID в YooKassa по входящему notification.
+
 ### Crypto Pay (USDT): безопасная настройка (необязательно)
 
 Для реальных USDT-счетов создайте Crypto Pay app в `@CryptoBot` → **Crypto Pay → My Apps** и включите Webhooks. Укажите HTTPS URL:
